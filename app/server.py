@@ -2734,7 +2734,10 @@ def create_campaign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 def _campaign_key_or_400(key: str) -> str:
     checked = (key or "").strip()
-    if not re.fullmatch(r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", checked):
+    if not re.fullmatch(
+        r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+        checked,
+    ):
         raise HTTPException(400, "Invalid campaign key")
     return checked
 
