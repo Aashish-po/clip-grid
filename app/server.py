@@ -2732,9 +2732,17 @@ def create_campaign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(400, str(e)) from e
 
 
+def _campaign_key_or_400(key: str) -> str:
+    checked = (key or "").strip()
+    if not re.fullmatch(r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", checked):
+        raise HTTPException(400, "Invalid campaign key")
+    return checked
+
+
 @fastapi_app.put("/api/campaigns/{key}")
 def update_campaign(key: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     _feature_off(config.CAMPAIGNS)
+    key = _campaign_key_or_400(key)
     try:
         return campaigns.own_update(key, body)
     except campaigns.NotFound as e:
@@ -2746,6 +2754,7 @@ def update_campaign(key: str, body: dict[str, Any] = Body(...)) -> dict[str, Any
 @fastapi_app.delete("/api/campaigns/{key}")
 def delete_campaign(key: str) -> dict[str, Any]:
     _feature_off(config.CAMPAIGNS)
+    key = _campaign_key_or_400(key)
     if not campaigns.own_delete(key):
         raise HTTPException(404, "No such campaign")
     return {"ok": True}
@@ -2757,6 +2766,7 @@ async def upload_campaign_logo(
 ) -> dict[str, Any]:
     try:
         _feature_off(config.CAMPAIGNS)
+        key = _campaign_key_or_400(key)
         if campaigns.get_own(key) is None:
             raise campaigns.NotFound(key)
         max_bytes = config.MAX_LOGO_MB * 1024 * 1024
@@ -2781,6 +2791,7 @@ async def upload_campaign_logo(
 @fastapi_app.get("/api/campaigns/{key}/logo")
 def get_campaign_logo(key: str) -> Response:
     _feature_off(config.CAMPAIGNS)
+    key = _campaign_key_or_400(key)
     try:
         logo = campaigns.logo_file(key)
     except campaigns.NotFound as e:
