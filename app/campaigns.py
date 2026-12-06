@@ -765,14 +765,14 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
                 temporary.append(tmp)
                 handle.write(data)
             with tempfile.NamedTemporaryFile(
-                prefix=f".{key}-", suffix=".tmp", dir=folder, delete=False
+                prefix=".campaign-logo-", suffix=".tmp", dir=folder, delete=False
             ) as handle:
                 staged = Path(handle.name)
                 temporary.append(staged)
             shutil.copyfile(tmp, staged)
             if target.exists():
                 with tempfile.NamedTemporaryFile(
-                    prefix=f".{key}-", suffix=".bak", dir=folder, delete=False
+                    prefix=".campaign-logo-", suffix=".bak", dir=folder, delete=False
                 ) as handle:
                     backup = Path(handle.name)
                     temporary.append(backup)
