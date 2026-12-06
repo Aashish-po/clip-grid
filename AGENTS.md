@@ -147,12 +147,12 @@ The frontend communicates with the Python backend through the Vite development p
 | `auth.py` / `account.py` / `admin.py` | Login, sessions, permissions, and admin dashboard |
 | `db.py` | SQLite and PostgreSQL models and operations via SQLAlchemy Core |
 | `posting.py` | Platform adapters, upload orchestration, retries, outbox management, and idempotency |
-| `rights.py` | Ownership verification, authorization tracking, and credit generation |
+| `app/domain/policy.py` / `app/posting.py` | Ownership verification, authorization tracking, and credit generation |
 | `storage.py` | Per-user disk quotas, usage tracking, and cleanup controls |
 | `tools.py` | External tool checks (`ffmpeg`, `yt-dlp`, NVENC) |
 | `ctx.py` | Current user, sync counters (`ctx.bump()`), and request/task context (`ctx.uid()`, `ctx.as_user(...)`) |
 | `safe.py` | Text sanitization utilities for LLM prompts, UIs, and generated output |
-| Supporting modules | `alerts.py`, `notices.py`, `hashtags.py`, `games.py`, `facecam.py`, `quality.py`, `roman.py`, `creators.py`, `profiles.py`, `accounts.py`, `stages.py`, `updates.py`, `eventsub.py`, `replay.py`, `dryrun.py`, `load.py`, `cache.py`, `discover.py`, `campaigns.py` |
+| Supporting modules | `alerts.py`, `notices.py`, `hashtags.py`, `games.py`, `facecam.py`, `quality.py`, `roman.py`, `creators.py`, `profiles.py`, `accounts.py`, `stages.py`, `updates.py`, `load.py`, `cache.py`, `discover.py`, `campaigns.py` |
 
 ### Frontend (`ui/`)
 

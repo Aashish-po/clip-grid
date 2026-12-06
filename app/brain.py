@@ -595,7 +595,7 @@ def find_clips(
         c_score = _fuse(lz, cz, True, False)
         ai_score = _num(c.get("score"))
         if ai_score:
-            round((ai_score * 0.5 + c_score * 0.5), 1)
+            c["score"] = round((ai_score * 0.5 + c_score * 0.5), 1)
         clips.append(_tidy(c, start, end, game))
         if len(clips) >= max_clips:
             break

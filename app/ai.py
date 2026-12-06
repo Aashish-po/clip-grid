@@ -272,6 +272,55 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
         "https://ollama.com",
         "llama3.1",
     ),
+    "together": (
+        "Together AI",
+        "https://api.together.xyz/v1",
+        "openai",
+        "https://api.together.ai/settings/api-keys",
+        "",
+    ),
+    "fireworks": (
+        "Fireworks AI",
+        "https://api.fireworks.ai/inference/v1",
+        "openai",
+        "https://fireworks.ai/account/api-keys",
+        "",
+    ),
+    "cerebras": (
+        "Cerebras",
+        "https://api.cerebras.ai/v1",
+        "openai",
+        "https://cloud.cerebras.ai",
+        "",
+    ),
+    "nvidia": (
+        "NVIDIA",
+        "https://integrate.api.nvidia.com/v1",
+        "openai",
+        "https://build.nvidia.com",
+        "",
+    ),
+    "moonshot": (
+        "Moonshot (Kimi)",
+        "https://api.moonshot.ai/v1",
+        "openai",
+        "https://platform.moonshot.ai/console/api-keys",
+        "",
+    ),
+    "qwen": (
+        "Qwen (Alibaba)",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "openai",
+        "https://bailian.console.alibabacloud.com",
+        "qwen-plus",
+    ),
+    "lmstudio": (
+        "LM Studio (Local Models)",
+        "http://127.0.0.1:1234/v1",
+        "openai",
+        "https://lmstudio.ai",
+        "",
+    ),
     "azure-openai": (
         "Azure OpenAI",
         "",
@@ -282,7 +331,11 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
     "custom": ("Custom API endpoint", "", "openai", "", ""),
 }
 ALIASES = {"google": "gemini", "grok": "xai", "claude": "anthropic", "local": "ollama"}
-NO_KEY = {"ollama", "custom"}  # a model running on your own machine needs no key
+NO_KEY = {
+    "ollama",
+    "lmstudio",
+    "custom",
+}  # a model running on your own machine needs no key
 API_PROTOCOLS: dict[str, tuple[str, str, str]] = {
     "openai_chat": (
         "OpenAI Chat Completions",
