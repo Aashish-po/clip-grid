@@ -168,6 +168,7 @@ def ensure(lang: str = DEFAULT, start: bool = True) -> None:
     """Make sure the model is on this computer, downloading it if it is not. One download per language at a time:
     anything else that needs it meanwhile waits for it here. With start=False nothing new is downloaded: this only
     waits for a download that is already running, and says so if the model is not there."""
+    lang = _model_key_or_raise(lang, MODELS)
     if ready(lang):
         return
     if not start:
