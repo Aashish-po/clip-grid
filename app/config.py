@@ -295,6 +295,7 @@ AI_PROVIDER = (
 AI_MODELS = [
     m.strip() for m in env("CLIPGRID_AI_MODELS", "").split(",") if m.strip()
 ]  # tried in this order
+AI_PROTOCOL = env("CLIPGRID_AI_PROTOCOL", "openai_chat").strip().lower()
 AI_BASE_URL = env("CLIPGRID_AI_BASE_URL", "").rstrip(
     "/"
 )  # only for "custom", or to override a provider's address
@@ -322,6 +323,12 @@ LEGAL_NAME = env(
 LEGAL_COUNTRY = env("CLIPGRID_LEGAL_COUNTRY", "")  # whose law applies, for the terms
 # Set to 1 on a public site with email set up: password sign-ups must then confirm their address before clipping.
 VERIFY_EMAIL = env("CLIPGRID_VERIFY_EMAIL", "0") == "1"
+
+# Test-only: the throwaway test server runs many requests from one address in a single
+# minute, which would trip the per-user rate limit. Set to 1 (only by the test runner,
+# only in local mode) to turn the rate limiter off. Off by default, so real servers and
+# the accounts-mode tests keep the limiter on.
+THROTTLE_OFF = env("CLIPGRID_TEST_NO_THROTTLE", "0") == "1"
 
 
 def smtp_password() -> str:

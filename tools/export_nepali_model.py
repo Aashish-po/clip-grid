@@ -22,12 +22,13 @@ import argparse
 import sys
 from pathlib import Path
 
+from export_indic_model import LANGUAGES, try_files
+from export_indic_model import export as export_indic
+
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from export_indic_model import LANGUAGES, try_files
-from export_indic_model import export as export_indic
 
 LANG = "ne"
 NAME = LANGUAGES[LANG][1]

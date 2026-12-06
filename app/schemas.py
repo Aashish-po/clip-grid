@@ -129,6 +129,7 @@ class AICreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: str
+    protocol: str | None = None
     models: str | None = None
     base_url: str | None = None
     key: str | None = None

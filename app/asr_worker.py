@@ -119,7 +119,7 @@ def main() -> None:
     )
     uvicorn.run(
         app,
-        host=os.environ.get("CLIPGRID_ASR_HOST", "0.0.0.0"),
+        host=os.environ.get("CLIPGRID_ASR_HOST", "127.0.0.1"),
         port=PORT,
         log_level="warning",
     )

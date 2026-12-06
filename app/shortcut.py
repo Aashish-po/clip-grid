@@ -79,7 +79,7 @@ def create(port: int, folder: str = "") -> list[str]:
             capture_output=True,
             text=True,
             timeout=60,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if r.returncode != 0:
             raise RuntimeError("Windows didn't let Clipgrid make the icon.")

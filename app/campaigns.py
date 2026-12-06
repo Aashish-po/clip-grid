@@ -23,14 +23,13 @@ import shutil
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
+import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
@@ -102,16 +101,21 @@ def _page(url: str, fixture_name: str) -> str:
     fixture = _fixture_text(fixture_name)
     if fixture is not None:
         return fixture
-    request = urllib.request.Request(
-        url, headers={**profiles.UA, "Accept": "text/html"}
-    )
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only http and https URLs are permitted.")
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            body = response.read(6_000_001)
-            if not isinstance(body, bytes) or len(body) > 6_000_000:
-                raise ValueError("Invalid campaign page response")
-            return body.decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        r = httpx.get(
+            url,
+            headers={**profiles.UA, "Accept": "text/html"},
+            timeout=20,
+            follow_redirects=True,
+        )
+        body = r.content[:6_000_001]
+        if not isinstance(body, bytes) or len(body) > 6_000_000:
+            raise ValueError("Invalid campaign page response")
+        return body.decode("utf-8", "replace")
+    except (httpx.HTTPError, OSError, ValueError) as e:
         raise Unavailable(CAMPAIGNS_DOWN) from e
 
 
@@ -731,6 +735,8 @@ def _logo_room(size: int, replaced: int) -> None:
 
 def set_logo(key: str, data: bytes) -> dict[str, Any]:
     with _write_lock:
+        if not re.fullmatch(r"[0-9a-f]{8}", key):
+            raise NotFound(key)
         if _own_row(key) is None:
             raise NotFound(key)
         if not data:

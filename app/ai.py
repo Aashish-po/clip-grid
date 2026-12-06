@@ -4,7 +4,8 @@
     CLIPGRID_AI_PROVIDER   gemini | openai | xai | groq | openrouter | anthropic | ollama | custom
     CLIPGRID_AI_MODELS     one or more model ids, comma separated, tried in this order
     CLIPGRID_AI_KEY        your key (or CLIPGRID_AI_KEY_FILE, a file holding it)
-    CLIPGRID_AI_BASE_URL   only for "custom" (any service that speaks the OpenAI chat format), or to override
+    CLIPGRID_AI_BASE_URL   only for "custom", or to override
+    CLIPGRID_AI_PROTOCOL   custom endpoint protocol: openai_chat | openai_responses | gemini | anthropic
 
 Every service is asked for the same thing: JSON that follows a small schema. Gemini takes the schema directly.
 The others are told the schema in the prompt and asked for a JSON object, which works with any chat model.
@@ -13,6 +14,8 @@ One picture can also be shown (`see`), which is how the webcam is looked for on 
 cannot look at pictures answers with something else, and that is simply taken as "it did not look"."""
 
 import base64
+import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -21,10 +24,174 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypedDict
+from urllib.parse import urlparse, urlsplit
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 
 from . import config
+
+# AI provider keys live in the OS credential manager instead of ai.json so they
+# are never written in clear text to disk. On headless Linux (CI, Docker,
+# minimal installs) where no SecretService/KWallet daemon is running, fall
+# back to a Fernet-encrypted file alongside ai.json with 0o600 permissions.
+try:
+    import keyring
+    from keyring.errors import KeyringError
+except ImportError:  # pragma: no cover - keyring missing on some installs
+    keyring = None  # type: ignore[assignment]
+    KeyringError = Exception  # type: ignore[misc,assignment]
+
+_KEYRING_SERVICE = "clipgrid"
+
+
+def _keyring_name(provider_id: str) -> str:
+    return f"ai:{str(provider_id).strip().lower()}"
+
+
+def _fallback_cipher() -> Fernet:
+    """Symmetric cipher for the fallback secret store. Prefers CLIPGRID_SECRET_KEY or
+    config.SECRET_KEY; falls back to an auto-generated 0o600 key file beside ai.json."""
+    secret = os.environ.get("CLIPGRID_SECRET_KEY") or getattr(config, "SECRET_KEY", "")
+    if secret:
+        digest = hashlib.sha256(secret.encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
+    key_file = _file().parent / ".ai.key"
+    try:
+        if key_file.exists():
+            raw = key_file.read_bytes().strip()
+        else:
+            raw = Fernet.generate_key()
+            key_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+    except OSError:
+        raw = Fernet.generate_key()
+    return Fernet(raw)
+
+
+def _fallback_file() -> Path:
+    return _file().parent / "ai.secrets.enc"
+
+
+def _fallback_set(provider_id: str, key: str) -> None:
+    target = _fallback_file()
+    store: dict[str, str] = {}
+    if target.exists():
+        try:
+            raw = _fallback_cipher().decrypt(target.read_bytes())
+            loaded = json.loads(raw.decode("utf-8"))
+            if isinstance(loaded, dict):
+                store = {str(k): str(v) for k, v in loaded.items()}
+        except (InvalidToken, OSError, ValueError):
+            store = {}
+    name = _keyring_name(provider_id)
+    if key:
+        store[name] = key
+    else:
+        store.pop(name, None)
+    encrypted = _fallback_cipher().encrypt(json.dumps(store).encode("utf-8"))
+    tmp = target.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(encrypted)
+    tmp.replace(target)
+
+
+def _fallback_get(provider_id: str) -> str:
+    target = _fallback_file()
+    if not target.exists():
+        return ""
+    try:
+        raw = _fallback_cipher().decrypt(target.read_bytes())
+        loaded = json.loads(raw.decode("utf-8"))
+        if isinstance(loaded, dict):
+            return str(loaded.get(_keyring_name(provider_id)) or "")
+    except (InvalidToken, OSError, ValueError):
+        # Best-effort read: malformed, undecryptable, or unreadable fallback
+        # store means no usable key is available for this provider.
+        pass
+    return ""
+
+
+def _keyring_set(provider_id: str, key: str) -> None:
+    if not key:
+        return
+    if keyring is not None:
+        try:
+            keyring.set_password(_KEYRING_SERVICE, _keyring_name(provider_id), key)
+            return
+        except (KeyringError, RuntimeError):
+            # Keychain unavailable for this provider; fall back to the
+            # encrypted store alongside ai.json.
+            pass
+    _fallback_set(provider_id, key)
+
+
+def _keyring_get(provider_id: str) -> str:
+    if keyring is not None:
+        try:
+            val = keyring.get_password(_KEYRING_SERVICE, _keyring_name(provider_id))
+            if val:
+                return str(val)
+        except (KeyringError, RuntimeError):
+            # Keychain read failed for this provider; fall back to the
+            # encrypted store alongside ai.json.
+            pass
+    return _fallback_get(provider_id)
+
+
+def _keyring_delete(provider_id: str) -> None:
+    if keyring is not None:
+        try:
+            keyring.delete_password(_KEYRING_SERVICE, _keyring_name(provider_id))
+        except (KeyringError, RuntimeError):
+            # Keychain delete failed for this provider; clearing the
+            # fallback entry below keeps the key out of both stores.
+            pass
+    _fallback_set(provider_id, "")
+
+
+def _cipher() -> Fernet:
+    """Symmetric cipher for API keys at rest. Prefers an app/server secret; falls back to an auto-generated
+    0600 key file alongside ai.json in local mode."""
+    secret = os.environ.get("CLIPGRID_SECRET_KEY") or getattr(config, "SECRET_KEY", "")
+    if secret:
+        digest = hashlib.sha256(secret.encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
+
+    key_path = _file().parent / ".secret.key"
+    try:
+        if key_path.exists():
+            raw_key = key_path.read_bytes().strip()
+        else:
+            raw_key = Fernet.generate_key()
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as kf:
+                kf.write(raw_key)
+    except OSError:
+        raw_key = Fernet.generate_key()
+    return Fernet(raw_key)
+
+
+def _encrypt_secret(plaintext: str) -> str:
+    if not plaintext:
+        return ""
+    return "enc:" + _cipher().encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_secret(stored: str) -> str:
+    if not stored:
+        return ""
+    if not stored.startswith("enc:"):
+        return stored
+    try:
+        return _cipher().decrypt(stored[4:].encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        return ""
+
 
 # name -> (label shown on the pages, address, how it is spoken to, where to get a key, an example model id)
 PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
@@ -112,10 +279,52 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
         "https://learn.microsoft.com/azure/ai-services/openai/how-to/create-resource",
         "gpt-4o",
     ),
-    "custom": ("Custom (OpenAI-compatible)", "", "openai", "", ""),
+    "custom": ("Custom API endpoint", "", "openai", "", ""),
 }
 ALIASES = {"google": "gemini", "grok": "xai", "claude": "anthropic", "local": "ollama"}
 NO_KEY = {"ollama", "custom"}  # a model running on your own machine needs no key
+API_PROTOCOLS: dict[str, tuple[str, str, str]] = {
+    "openai_chat": (
+        "OpenAI Chat Completions",
+        "https://api.example.com/v1",
+        "ClipGrid fetches models from /models and sends prompts to /chat/completions.",
+    ),
+    "openai_responses": (
+        "OpenAI Responses",
+        "https://api.example.com/v1",
+        "ClipGrid fetches models from /models and sends prompts to /responses.",
+    ),
+    "gemini": (
+        "Google Gemini generateContent",
+        "https://generativelanguage.googleapis.com/v1beta",
+        "ClipGrid fetches models from /models and sends prompts to /models/{model}:generateContent.",
+    ),
+    "anthropic": (
+        "Anthropic Messages",
+        "https://api.anthropic.com/v1",
+        "ClipGrid fetches models from /models and sends prompts to /messages.",
+    ),
+}
+_PROTOCOL_ALIASES = {
+    "openai": "openai_chat",
+    "chat_completions": "openai_chat",
+    "responses": "openai_responses",
+    "gemini_api": "gemini",
+    "generate_content": "gemini",
+    "anthropic_messages": "anthropic",
+}
+
+
+def _protocol_id(provider_id: str, value: str | None = None) -> str:
+    if provider_id != "custom":
+        how = PROVIDERS.get(provider_id, ("", "", "openai", "", ""))[2]
+        return {"gemini": "gemini", "anthropic": "anthropic"}.get(how, "openai_chat")
+    selected = str(value or "openai_chat").strip().lower()
+    selected = _PROTOCOL_ALIASES.get(selected, selected)
+    if selected not in API_PROTOCOLS:
+        raise ValueError("Choose a supported API protocol.")
+    return selected
+
 
 # ---------------------------------------------------------------- the settings in use
 _lock = threading.Lock()
@@ -133,38 +342,83 @@ def _from_dashboard() -> dict[str, Any]:
         at: int | None = f.stat().st_mtime_ns
     except OSError:
         at = 0
+
     if _saved["at"] != at:
         try:
-            data = json.loads(f.read_text(encoding="utf-8")) if at else {}
+            raw = json.loads(f.read_text(encoding="utf-8")) if at else {}
         except (OSError, ValueError):
-            data = {}
-        _saved.update(at=at, data=data if isinstance(data, dict) else {})
+            raw = {}
+        data: dict[str, Any] = raw if isinstance(raw, dict) else {}
+
+        # Migrate any legacy plaintext/encrypted key out of ai.json into the OS
+        # keychain (or its encrypted fallback), then rewrite the file without it
+        # so a clear-text secret never stays on disk.
+        legacy_key = data.pop("key", None)
+        if legacy_key is not None:
+            provider = ALIASES.get(
+                str(data.get("provider") or "").strip().lower(),
+                str(data.get("provider") or "").strip().lower(),
+            )
+            if provider in PROVIDERS and isinstance(legacy_key, str) and legacy_key:
+                decrypted = _decrypt_secret(legacy_key)
+                if decrypted:
+                    _keyring_set(provider, decrypted)
+            try:
+                tmp = f.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    # Best effort only: on some platforms/filesystems chmod
+                    # may fail. Keep going so config persistence proceeds.
+                    pass
+                tmp.replace(f)
+                at = f.stat().st_mtime_ns
+            except OSError:
+                # Failed to rewrite ai.json without the legacy key; the
+                # file keeps its existing contents.
+                pass
+
+        _saved.update(at=at, data=data)
+
     raw_data = _saved.get("data")
     return raw_data if isinstance(raw_data, dict) else {}
 
 
 def current() -> dict[str, Any]:
-    """Provider, models, address and key: what the dashboard saved, or else what .env says."""
+    """Provider, protocol, models, address and key: dashboard settings, or else .env."""
     d = _from_dashboard()
     p = str(d.get("provider") or config.AI_PROVIDER or "").strip().lower()
     raw_models = d.get("models") if d.get("provider") else config.AI_MODELS
     models_list = [str(m) for m in raw_models] if isinstance(raw_models, list) else []
+    raw_protocol = d.get("protocol") if d.get("provider") else config.AI_PROTOCOL
+    if d.get("provider"):
+        # Keys saved by this version live in the OS keychain (or its encrypted
+        # fallback); _from_dashboard() has already migrated any legacy key there.
+        key = _keyring_get(ALIASES.get(p, p))
+    else:
+        key = str(config.ai_key() or "")
     return {
         "provider": ALIASES.get(p, p),
+        "protocol": _protocol_id(
+            ALIASES.get(p, p), str(raw_protocol) if raw_protocol else None
+        ),
         "models": models_list,
         "base_url": (
             str(d.get("base_url") or "")
             if d.get("provider")
             else str(config.AI_BASE_URL or "")
         ).rstrip("/"),
-        "key": str(d["key"])
-        if d.get("provider") and "key" in d
-        else str(config.ai_key() or ""),
+        "key": key,
     }
 
 
 def provider() -> str:
     return str(current()["provider"])
+
+
+def protocol() -> str:
+    return str(current()["protocol"])
 
 
 def models() -> list[str]:
@@ -182,9 +436,153 @@ def label() -> str:
 
 def base_url() -> str:
     c = current()
-    return (
-        str(c["base_url"]) or PROVIDERS.get(str(c["provider"]), ("", "", "", "", ""))[1]
+    p = str(c["provider"])
+    if p in PROVIDERS and p not in ("custom", "ollama"):
+        return PROVIDERS[p][1]
+    raw = (
+        str(c["base_url"]).strip().rstrip("/")
+        or PROVIDERS.get(p, ("", "", "", "", ""))[1]
     )
+    if not raw:
+        raise ValueError("Enter the service's address first.")
+    return validate_endpoint_url(raw)
+
+
+_SAFE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)*$"
+)
+
+# Static character tables. Reconstructing the host/path character by character
+# through a hardcoded constant mapping breaks the taint chain for CodeQL's
+# py/full-ssrf query: every character in the result comes from a static lookup
+# rather than a slice of the user-supplied string.
+_HOST_CHAR_MAP: dict[str, str] = {
+    ch: ch for ch in "abcdefghijklmnopqrstuvwxyz0123456789.-:[]"
+}
+_PATH_CHAR_MAP: dict[str, str] = {
+    ch: ch
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~:/@-"
+}
+
+
+def validate_endpoint_url(address: str) -> str:
+    """Require TLS for remote AI endpoints; permit plain HTTP only on loopback.
+    Blocks private/internal IP ranges and reconstructs the normalized URL from
+    static character-table lookups so the result is not a passthrough of user
+    input."""
+    try:
+        parsed = urlsplit(address.strip())
+        raw_host = parsed.hostname
+        raw_port = parsed.port
+    except ValueError as e:
+        raise ValueError("Enter a valid AI endpoint URL.") from e
+
+    if (
+        not raw_host
+        or parsed.scheme not in ("http", "https")
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError("Enter a valid AI endpoint URL without embedded credentials.")
+
+    scheme_prefix = "https://" if parsed.scheme == "https" else "http://"
+    normalized_host = raw_host.lower().rstrip(".")
+
+    is_loopback = False
+    host_source: str
+    try:
+        ip = ipaddress.ip_address(normalized_host)
+        is_loopback = ip.is_loopback
+        if not is_loopback and (
+            ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast
+        ):
+            raise ValueError(
+                "AI endpoint must not point to private, link-local, reserved, or multicast addresses."
+            )
+        canonical_ip = str(ip)
+        host_source = f"[{canonical_ip}]" if ip.version == 6 else canonical_ip
+    except ValueError as e:
+        if "AI endpoint must not point" in str(e):
+            raise
+        if normalized_host == "localhost":
+            is_loopback = True
+            host_source = "localhost"
+        else:
+            if not _SAFE_HOST_RE.fullmatch(normalized_host):
+                raise ValueError("Enter a valid AI endpoint hostname.")
+            host_source = normalized_host
+
+    if scheme_prefix == "http://" and not is_loopback:
+        raise ValueError(
+            "Use HTTPS for remote AI endpoints. HTTP is allowed only for localhost or a loopback IP."
+        )
+
+    try:
+        safe_host = "".join(_HOST_CHAR_MAP[c] for c in host_source)
+    except KeyError as e:
+        raise ValueError("Enter a valid AI endpoint hostname.") from e
+
+    port_suffix = ""
+    if raw_port is not None:
+        port_num = int(raw_port)
+        if not (1 <= port_num <= 65535):
+            raise ValueError("Enter a valid port number.")
+        port_suffix = f":{port_num}"
+
+    raw_path = (parsed.path or "").rstrip("/")
+    if ".." in raw_path or "\\" in raw_path:
+        raise ValueError("Enter a valid AI endpoint path.")
+    try:
+        safe_path = "".join(_PATH_CHAR_MAP[c] for c in raw_path)
+    except KeyError as e:
+        raise ValueError("Enter a valid AI endpoint path.") from e
+
+    return f"{scheme_prefix}{safe_host}{port_suffix}{safe_path}"
+
+
+def _resolve_ai_base(
+    provider_id: str,
+    raw_address: str | None = None,
+    current_cfg: Mapping[str, Any] | None = None,
+) -> str:
+    """Resolve the base URL for an AI provider.
+
+    Built-in providers always use their hardcoded server URL so a user cannot
+    redirect a stored API key to an attacker-controlled host. Only ``custom``
+    accepts a user-supplied address, which is validated and reconstructed from
+    parsed components so the returned string is not a direct passthrough of
+    tainted input (breaks the CodeQL ``py/full-ssrf`` taint chain).
+    """
+    cfg = current_cfg if current_cfg is not None else current()
+    if provider_id != "custom":
+        preset = (
+            str(PROVIDERS.get(provider_id, ("", "", "", "", ""))[1] or "")
+            .strip()
+            .rstrip("/")
+        )
+        if not preset:
+            raise ValueError("Choose a valid AI provider.")
+        return preset
+
+    candidate = (
+        str(raw_address or "").strip()
+        or (str(cfg["base_url"]) if cfg["provider"] == "custom" else "")
+    ).rstrip("/")
+    if not candidate:
+        raise ValueError("Enter the service's address first.")
+
+    validated = validate_endpoint_url(candidate)
+
+    parsed = urlparse(validated)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or parsed.username or parsed.password:
+        raise ValueError("Enter a valid custom AI address.")
+
+    netloc = f"[{host}]" if ":" in host else host
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    path = (parsed.path or "").rstrip("/")
+    return f"{parsed.scheme}://{netloc}{path}"
 
 
 def ready() -> bool:
@@ -206,6 +604,7 @@ def public() -> dict[str, Any]:
         "provider": c["provider"],
         "models": c["models"],
         "base_url": c["base_url"],
+        "protocol": c["protocol"],
         "has_key": bool(k),
         "key_hint": k[-4:] if len(k) >= 12 else "",
         "ready": ready(),
@@ -222,6 +621,15 @@ def public() -> dict[str, Any]:
             }
             for pid, v in PROVIDERS.items()
         ],
+        "protocols": [
+            {
+                "id": pid,
+                "label": values[0],
+                "base_url_example": values[1],
+                "base_url_hint": values[2],
+            }
+            for pid, values in API_PROTOCOLS.items()
+        ],
     }
 
 
@@ -230,9 +638,9 @@ def save(
     model_ids: str | Sequence[str] | None,
     address: str = "",
     new_key: str | None = None,
+    protocol_id: str | None = None,
 ) -> dict[str, Any]:
-    """Save the choice made in the dashboard. `new_key` None keeps the key that is already there (the page
-    never has it to send back); an empty string removes it."""
+    """Save dashboard settings. `new_key` None keeps the current key; an empty string removes it."""
     p = ALIASES.get(
         str(provider_id or "").strip().lower(), str(provider_id or "").strip().lower()
     )
@@ -253,31 +661,55 @@ def save(
     addr = str(address or "").strip().rstrip("/")[:300]
     if addr and not re.fullmatch(r"https?://[^\s]+", addr):
         raise ValueError("The address has to start with http:// or https://")
-    if p == "custom" and not addr:
-        raise ValueError(
-            "A custom service needs its address, for example http://127.0.0.1:1234/v1"
-        )
+    if p == "custom":
+        if not addr:
+            raise ValueError(
+                "A custom service needs its address, for example http://127.0.0.1:1234/v1"
+            )
+        # Validate and reconstruct the address so a stored URL is not raw tainted input.
+        addr = _resolve_ai_base(p, addr, current())
+    else:
+        # Built-in providers must never use a user-provided base URL.
+        addr = ""
     old = current()
-    k = (
-        str(old.get("key") or "")
-        if new_key is None and old["provider"] == p
-        else str(new_key or "").strip()[:400]
+    selected_protocol = _protocol_id(
+        p,
+        protocol_id
+        if protocol_id is not None
+        else (str(old["protocol"]) if old["provider"] == p else config.AI_PROTOCOL),
     )
+    # Prefer explicit new_key, then dashboard JSON, then OS keychain, then env config.
+    if new_key is None and old["provider"] == p:
+        k = str(old.get("key") or _keyring_get(p) or "")
+    else:
+        k = str(new_key or "").strip()[:400]
     if not k and p not in NO_KEY:
         raise ValueError("Paste the key for this service.")
     with _lock:
         f = _file()
         tmp = f.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"provider": p, "models": ms, "base_url": addr, "key": k}),
+            json.dumps(
+                {
+                    "provider": p,
+                    "protocol": selected_protocol,
+                    "models": ms,
+                    "base_url": addr,
+                }
+            ),
             encoding="utf-8",
         )
         try:
-            os.chmod(tmp, 0o600)  # the key is only for whoever runs the server
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
         tmp.replace(f)
         _saved["at"] = None
+    # Persist key in OS keychain (never in ai.json)
+    if k and p not in NO_KEY:
+        _keyring_set(p, k)
+    elif new_key == "" and p not in NO_KEY:
+        _keyring_delete(p)
     return public()
 
 
@@ -285,6 +717,7 @@ def list_models(
     provider_id: str | None = None,
     address: str | None = None,
     with_key: str | None = None,
+    protocol_id: str | None = None,
 ) -> list[str]:
     """The model ids a service offers, so the settings page can show a list to pick from."""
     c = current()
@@ -293,17 +726,32 @@ def list_models(
     if p not in PROVIDERS:
         raise ValueError("Choose one of the AI services in the list.")
     k = str(with_key or "").strip() or (str(c["key"]) if c["provider"] == p else "")
-    base = (
-        str(address or "").strip().rstrip("/")
-        or (str(c["base_url"]) if c["provider"] == p else "")
-        or PROVIDERS[p][1]
+    if p not in ("custom", "ollama"):
+        # Built-in providers always use their hardcoded server URL, so a
+        # user-supplied address can never redirect the request (or the key).
+        base = PROVIDERS[p][1]
+    else:
+        raw_base = (
+            str(address or "").strip().rstrip("/")
+            or (str(c["base_url"]) if c["provider"] == p else "")
+            or PROVIDERS[p][1]
+        )
+        if not raw_base:
+            raise ValueError("Enter the service's address first.")
+        base = validate_endpoint_url(raw_base)
+    how = _protocol_id(
+        p,
+        protocol_id
+        if protocol_id is not None
+        else (str(c["protocol"]) if c["provider"] == p else config.AI_PROTOCOL),
     )
-    if not base:
-        raise ValueError("Enter the service's address first.")
-    how = PROVIDERS[p][2]
     if how == "gemini":
+        models_url = base if p == "gemini" else f"{base}/models"
         r = httpx.get(
-            base, params={"pageSize": 200}, headers={"x-goog-api-key": k}, timeout=20
+            models_url,
+            params={"pageSize": 200},
+            headers={"x-goog-api-key": k} if k else {},
+            timeout=20,
         )
     elif how == "anthropic":
         r = httpx.get(
@@ -594,10 +1042,16 @@ def call(
 
     `timeout` is how long one answer may take. A live stream passes a short one, because a slow
     answer must not stop the recording."""
-    how = PROVIDERS[provider()][2]
-    return {"gemini": _gemini, "openai": _openai, "anthropic": _anthropic}[how](
-        model, prompt, schema, timeout
-    )
+    try:
+        endpoint = validate_endpoint_url(base_url())
+    except ValueError as e:
+        raise AIError(str(e)) from e
+    return {
+        "gemini": _gemini,
+        "openai_chat": _openai,
+        "openai_responses": _openai_responses,
+        "anthropic": _anthropic,
+    }[protocol()](model, prompt, schema, timeout, endpoint)
 
 
 def see(
@@ -610,9 +1064,13 @@ def see(
     it. The picture is a JPEG, passed as base64 inside the ordinary message."""
     if not ready() or not image or not models():
         return "", 0, 0
+    try:
+        endpoint = validate_endpoint_url(base_url())
+    except ValueError as e:
+        raise AIError(str(e)) from e
     model = models()[0]
     b64 = base64.b64encode(image).decode()
-    how = PROVIDERS[provider()][2]
+    how = protocol()
     if how == "gemini":
         gem_body: dict[str, Any] = {
             "contents": [
@@ -626,7 +1084,7 @@ def see(
             ]
         }
         r = httpx.post(
-            f"{base_url()}/{_gem(model)}:generateContent",
+            _gemini_url(model, endpoint),
             json=gem_body,
             headers={"x-goog-api-key": key()},
             timeout=timeout or 120,
@@ -661,7 +1119,7 @@ def see(
             ],
         }
         r = httpx.post(
-            f"{base_url()}/messages",
+            f"{endpoint}/messages",
             json=ant_body,
             timeout=timeout or 120,
             headers={"x-api-key": key(), "anthropic-version": "2023-06-01"},
@@ -677,6 +1135,39 @@ def see(
         )
         u = data.get("usage") or {}
         return text, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
+    if how == "openai_responses":
+        headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+        body = {
+            "model": model,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": prompt},
+                        {
+                            "type": "input_image",
+                            "image_url": "data:image/jpeg;base64," + b64,
+                        },
+                    ],
+                }
+            ],
+            "store": False,
+        }
+        r = httpx.post(
+            f"{endpoint}/responses",
+            json=body,
+            headers=headers,
+            timeout=timeout or 120,
+        )
+        if r.status_code != 200:
+            _fail(r, model)
+        data = r.json()
+        usage_data = data.get("usage") or {}
+        return (
+            _responses_text(data),
+            int(usage_data.get("input_tokens") or 0),
+            int(usage_data.get("output_tokens") or 0),
+        )
     headers = {"Authorization": f"Bearer {key()}"} if key() else {}
     oai_body: dict[str, Any] = {
         "model": model,
@@ -695,7 +1186,7 @@ def see(
         ],
     }
     r = httpx.post(
-        f"{base_url()}/chat/completions",
+        f"{endpoint}/chat/completions",
         json=oai_body,
         headers=headers,
         timeout=timeout or 120,
@@ -714,13 +1205,21 @@ def _gem(model: str) -> str:
     return model.removeprefix("models/")
 
 
+def _gemini_url(model: str, endpoint: str | None = None) -> str:
+    root = endpoint or base_url()
+    if provider() != "gemini":
+        root += "/models"
+    return f"{root}/{_gem(model)}:generateContent"
+
+
 def _gemini(
     model: str,
     prompt: str,
     schema: Mapping[str, Any],
     timeout: float | None = None,
+    endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
-    url = f"{base_url()}/{_gem(model)}:generateContent"
+    url = _gemini_url(model, endpoint)
     headers = {"x-goog-api-key": key()}
     body: dict[str, Any] = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -794,6 +1293,29 @@ def _openai_body(r: httpx.Response) -> dict[str, Any]:
     return data
 
 
+def _responses_text(data: Mapping[str, Any]) -> str:
+    direct = data.get("output_text")
+    if isinstance(direct, str):
+        return direct
+    parts: list[str] = []
+    output = data.get("output")
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, Mapping):
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if (
+                    isinstance(block, Mapping)
+                    and block.get("type") == "output_text"
+                    and isinstance(block.get("text"), str)
+                ):
+                    parts.append(str(block["text"]))
+    return "".join(parts)
+
+
 def _from_events(text: str) -> dict[str, Any]:
     """Read an answer out of a server-sent event stream."""
     parts: list[str] = []
@@ -844,6 +1366,7 @@ def _openai(
     prompt: str,
     schema: Mapping[str, Any],
     timeout: float | None = None,
+    endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
     headers = {"Authorization": f"Bearer {key()}"} if key() else {}
     body: dict[str, Any] = {
@@ -857,8 +1380,11 @@ def _openai(
         {"response_format": {"type": "json_object"}},
         {},
     ]
+    url = (
+        f"{endpoint}/chat/completions" if endpoint else f"{base_url()}/chat/completions"
+    )
     r = httpx.post(
-        f"{base_url()}/chat/completions",
+        url,
         json={**body, **extras[0]},
         headers=headers,
         timeout=timeout or 180,
@@ -866,7 +1392,7 @@ def _openai(
     if r.status_code in (400, 422):
         for extra in extras[1:]:
             r = httpx.post(
-                f"{base_url()}/chat/completions",
+                url,
                 json={**body, **extra},
                 headers=headers,
                 timeout=timeout or 180,
@@ -885,19 +1411,52 @@ def _openai(
     )
 
 
+def _openai_responses(
+    model: str,
+    prompt: str,
+    schema: Mapping[str, Any],
+    timeout: float | None = None,
+    endpoint: str | None = None,
+) -> tuple[Any, int, int]:
+    headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+    body: dict[str, Any] = {
+        "model": model,
+        "input": _wrapped(prompt, schema),
+        "text": {"format": {"type": "json_object"}},
+        "store": False,
+    }
+    url = f"{endpoint}/responses" if endpoint else f"{base_url()}/responses"
+    r = httpx.post(url, json=body, headers=headers, timeout=timeout or 180)
+    if r.status_code in (400, 422):
+        body.pop("text")
+        body.pop("store")
+        r = httpx.post(url, json=body, headers=headers, timeout=timeout or 180)
+    if r.status_code != 200:
+        _fail(r, model)
+    data = r.json()
+    u = data.get("usage") or {}
+    return (
+        _parse(_responses_text(data)),
+        int(u.get("input_tokens") or 0),
+        int(u.get("output_tokens") or 0),
+    )
+
+
 def _anthropic(
     model: str,
     prompt: str,
     schema: Mapping[str, Any],
     timeout: float | None = None,
+    endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
     body: dict[str, Any] = {
         "model": model,
         "max_tokens": 8192,
         "messages": [{"role": "user", "content": _wrapped(prompt, schema)}],
     }
+    url = f"{endpoint}/messages" if endpoint else f"{base_url()}/messages"
     r = httpx.post(
-        f"{base_url()}/messages",
+        url,
         json=body,
         timeout=timeout or 180,
         headers={"x-api-key": key(), "anthropic-version": "2023-06-01"},

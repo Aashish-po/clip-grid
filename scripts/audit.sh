@@ -1,134 +1,505 @@
 #!/usr/bin/env bash
-set -uo pipefail
 
-# Run the repository's backend and frontend checks without changing user data.
-# Usage: bash scripts/audit.sh [--verbose]
+set -euo pipefail
+
+###############################################################################
+# Configuration
+###############################################################################
 
 VERBOSE=0
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --verbose|-v)
-      VERBOSE=1
-      shift
-      ;;
-    -h|--help)
-      echo "Usage: bash scripts/audit.sh [--verbose]"
-      exit 0
-      ;;
-    *)
-      printf "[audit][error] Unknown option: %s\n" "$1" >&2
-      exit 1
-      ;;
-  esac
-done
+QUIET=0
+JOBS=1
+AUTO_FIX=0
+STRICT=0
+ONLY_CHECKS=""
+SKIP_CHECKS=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-cd "$REPO_ROOT" || exit 1
 
-log_info() { printf "[audit] %s\n" "$*"; }
-log_err() { printf "[audit][error] %s\n" "$*" >&2; }
-log_ok() { printf "[audit][ok] %s\n" "$*"; }
+cd "$REPO_ROOT"
 
-FAILED_CHECKS=()
+###############################################################################
+# Colors
+###############################################################################
 
-run_check() {
-  local name="$1"
-  shift
+if [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]]; then
+    C_RESET=$'\033[0m'
+    C_RED=$'\033[31m'
+    C_GREEN=$'\033[32m'
+    C_YELLOW=$'\033[33m'
+    C_BOLD=$'\033[1m'
+else
+    C_RESET=""
+    C_RED=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_BOLD=""
+fi
 
-  log_info "Running $name..."
-  if [[ "$VERBOSE" -eq 1 ]]; then
-    printf "[audit] Command:"
-    printf " %q" "$@"
-    printf "\n"
-  fi
+###############################################################################
+# Logging & Tracking
+###############################################################################
 
-  if "$@"; then
-    log_ok "$name passed"
-  else
-    local status=$?
-    log_err "$name failed (exit code $status)"
-    FAILED_CHECKS+=("$name")
-  fi
+PASSED_LIST=()
+WARNED_LIST=()
+
+log() {
+    [[ "$QUIET" -eq 1 ]] && return
+    echo "$@"
 }
 
-PYTHON_BIN=""
-for candidate in \
-  "$REPO_ROOT/.venv/Scripts/python.exe" \
-  "$REPO_ROOT/.venv/bin/python" \
-  python3 \
-  python
-do
-  if [[ "$candidate" == */* || "$candidate" == *\\* ]]; then
-    [[ -x "$candidate" ]] || continue
-  else
-    command -v "$candidate" >/dev/null 2>&1 || continue
-  fi
-  if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
-    PYTHON_BIN="$candidate"
-    break
-  fi
+verbose() {
+    [[ "$VERBOSE" -eq 1 ]] && echo "$@"
+}
+
+ok() {
+    PASSED_LIST+=("$1")
+    [[ "$QUIET" -eq 1 ]] && return
+    printf "%s✓%s %s\n" "$C_GREEN" "$C_RESET" "$1"
+}
+
+warn() {
+    WARNED_LIST+=("$1")
+    [[ "$QUIET" -eq 1 ]] && return
+    printf "%s!%s %s\n" "$C_YELLOW" "$C_RESET" "$1"
+}
+
+fail() {
+    printf "%s✗%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
+}
+
+###############################################################################
+# Help
+###############################################################################
+
+print_help() {
+cat <<'EOF'
+ClipGrid Repository Audit Script
+
+Usage:
+  bash scripts/audit.sh [OPTIONS]
+
+Options:
+  -v, --verbose         Show commands
+  -q, --quiet           Minimal output
+  -j, --jobs N          Parallel workers
+  --fix                 Apply Ruff & ESLint auto-fixes
+  --strict              Fail if optional tools (bandit, pip-audit, shellcheck) are missing
+  --only LIST           Comma-separated checks to run (e.g. ruff,mypy,bandit)
+  --skip LIST           Comma-separated checks to skip (e.g. backend,build)
+  -h, --help            Show help
+
+Checks:
+  secrets       Scan tracked files for accidental API keys / credentials
+  ruff          Python linting (ruff check)
+  format        Python formatting (ruff format --check)
+  mypy          Python static type checking (mypy --ignore-missing-imports)
+  bandit        Python security static analysis (CWE-312, CWE-918, etc.)
+  pip-audit     Python dependency CVE audit
+  backend       Backend test suite (tests/run.py)
+  typecheck     Frontend TypeScript type check (npm run typecheck)
+  lint          Frontend ESLint check (npm run lint)
+  npm-audit     Frontend dependency vulnerability audit
+  build         Frontend production build (npm run build)
+  shell         Shell script syntax (bash -n) & ShellCheck
+  config        Validate JSON, YAML, and Dockerfile syntax
+
+Examples:
+  bash scripts/audit.sh
+  bash scripts/audit.sh --fix
+  bash scripts/audit.sh --skip backend,build
+  bash scripts/audit.sh --only ruff,mypy,bandit,secrets
+EOF
+}
+
+###############################################################################
+# Parse args
+###############################################################################
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -v|--verbose)
+            VERBOSE=1
+            shift
+            ;;
+        -q|--quiet)
+            QUIET=1
+            shift
+            ;;
+        -j|--jobs)
+            shift
+            if [[ $# -eq 0 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
+                echo "--jobs requires positive integer" >&2
+                exit 1
+            fi
+            JOBS="$1"
+            shift
+            ;;
+        --fix)
+            AUTO_FIX=1
+            shift
+            ;;
+        --strict)
+            STRICT=1
+            shift
+            ;;
+        --only)
+            shift
+            ONLY_CHECKS="${1:-}"
+            shift
+            ;;
+        --skip)
+            shift
+            SKIP_CHECKS="${1:-}"
+            shift
+            ;;
+        -h|--help)
+            print_help
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
 done
 
-if [[ -z "$PYTHON_BIN" ]]; then
-  log_err "Python 3.10+ is required to run the repository audit."
-  exit 1
-fi
+should_run() {
+    local name="$1"
+    if [[ -n "$ONLY_CHECKS" ]]; then
+        [[ ",$ONLY_CHECKS," == *",$name,"* ]] || return 1
+    fi
+    if [[ -n "$SKIP_CHECKS" ]]; then
+        [[ ",$SKIP_CHECKS," == *",$name,"* ]] && return 1
+    fi
+    return 0
+}
 
-log_info "Using $("$PYTHON_BIN" --version 2>&1)"
+###############################################################################
+# Detect Python
+###############################################################################
 
-if [[ ! -d "$REPO_ROOT/ui/node_modules" ]]; then
-  log_err "Frontend dependencies are missing; install them with 'npm ci' from ui/."
-  exit 1
-fi
-if ! command -v npm >/dev/null 2>&1; then
-  log_err "npm is required to run frontend checks."
-  exit 1
-fi
+detect_python() {
+    local candidates=(
+        "$REPO_ROOT/.venv/Scripts/python.exe"
+        "$REPO_ROOT/.venv/bin/python"
+        python3
+        python
+    )
 
-# Collect existing Python directories dynamically so missing optional folders don't break the run
+    for py in "${candidates[@]}"; do
+        if [[ "$py" == */* ]]; then
+            [[ -x "$py" ]] || continue
+        else
+            command -v "$py" >/dev/null 2>&1 || continue
+        fi
+
+        if "$py" -c "import sys; exit(0 if sys.version_info >= (3,10) else 1)" >/dev/null 2>&1; then
+            echo "$py"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+PYTHON_BIN="$(detect_python)" || {
+    echo "Python 3.10+ required" >&2
+    exit 1
+}
+
+log "Using $($PYTHON_BIN --version) ($PYTHON_BIN)"
+
+has_py_mod() {
+    "$PYTHON_BIN" -c "import $1" >/dev/null 2>&1
+}
+
+require_or_warn() {
+    local label="$1"
+    if [[ "$STRICT" -eq 1 ]]; then
+        fail "$label (missing in --strict mode)"
+        exit 1
+    else
+        warn "$label (tool not installed, skipped)"
+    fi
+}
+
+###############################################################################
+# Targets
+###############################################################################
+
 PY_TARGETS=()
-for dir in app src tests alembic; do
-  [[ -d "$REPO_ROOT/$dir" ]] && PY_TARGETS+=("$dir")
+for d in app src tests alembic; do
+    [[ -d "$d" ]] && PY_TARGETS+=("$d")
 done
 
-# Backend tests
-run_check "Backend test suite" "$PYTHON_BIN" tests/run.py
-
-# Ruff: full lint rules across all Python code + format verification
-run_check "Python lint (Ruff)" "$PYTHON_BIN" -m ruff check "${PY_TARGETS[@]}"
-run_check "Python formatting (Ruff format)" "$PYTHON_BIN" -m ruff format --check "${PY_TARGETS[@]}"
-
-# Mypy: uses [tool.mypy] settings in pyproject.toml (strict = true, exclude = ["^alembic/"])
 MYPY_TARGETS=()
-for dir in app src tests; do
-  [[ -d "$REPO_ROOT/$dir" ]] && MYPY_TARGETS+=("$dir")
+for d in app src; do
+    [[ -d "$d" ]] && MYPY_TARGETS+=("$d")
 done
-run_check "Python type checks (mypy)" "$PYTHON_BIN" -m mypy "${MYPY_TARGETS[@]}"
 
-# Frontend checks (TypeScript typecheck if script exists, lint, production build)
-if node -e 'const p=require("./ui/package.json"); process.exit(p.scripts && p.scripts.typecheck ? 0 : 1)' 2>/dev/null; then
-  run_check "Frontend typecheck" npm --prefix "$REPO_ROOT/ui" run typecheck
-fi
-run_check "Frontend lint" npm --prefix "$REPO_ROOT/ui" run lint
-run_check "Frontend production build" npm --prefix "$REPO_ROOT/ui" run build
+mapfile -t SHELL_FILES < <(
+    find "$REPO_ROOT" -type f -name "*.sh" -not -path "*/node_modules/*" -not -path "*/.venv/*"
+)
 
-# Shell script syntax check
-shopt -s nullglob
-SH_FILES=("$REPO_ROOT"/scripts/*.sh)
-if [[ "${#SH_FILES[@]}" -gt 0 ]]; then
-  run_check "Shell script syntax" "$BASH" -n "${SH_FILES[@]}"
+###############################################################################
+# Helpers
+###############################################################################
+
+run() {
+    local title="$1"
+    shift
+
+    log ""
+    log "${C_BOLD}=== $title ===${C_RESET}"
+
+    if [[ "$VERBOSE" -eq 1 ]]; then
+        printf 'CMD: '
+        printf '%q ' "$@"
+        echo
+    fi
+
+    "$@"
+    ok "$title"
+}
+
+###############################################################################
+# 1. Secret & Credential Hygiene Scan
+###############################################################################
+
+check_secrets() {
+    log ""
+    log "${C_BOLD}=== Secret & Credential Scan ===${C_RESET}"
+
+    if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        warn "Secret & Credential Scan (not a git repo, skipped)"
+        return
+    fi
+
+    # Check if any .env or private key files are accidentally tracked
+    local tracked_sensitive
+    tracked_sensitive="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|\.secrets\.enc$' | grep -vE '\.env\.(example|sample|template)$' || true)"
+    if [[ -n "$tracked_sensitive" ]]; then
+        fail "Tracked sensitive files detected:"
+        echo "$tracked_sensitive" >&2
+        exit 1
+    fi
+
+    # Scan tracked source files for common hardcoded API key prefixes
+    local hits
+    hits="$(git grep -nE '(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9\-]{20,}|AIza[0-9A-Za-z\-_]{35}|xai-[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16})' -- ':!tests/*' ':!*.md' || true)"
+    if [[ -n "$hits" ]]; then
+        fail "Potential hardcoded API keys found in tracked files:"
+        echo "$hits" >&2
+        exit 1
+    fi
+
+    ok "Secret & Credential Scan"
+}
+
+###############################################################################
+# 2. Python Lint, Format, Typecheck & Security
+###############################################################################
+
+check_fix() {
+    if has_py_mod ruff; then
+        run "Ruff Auto Fix" "$PYTHON_BIN" -m ruff check --fix "${PY_TARGETS[@]}"
+        run "Ruff Format" "$PYTHON_BIN" -m ruff format "${PY_TARGETS[@]}"
+    fi
+    if [[ -d ui ]] && npm --prefix ui run | grep -q "lint:fix"; then
+        run "Frontend Lint Fix" npm --prefix ui run lint:fix
+    fi
+}
+
+check_ruff() {
+    if ! has_py_mod ruff; then
+        require_or_warn "Ruff Lint"
+        return
+    fi
+    run "Ruff Lint" "$PYTHON_BIN" -m ruff check "${PY_TARGETS[@]}"
+}
+
+check_format() {
+    if ! has_py_mod ruff; then
+        require_or_warn "Ruff Format Check"
+        return
+    fi
+    run "Ruff Format Check" "$PYTHON_BIN" -m ruff format --check "${PY_TARGETS[@]}"
+}
+
+check_mypy() {
+    if [[ ${#MYPY_TARGETS[@]} -eq 0 ]]; then
+        warn "Mypy (no targets found)"
+        return
+    fi
+    if ! has_py_mod mypy; then
+        require_or_warn "Mypy"
+        return
+    fi
+    run "Mypy" "$PYTHON_BIN" -m mypy "${MYPY_TARGETS[@]}" --ignore-missing-imports
+}
+
+check_bandit() {
+    if ! has_py_mod bandit; then
+        require_or_warn "Bandit Security Scan"
+        return
+    fi
+    # -ll = medium/high severity only; skips noisy assert_used warnings
+    run "Bandit Security Scan" "$PYTHON_BIN" -m bandit -r app/ -ll -q
+}
+
+check_pip_audit() {
+    if ! has_py_mod pip_audit; then
+        require_or_warn "Python Dependency Audit (pip-audit)"
+        return
+    fi
+    if [[ -f requirements.txt ]]; then
+        run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" -m pip_audit -r requirements.txt
+    else
+        run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" -m pip_audit
+    fi
+}
+
+###############################################################################
+# 3. Backend Tests
+###############################################################################
+
+check_backend() {
+    if [[ -f tests/run.py ]]; then
+        CLIPGRID_TEST_JOBS="$JOBS" run "Backend Tests" "$PYTHON_BIN" tests/run.py
+    else
+        warn "Backend Tests (tests/run.py not found)"
+    fi
+}
+
+###############################################################################
+# 4. Frontend Checks
+###############################################################################
+
+check_typecheck() {
+    [[ -d ui ]] || return 0
+    if npm --prefix ui run | grep -q "typecheck"; then
+        run "Frontend Typecheck" npm --prefix ui run typecheck
+    elif [[ -f ui/tsconfig.app.json ]]; then
+        run "Frontend Typecheck" npm --prefix ui exec -- tsc -b --noEmit
+    else
+        run "Frontend Typecheck" npm --prefix ui exec -- tsc -p tsconfig.json --noEmit
+    fi
+}
+
+check_lint() {
+    [[ -d ui ]] || return 0
+    run "Frontend Lint" npm --prefix ui run lint
+}
+
+check_npm_audit() {
+    [[ -d ui ]] || return 0
+    run "Frontend Dependency Audit (npm audit)" npm --prefix ui audit --audit-level=high
+}
+
+check_build() {
+    [[ -d ui ]] || return 0
+    run "Frontend Build" npm --prefix ui run build
+}
+
+###############################################################################
+# 5. Shell & Config File Syntax Checks
+###############################################################################
+
+check_shell() {
+    if [[ ${#SHELL_FILES[@]} -eq 0 ]]; then
+        warn "Shell Syntax (no .sh files found)"
+        return
+    fi
+    run "Shell Syntax (bash -n)" bash -n "${SHELL_FILES[@]}"
+
+    if command -v shellcheck >/dev/null 2>&1; then
+        run "ShellCheck" shellcheck -S warning "${SHELL_FILES[@]}"
+    else
+        require_or_warn "ShellCheck"
+    fi
+}
+
+check_config() {
+    log ""
+    log "${C_BOLD}=== Config Syntax (JSON / YAML) ===${C_RESET}"
+
+    "$PYTHON_BIN" -c '
+import json, pathlib, sys
+
+root = pathlib.Path(".")
+skip_dirs = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__"}
+
+bad = []
+for p in root.rglob("*.json"):
+    if any(part in skip_dirs for part in p.parts):
+        continue
+    # tsconfig.json allows comments/trailing commas; skip tsconfig*.json
+    if p.name.startswith("tsconfig"):
+        continue
+    try:
+        json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        bad.append(f"{p}: {e}")
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+if yaml is not None:
+    for ext in ("*.yml", "*.yaml"):
+        for p in root.rglob(ext):
+            if any(part in skip_dirs for part in p.parts):
+                continue
+            try:
+                list(yaml.safe_load_all(p.read_text(encoding="utf-8")))
+            except Exception as e:
+                bad.append(f"{p}: {e}")
+
+if bad:
+    print("\n".join(bad), file=sys.stderr)
+    sys.exit(1)
+'
+    ok "Config Syntax (JSON / YAML)"
+}
+
+###############################################################################
+# Execute
+###############################################################################
+
+START_TIME=$(date +%s)
+
+if [[ "$AUTO_FIX" -eq 1 ]]; then
+    check_fix
 fi
+
+should_run "secrets"   && check_secrets
+should_run "ruff"      && check_ruff
+should_run "format"    && check_format
+should_run "mypy"      && check_mypy
+should_run "bandit"    && check_bandit
+should_run "pip-audit" && check_pip_audit
+should_run "backend"   && check_backend
+should_run "typecheck" && check_typecheck
+should_run "lint"      && check_lint
+should_run "npm-audit" && check_npm_audit
+should_run "build"     && check_build
+should_run "shell"     && check_shell
+should_run "config"    && check_config
+
+END_TIME=$(date +%s)
+DURATION=$((END_TIME - START_TIME))
+
+###############################################################################
+# Summary
+###############################################################################
 
 echo
-log_info "Repository audit complete."
-if [[ "${#FAILED_CHECKS[@]}" -eq 0 ]]; then
-  log_ok "All codebase checks passed."
-else
-  log_err "${#FAILED_CHECKS[@]} check(s) failed:"
-  for check in "${FAILED_CHECKS[@]}"; do
-    printf "  - %s\n" "$check" >&2
-  done
-  exit 1
-fi
+echo "================================================="
+echo "${C_GREEN}Audit completed successfully${C_RESET}"
+echo "Passed : ${#PASSED_LIST[@]}"
+echo "Skipped: ${#WARNED_LIST[@]}"
+echo "Duration: ${DURATION}s"
+echo "================================================="

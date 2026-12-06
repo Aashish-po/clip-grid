@@ -1,7 +1,7 @@
 """Messages to your phone: Discord webhook and/or Telegram bot, WhatsApp, and/or SMS, whichever is set up in Settings."""
 
 import logging
-import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -152,16 +152,19 @@ def digest_loop(make_summary: Callable[[], str]) -> None:
 
 def keep_awake_loop(is_busy: Callable[[], Any]) -> None:
     """Stops Windows going to sleep while something is recording or waiting to post."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return  # servers don't go to sleep
     import ctypes
 
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return
     ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
     state = None
     while True:
         want = bool(is_busy())
         if want != state:
-            ctypes.windll.kernel32.SetThreadExecutionState(
+            windll.kernel32.SetThreadExecutionState(
                 ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if want else 0)
             )
             state = want

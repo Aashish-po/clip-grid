@@ -1,274 +1,316 @@
-"""Abuse and limit tests against a throwaway ClipGrid server. Usage: test_abuse.py <base url> <project root>"""
+"""Abuse and limit tests against a throwaway ClipGrid server.
 
+Usage: test_abuse.py <base url> <project root>
+"""
+
+import os
+import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
 
 import httpx
 
-BASE = sys.argv[1]
-ORIGIN = {"Origin": BASE}
-EMAIL = f"zed-{uuid.uuid4().hex}@example.com"
-fails = []
+
+class Checks:
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+
+    def expect(self, name: str, actual: object, expected: object) -> None:
+        passed = expected(actual) if callable(expected) else actual == expected
+        print(
+            ("PASS " if passed else "FAIL ")
+            + name
+            + ("" if passed else f"   got {actual!r}")
+        )
+        if not passed:
+            self.failures.append(name)
 
 
-def check(name, got, want):
-    ok = got == want if not callable(want) else want(got)
-    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"   got {got!r}"))
-    if not ok:
-        fails.append(name)
+def run_probe(code: str, project_root: str, python: str) -> str:
+    result = subprocess.run(
+        [python, "-c", code],
+        check=True,
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
 
 
-c = httpx.Client(base_url=BASE + "/", timeout=60)
-anon = httpx.Client(base_url=BASE + "/", timeout=60)
-r = c.post(
-    "/api/auth/signup",
-    json={"email": EMAIL, "password": "test-pass-123", "name": "Zed"},
-    headers=ORIGIN,
-)
-assert r.status_code == 200, r.text
-
-# ---- big bodies are refused before anything reads them
-big = b"x" * (300 * 1024)
-check(
-    "300 KB login body refused (signed out)",
-    anon.post(
-        "/api/auth/login",
-        content=big,
-        headers={**ORIGIN, "Content-Type": "application/json"},
-    ).status_code,
-    413,
-)
-check(
-    "300 KB body to an unknown address refused",
-    anon.post("/api/auth/nothing-here", content=big).status_code,
-    413,
-)
+def verify_user(user: httpx.Client, project_root: str, python: str) -> None:
+    user_id = user.get("/api/auth/me").json()["user"]["id"]
+    subprocess.run(
+        [
+            python,
+            "-c",
+            f"from app import auth, db; db.init(); auth.mark_verified({user_id!r})",
+        ],
+        check=True,
+        cwd=project_root,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+    )
 
 
-def chunks():
-    for _ in range(40):
-        yield b"y" * 16384
+def check_body_limits(checks: Checks, anonymous: httpx.Client) -> None:
+    body = b"x" * (300 * 1024)
+    checks.expect(
+        "300 KB login body refused (signed out)",
+        anonymous.post(
+            "/api/auth/login",
+            content=body,
+            headers={
+                "Origin": str(anonymous.base_url).rstrip("/"),
+                "Content-Type": "application/json",
+            },
+        ).status_code,
+        413,
+    )
+    checks.expect(
+        "300 KB body to an unknown address refused",
+        anonymous.post("/api/auth/nothing-here", content=body).status_code,
+        413,
+    )
+
+    def chunks() -> Iterator[bytes]:
+        for _ in range(40):
+            yield b"y" * 16384
+
+    checks.expect(
+        "chunked 640 KB body with no length refused",
+        anonymous.post(
+            "/api/auth/login",
+            content=chunks(),
+            headers={
+                "Origin": str(anonymous.base_url).rstrip("/"),
+                "Content-Type": "application/json",
+            },
+        ).status_code,
+        lambda status: status in (413, 400),
+    )
 
 
-check(
-    "chunked 640 KB body with no length refused",
-    anon.post(
-        "/api/auth/login",
-        content=chunks(),
-        headers={**ORIGIN, "Content-Type": "application/json"},
-    ).status_code,
-    lambda s: s in (413, 400),
-)
-check(
-    "normal login still works",
-    anon.post(
-        "/api/auth/login",
-        json={"email": EMAIL, "password": "test-pass-123"},
-        headers=ORIGIN,
-    ).status_code,
-    200,
-)
+def check_sync(checks: Checks, user: httpx.Client, anonymous: httpx.Client) -> None:
+    first = user.get("/api/sync").json()
+    checks.expect(
+        "first sync sends everything",
+        sorted(first),
+        ["accounts", "ai", "creators", "jobs", "unread", "v"],
+    )
+    unchanged = user.get("/api/sync", params={"v": first["v"]}).json()
+    checks.expect("second sync says nothing changed", unchanged, {"v": first["v"]})
 
-# ---- the page's cheap check
-s1 = c.get("/api/sync").json()
-check(
-    "first sync sends everything",
-    sorted(s1),
-    ["accounts", "ai", "creators", "jobs", "unread", "v"],
-)
-s2 = c.get("/api/sync", params={"v": s1["v"]}).json()
-check("second sync says nothing changed", s2, {"v": s1["v"]})
-c.post("/api/creators", json={"name": "Sync Test"}, headers=ORIGIN)
-s3 = c.get("/api/sync", params={"v": s1["v"]}).json()
-check(
-    "sync notices a new creator",
-    [x["name"] for x in s3.get("creators", [])],
-    ["Sync Test"],
-)
-check(
-    "sync needs a session",
-    anon.__class__(base_url=BASE).get("/api/sync").status_code,
-    401,
-)
+    user.post(
+        "/api/creators",
+        json={"name": "Sync Test"},
+        headers={"Origin": str(user.base_url).rstrip("/")},
+    )
+    updated = user.get("/api/sync", params={"v": first["v"]}).json()
+    checks.expect(
+        "sync notices a new creator",
+        [creator["name"] for creator in updated.get("creators", [])],
+        ["Sync Test"],
+    )
+    checks.expect(
+        "sync needs a session",
+        anonymous.get("/api/sync").status_code,
+        401,
+    )
 
-# ---- unverified account: no AI work, no uploads accepted
-check(
-    "unverified cannot start a job",
-    c.post(
-        "/api/jobs",
-        json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
-        headers=ORIGIN,
-    ).status_code,
-    403,
-)
-check(
-    "unverified upload refused before the file is read",
-    c.post(
-        "/api/upload",
-        files={"file": ("a.mp4", b"0" * 200000, "video/mp4")},
-        headers=ORIGIN,
-    ).status_code,
-    403,
-)
 
-# ---- confirm the email the way the server would after the link is clicked, then try bad options
-import os
-import subprocess
-
-uid = c.get("/api/auth/me").json()["user"]["id"]
-subprocess.run(
-    [
-        sys.executable,
-        "-c",
-        f"from app import auth, db; db.init(); auth.mark_verified({uid!r})",
-    ],
-    cwd=sys.argv[2],
-    env=os.environ,
-    check=True,
-    capture_output=True,
-)
-check("verified now", c.get("/api/auth/me").json()["user"]["verified"], True)
-for bad in (
-    {"range_start": -5},
-    {"range_start": 50, "range_end": 10},
-    {"quality": "abc"},
-    {"range_end": "NaN"},
-):
-    check(
-        f"options {bad} refused",
-        c.post(
+def check_unverified_account(checks: Checks, user: httpx.Client) -> None:
+    origin = {"Origin": str(user.base_url).rstrip("/")}
+    checks.expect(
+        "unverified cannot start a job",
+        user.post(
             "/api/jobs",
-            json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "options": bad},
-            headers=ORIGIN,
+            json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            headers=origin,
+        ).status_code,
+        403,
+    )
+    checks.expect(
+        "unverified upload refused before the file is read",
+        user.post(
+            "/api/upload",
+            files={"file": ("a.mp4", b"0" * 200000, "video/mp4")},
+            headers=origin,
+        ).status_code,
+        403,
+    )
+
+
+def check_job_validation(checks: Checks, user: httpx.Client) -> None:
+    origin = {"Origin": str(user.base_url).rstrip("/")}
+    checks.expect(
+        "verified now",
+        user.get("/api/auth/me").json()["user"]["verified"],
+        True,
+    )
+
+    bad_options = (
+        {"range_start": -5},
+        {"range_start": 50, "range_end": 10},
+        {"quality": "abc"},
+        {"range_end": "NaN"},
+    )
+    for options in bad_options:
+        checks.expect(
+            f"options {options} refused",
+            user.post(
+                "/api/jobs",
+                json={
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "options": options,
+                },
+                headers=origin,
+            ).status_code,
+            400,
+        )
+
+    invalid_urls = (
+        ("non-video site refused", "http://169.254.169.254/latest/meta-data"),
+        ("look-alike host refused", "https://youtube.com.evil.example/watch?v=1"),
+        ("user@host trick refused", "https://youtube.com@127.0.0.1/x"),
+    )
+    for name, url in invalid_urls:
+        checks.expect(
+            name,
+            user.post("/api/jobs", json={"url": url}, headers=origin).status_code,
+            400,
+        )
+    checks.expect(
+        "no jobs were created by any of that", user.get("/api/jobs").json(), []
+    )
+    checks.expect(
+        "upload of a non-video refused",
+        user.post(
+            "/api/upload",
+            files={"file": ("a.exe", b"MZ" + b"0" * 1000, "application/octet-stream")},
+            headers=origin,
         ).status_code,
         400,
     )
-check(
-    "non-video site refused",
-    c.post(
-        "/api/jobs",
-        json={"url": "http://169.254.169.254/latest/meta-data"},
-        headers=ORIGIN,
-    ).status_code,
-    400,
-)
-check(
-    "look-alike host refused",
-    c.post(
-        "/api/jobs",
-        json={"url": "https://youtube.com.evil.example/watch?v=1"},
-        headers=ORIGIN,
-    ).status_code,
-    400,
-)
-check(
-    "user@host trick refused",
-    c.post(
-        "/api/jobs", json={"url": "https://youtube.com@127.0.0.1/x"}, headers=ORIGIN
-    ).status_code,
-    400,
-)
-check("no jobs were created by any of that", c.get("/api/jobs").json(), [])
-check(
-    "upload of a non-video refused",
-    c.post(
-        "/api/upload",
-        files={"file": ("a.exe", b"MZ" + b"0" * 1000, "application/octet-stream")},
-        headers=ORIGIN,
-    ).status_code,
-    400,
-)
 
-# ---- Google sign-in cannot be finished by a different browser
-check(
-    "google callback without the browser's cookie",
-    anon.get(
+
+def check_google_sign_in(checks: Checks, anonymous: httpx.Client) -> None:
+    response = anonymous.get(
         "/auth/google/callback",
         params={"code": "x", "state": "y"},
         follow_redirects=False,
-    ).headers.get("location"),
-    "/login?error=google",
-)
-
-# ---- caching: a browser that already has the current copy gets "not modified", never a stale or shared private page
-fresh = httpx.Client(base_url=BASE, timeout=60)  # a browser nobody has signed in on
-for path, who in (
-    ("/", fresh),
-    ("/login", fresh),
-    ("/app", c),
-    ("/brand/favicon.svg", anon),
-    ("/assets/ascii.js", anon),
-):
-    r1 = who.get(path)
-    tag = r1.headers.get("etag", "")
-    r2 = who.get(path, headers={"If-None-Match": tag})
-    check(
-        f"{path} is not re-sent when unchanged",
-        (r1.status_code, bool(tag), r2.status_code, len(r2.content)),
-        (200, True, 304, 0),
     )
-    check(
-        f"{path} is sent again when the copy is old",
-        who.get(path, headers={"If-None-Match": '"something-else"'}).status_code,
-        200,
+    checks.expect(
+        "google callback without the browser's cookie",
+        response.headers.get("location"),
+        "/login?error=google",
     )
-check(
-    "the signed-in app page is never kept by a shared cache",
-    "private" in c.get("/app").headers.get("cache-control", ""),
-    True,
-)
-check(
-    "API answers are never cached",
-    c.get("/api/status").headers.get("cache-control"),
-    "no-store",
-)
-check(
-    "not-modified never bypasses sign-in",
-    httpx.Client(base_url=BASE)
-    .get(
-        "/app",
-        headers={"If-None-Match": c.get("/app").headers.get("etag", "")},
-        follow_redirects=False,
+
+
+def check_caching(
+    checks: Checks,
+    user: httpx.Client,
+    anonymous: httpx.Client,
+    fresh: httpx.Client,
+) -> None:
+    for path, client in (
+        ("/", fresh),
+        ("/login", fresh),
+        ("/app", user),
+        ("/brand/favicon.svg", anonymous),
+        ("/assets/ascii.js", anonymous),
+    ):
+        first = client.get(path)
+        etag = first.headers.get("etag", "")
+        unchanged = client.get(path, headers={"If-None-Match": etag})
+        checks.expect(
+            f"{path} is not re-sent when unchanged",
+            (
+                first.status_code,
+                bool(etag),
+                unchanged.status_code,
+                len(unchanged.content),
+            ),
+            (200, True, 304, 0),
+        )
+        checks.expect(
+            f"{path} is sent again when the copy is old",
+            client.get(path, headers={"If-None-Match": '"something-else"'}).status_code,
+            200,
+        )
+
+    checks.expect(
+        "the signed-in app page is never kept by a shared cache",
+        "private" in user.get("/app").headers.get("cache-control", ""),
+        True,
     )
-    .status_code,
-    303,
-)
+    checks.expect(
+        "API answers are never cached",
+        user.get("/api/status").headers.get("cache-control"),
+        "no-store",
+    )
+    unauthenticated = httpx.Client(base_url=str(user.base_url), timeout=60)
+    try:
+        response = unauthenticated.get(
+            "/app",
+            headers={"If-None-Match": user.get("/app").headers.get("etag", "")},
+            follow_redirects=False,
+        )
+        checks.expect("not-modified never bypasses sign-in", response.status_code, 303)
+    finally:
+        unauthenticated.close()
 
-# ---- the visitor address: a header anyone can send must not let them dodge rate limits
-import subprocess
+    checks.expect(
+        "redirects are never cached",
+        fresh.get("/app", follow_redirects=False).headers.get("cache-control"),
+        "private, no-store",
+    )
+    checks.expect(
+        "a missing file is never cached",
+        fresh.get("/brand/nope.png").headers.get("cache-control"),
+        "private, no-store",
+    )
 
-probe = """
+
+def check_proxy_address(checks: Checks, project_root: str, python: str) -> None:
+    ip_probe = """
 import os
-os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"; os.environ["CLIPGRID_TRUST_PROXY"] = "1"
+os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"
+os.environ["CLIPGRID_TRUST_PROXY"] = "1"
 from app import server
 from starlette.datastructures import Headers
-class R:
-    def __init__(s, peer, h): s.headers = Headers(h); s.client = type("C", (), {"host": peer})()
-print(server._ip(R("203.0.113.9", {"cf-connecting-ip": "1.2.3.4"})),
-      server._ip(R("10.0.0.2", {"x-forwarded-for": "172.67.1.1", "cf-connecting-ip": "1.2.3.4"})),
-      server._ip(R("10.0.0.2", {"x-forwarded-for": "198.51.100.7", "cf-connecting-ip": "1.2.3.4"})))
-"""
-got = subprocess.run(
-    [sys.executable, "-c", probe],
-    check=False,
-    cwd=sys.argv[2],
-    capture_output=True,
-    text=True,
-).stdout.split()
-check(
-    "a forged visitor header is ignored, the CDN's is used",
-    got,
-    ["203.0.113.9", "1.2.3.4", "198.51.100.7"],
+class Request:
+    def __init__(self, peer, headers):
+        self.headers = Headers(headers)
+        self.client = type("Client", (), {"host": peer})()
+print(
+    server._ip(Request("203.0.113.9", {"cf-connecting-ip": "1.2.3.4"})),
+    server._ip(Request("10.0.0.2", {
+        "x-forwarded-for": "172.67.1.1",
+        "cf-connecting-ip": "1.2.3.4",
+    })),
+    server._ip(Request("10.0.0.2", {
+        "x-forwarded-for": "198.51.100.7",
+        "cf-connecting-ip": "1.2.3.4",
+    })),
 )
+"""
+    checks.expect(
+        "a forged visitor header is ignored, the CDN's is used",
+        run_probe(ip_probe, project_root, python).split(),
+        ["203.0.113.9", "1.2.3.4", "198.51.100.7"],
+    )
 
-# ---- X-Forwarded-For: only believed from a proxy on a private address, across repeated headers and Uvicorn proxy_headers
-probe_xff = """
+    xff_probe = """
 import os
 os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"
 from app import server
 from starlette.datastructures import Headers
-class R:
-    def __init__(s, peer, h): s.headers = Headers(h) if isinstance(h, dict) else Headers(raw=h); s.client = type("C", (), {"host": peer})()
+class Request:
+    def __init__(self, peer, headers):
+        self.headers = Headers(headers) if isinstance(headers, dict) else Headers(raw=headers)
+        self.client = type("Client", (), {"host": peer})()
 cases = [
     ("1", "10.0.0.2", {"x-forwarded-for": "172.67.1.1, 198.51.100.7", "cf-connecting-ip": "1.2.3.4"}),
     ("1", "10.0.0.2", [(b"x-forwarded-for", b"172.67.1.1"), (b"x-forwarded-for", b"198.51.100.7"), (b"cf-connecting-ip", b"1.2.3.4")]),
@@ -276,29 +318,24 @@ cases = [
     ("1", "203.0.113.9", {"x-forwarded-for": "172.67.1.1", "cf-connecting-ip": "1.2.3.4"}),
     ("0", "10.0.0.2", {"x-forwarded-for": "198.51.100.7"}),
 ]
-out = []
-for trust, peer, h in cases:
+addresses = []
+for trust, peer, headers in cases:
     os.environ["CLIPGRID_TRUST_PROXY"] = trust
-    out.append(server._ip(R(peer, h)))
-print(" ".join(out))
+    addresses.append(server._ip(Request(peer, headers)))
+print(" ".join(addresses))
 """
-got_xff = subprocess.run(
-    [sys.executable, "-c", probe_xff],
-    check=False,
-    cwd=sys.argv[2],
-    capture_output=True,
-    text=True,
-).stdout.split()
-check(
-    "the rightmost forwarded hop is believed only from a private proxy",
-    got_xff,
-    ["198.51.100.7", "198.51.100.7", "1.2.3.4", "203.0.113.9", "10.0.0.2"],
-)
+    checks.expect(
+        "the rightmost forwarded hop is believed only from a private proxy",
+        run_probe(xff_probe, project_root, python).split(),
+        ["198.51.100.7", "198.51.100.7", "1.2.3.4", "203.0.113.9", "10.0.0.2"],
+    )
 
-probe_uvi = """
-import asyncio, os
+    uvicorn_probe = """
+import asyncio
+import os
 from unittest import mock
-os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"; os.environ["CLIPGRID_TRUST_PROXY"] = "1"
+os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"
+os.environ["CLIPGRID_TRUST_PROXY"] = "1"
 from fastapi import Request
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app import server
@@ -308,68 +345,120 @@ with mock.patch.object(server.uvicorn, "run", side_effect=lambda *a, **k: captur
 seen = []
 async def inner(scope, receive, send):
     seen.append(server._ip(Request(scope)))
-mw = ProxyHeadersMiddleware(inner, trusted_hosts=captured["forwarded_allow_ips"]) if captured.get("proxy_headers") else inner
-async def go():
-    for peer, hdrs in [
+middleware = (
+    ProxyHeadersMiddleware(inner, trusted_hosts=captured["forwarded_allow_ips"])
+    if captured.get("proxy_headers")
+    else inner
+)
+async def check_requests():
+    for peer, headers in [
         ("10.0.0.2", [(b"x-forwarded-for", b"172.67.1.1, 198.51.100.7"), (b"cf-connecting-ip", b"1.2.3.4")]),
         ("203.0.113.9", [(b"x-forwarded-for", b"172.67.1.1"), (b"cf-connecting-ip", b"1.2.3.4")]),
     ]:
-        await mw({"type": "http", "client": (peer, 1234), "headers": hdrs, "scheme": "http"}, None, None)
-asyncio.run(go())
+        await middleware({
+            "type": "http",
+            "client": (peer, 1234),
+            "headers": headers,
+            "scheme": "http",
+        }, None, None)
+asyncio.run(check_requests())
 os.environ["CLIPGRID_TRUST_PROXY"] = "0"
 with mock.patch.object(server.uvicorn, "run", side_effect=lambda *a, **k: captured.update(k)):
     server.main()
 seen.append(str(captured.get("proxy_headers")))
 print(" ".join(seen))
 """
-got_uvi = subprocess.run(
-    [sys.executable, "-c", probe_uvi],
-    check=False,
-    cwd=sys.argv[2],
-    capture_output=True,
-    text=True,
-).stdout.split()[-3:]
-check(
-    "uvicorn proxy_headers does not rewrite the client to a forged leftmost hop",
-    got_uvi,
-    ["198.51.100.7", "203.0.113.9", "False"],
-)
-check(
-    "redirects are never cached",
-    fresh.get("/app", follow_redirects=False).headers.get("cache-control"),
-    "private, no-store",
-)
-check(
-    "a missing file is never cached",
-    fresh.get("/brand/nope.png").headers.get("cache-control"),
-    "private, no-store",
-)
+    checks.expect(
+        "uvicorn proxy_headers does not rewrite the client to a forged leftmost hop",
+        run_probe(uvicorn_probe, project_root, python).split()[-3:],
+        ["198.51.100.7", "203.0.113.9", "False"],
+    )
 
-# ---- throttles
-codes = [
-    c.put("/api/creators/sync-test", json={"min_score": 50}, headers=ORIGIN).status_code
-    for _ in range(65)
-]
-check("creator edits are throttled", (codes[0], codes[-1]), (200, 429))
-bad_login = [
-    anon.post(
-        "/api/auth/login",
-        json={"email": EMAIL, "password": "wrong"},
-        headers=ORIGIN,
-    ).status_code
-    for _ in range(10)
-]
-check("password guessing is throttled", bad_login[-1], 400)
-check(
-    "...and says so",
-    "Too many"
-    in anon.post(
-        "/api/auth/login",
-        json={"email": EMAIL, "password": "wrong"},
-        headers=ORIGIN,
-    ).text,
-    True,
-)
 
-print("\n%d failed" % len(fails) if fails else "\nALL PASSED")
-sys.exit(1 if fails else 0)
+def check_throttles(
+    checks: Checks, user: httpx.Client, anonymous: httpx.Client
+) -> None:
+    origin = {
+        "Origin": str(user.base_url).rstrip("/"),
+        "Connection": "close",
+    }
+    edit_codes = [
+        user.put(
+            "/api/creators/sync-test",
+            json={"min_score": 50},
+            headers=origin,
+        ).status_code
+        for _ in range(65)
+    ]
+    checks.expect(
+        "creator edits are throttled", (edit_codes[0], edit_codes[-1]), (200, 429)
+    )
+
+    email = user.get("/api/auth/me").json()["user"]["email"]
+    failed_logins = [
+        anonymous.post(
+            "/api/auth/login",
+            json={"email": email, "password": "wrong"},
+            headers=origin,
+        ).status_code
+        for _ in range(10)
+    ]
+    checks.expect("password guessing is throttled", failed_logins[-1], 400)
+    throttled = anonymous.post(
+        "/api/auth/login",
+        json={"email": email, "password": "wrong"},
+        headers=origin,
+    )
+    checks.expect("...and says so", "Too many" in throttled.text, True)
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("Usage: test_abuse.py <base url> <project root>", file=sys.stderr)
+        return 2
+
+    base_url, project_root = sys.argv[1:]
+    checks = Checks()
+    origin = {"Origin": base_url}
+    email = f"zed-{uuid.uuid4().hex}@example.com"
+
+    with (
+        httpx.Client(base_url=base_url + "/", timeout=60) as user,
+        httpx.Client(base_url=base_url + "/", timeout=60) as anonymous,
+        httpx.Client(base_url=base_url + "/", timeout=60) as login_client,
+        httpx.Client(base_url=base_url, timeout=60) as fresh,
+    ):
+        response = user.post(
+            "/api/auth/signup",
+            json={"email": email, "password": "test-pass-123", "name": "Zed"},
+            headers=origin,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"Could not create test account: {response.text}")
+
+        check_body_limits(checks, anonymous)
+        checks.expect(
+            "normal login still works",
+            login_client.post(
+                "/api/auth/login",
+                json={"email": email, "password": "test-pass-123"},
+                headers=origin,
+            ).status_code,
+            200,
+        )
+        check_sync(checks, user, anonymous)
+        check_unverified_account(checks, user)
+
+        verify_user(user, project_root, sys.executable)
+        check_job_validation(checks, user)
+        check_google_sign_in(checks, anonymous)
+        check_caching(checks, user, anonymous, fresh)
+        check_proxy_address(checks, project_root, sys.executable)
+        check_throttles(checks, user, anonymous)
+
+    print(f"\n{len(checks.failures)} failed" if checks.failures else "\nALL PASSED")
+    return 1 if checks.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

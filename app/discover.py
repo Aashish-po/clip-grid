@@ -374,7 +374,33 @@ def image(url: str, width: Any) -> tuple[bytes, str]:
 
 
 def _fetch_image(url: str) -> tuple[bytes, str]:
-    req = urllib.request.Request(url, headers={**profiles.UA, "Accept": "image/*"})
+    parsed = urlparse(url)
+    port = parsed.port
+    if (
+        parsed.scheme != "https"
+        or not _host_ok(parsed.hostname or "")
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+        or any(ord(ch) < 32 for ch in url)
+    ):
+        raise BadImage("refused")
+    netloc = parsed.hostname or ""
+    if port is not None:
+        netloc += f":{port}"
+    canonical = urllib.parse.urlunparse(
+        (
+            parsed.scheme,
+            netloc,
+            parsed.path,
+            parsed.params,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+    req = urllib.request.Request(
+        canonical, headers={**profiles.UA, "Accept": "image/*"}
+    )
     try:
         with _image_opener().open(req, timeout=8) as resp:
             status = int(getattr(resp, "status", 200) or 200)

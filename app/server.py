@@ -63,6 +63,7 @@ from . import (
     transcribe,
     usage,
 )
+from . import tools as _tools
 
 
 def _apply_launch_arguments() -> None:
@@ -89,7 +90,6 @@ from . import (
     launch,
     load,
 )
-from . import tools as _tools
 
 logger = logging.getLogger(__name__)
 
@@ -2175,25 +2175,26 @@ def create_from_link(body: dict[str, Any] = Body(...)) -> Any:
     url = str(body.get("url", "")).strip()[:500]
     if not media.site_allowed(url):
         raise HTTPException(400, "Paste a full link.")
-    try:
-        media.check_youtube(url)
-    except media.YouTubeBlocked as e:
-        raise HTTPException(503, str(e)) from e
     creator = str(body.get("creator") or "") or None
     if creator and not creators.get(creator):
         raise HTTPException(404, "No such creator")
     try:
-        with _create_lock:
-            _job_slots()
-            job = jobs.create(
-                {"type": "url", "url": url, "name": url},
-                body.get("options") or {},
-                creator=creator,
-            )
+        opts = jobs.clean_options(body.get("options") or {})
     except (ValueError, TypeError) as e:
         raise HTTPException(
             400, str(e) if isinstance(e, ValueError) else "Those options aren't valid."
         ) from e
+    try:
+        media.check_youtube(url)
+    except media.YouTubeBlocked as e:
+        raise HTTPException(503, str(e)) from e
+    with _create_lock:
+        _job_slots()
+        job = jobs.create(
+            {"type": "url", "url": url, "name": url},
+            opts,
+            creator=creator,
+        )
     seen = media._PREVIEWS.get(url)
     if seen:
         job.update(
@@ -2306,15 +2307,17 @@ def create_from_file(
 ) -> Any:
     _need_verified()
     _quota()
-    _job_slots()
     name, ext = _safe_video_name_and_ext(file.filename)
     if creator and not creators.get(creator):
         raise HTTPException(404, "No such creator")
     try:
-        opts = json.loads(options)
-        opts = opts if isinstance(opts, dict) else {}
-    except ValueError:
-        opts = {}
+        raw_opts = json.loads(options) if options else {}
+        if not isinstance(raw_opts, dict):
+            raise TypeError("Options must be an object.")
+        opts = jobs.clean_options(raw_opts)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, "Those options aren't valid.") from e
+    _job_slots()
     updir = (config.TMP_DIR / "uploads").resolve()
     updir.mkdir(parents=True, exist_ok=True)
     name_safe = os.path.basename(name)  # prevent path traversal in filename
@@ -2906,10 +2909,20 @@ def get_ai(request: Request) -> dict[str, Any]:
         "ready": ai.ready(),
         "has_key": bool(key_str),
         "provider": current.get("provider", ""),
+        "protocol": current.get("protocol", ""),
         "model": current.get("models", [""])[0] if current.get("models") else "",
         "models": current.get("models", []),
         "base_url": current.get("base_url", ""),
         "key_hint": key_hint,
+        "protocols": [
+            {
+                "id": protocol_id,
+                "label": values[0],
+                "base_url_example": values[1],
+                "base_url_hint": values[2],
+            }
+            for protocol_id, values in ai.API_PROTOCOLS.items()
+        ],
         "providers": [
             {"id": p, "label": ai.PROVIDERS[p][0], "models": ai.PROVIDERS[p][4]}
             for p in ai.PROVIDERS
@@ -2942,7 +2955,13 @@ def update_ai(request: Request, body: schemas.AICreate) -> dict[str, Any]:
         [m.strip() for m in models_str.split(",") if m.strip()] if models_str else []
     )
     try:
-        ai.save(provider, model_list, base_url, key if key else None)
+        ai.save(
+            provider,
+            model_list,
+            base_url,
+            key if key else None,
+            protocol_id=body.protocol,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -2964,6 +2983,7 @@ def list_ai_models(
     provider = str(body.get("provider", "")).strip()
     key = str(body.get("key", "")).strip()
     base_url = str(body.get("base_url", "")).strip()
+    protocol_id = body.get("protocol")
     if not provider or provider not in ai.PROVIDERS:
         raise HTTPException(400, "Unknown provider")
     if base_url and not isHttpUrl(base_url):
@@ -2974,7 +2994,12 @@ def list_ai_models(
             raise HTTPException(400, "API key is required")
 
     try:
-        models = ai.list_models(provider, address=base_url, with_key=key)
+        models = ai.list_models(
+            provider,
+            address=base_url,
+            with_key=key,
+            protocol_id=str(protocol_id) if protocol_id is not None else None,
+        )
         return {"models": models}
     except ValueError as e:
         raise HTTPException(400, str(e)) from e

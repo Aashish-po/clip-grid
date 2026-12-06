@@ -18,9 +18,10 @@ import sys
 import tarfile
 import threading
 import time
-import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
+
+import httpx
 
 from . import config, safe
 
@@ -200,11 +201,12 @@ def _save(lang: str, dest: Path) -> str:
         raise ValueError("Model download path escapes the models directory.")
     st, digest = state[lang], hashlib.sha256()
     with (
-        urllib.request.urlopen(MODELS[lang][2], timeout=WAIT) as r,
+        httpx.stream("GET", MODELS[lang][2], timeout=WAIT, follow_redirects=True) as r,
         open(dest, "wb") as f,
     ):
+        r.raise_for_status()
         total, got = int(r.headers.get("Content-Length") or 0), 0
-        while chunk := r.read(1 << 20):
+        for chunk in r.iter_bytes():
             f.write(chunk)
             digest.update(chunk)
             got += len(chunk)

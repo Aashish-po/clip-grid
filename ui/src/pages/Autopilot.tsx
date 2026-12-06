@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { apiFetch } from "../lib/api";
 
 type Platform = "youtube" | "twitch" | "tiktok";
@@ -67,13 +67,19 @@ export default function AutopilotPage() {
     }
   }, []);
 
+  const loadDataRef = useRef(loadData);
+
   useEffect(() => {
-    void loadData();
-    const interval = setInterval(() => {
-      void loadData();
-    }, 10000);
-    return () => clearInterval(interval);
+    loadDataRef.current = loadData;
   }, [loadData]);
+
+  useEffect(() => {
+    const start = () => void loadDataRef.current();
+    start();
+
+    const interval = setInterval(start, 10000);
+    return () => clearInterval(interval);
+  }, []);
 
   const handleScheduleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

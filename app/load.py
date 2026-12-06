@@ -84,7 +84,7 @@ def _mach_numbers(flavor: int, words: int, call: str) -> Any:
 
 def _cpu_times() -> tuple[int, int]:
     """(busy, total) processor time so far, in any unit."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
 
@@ -93,9 +93,11 @@ def _cpu_times() -> tuple[int, int]:
             wintypes.FILETIME(),
             wintypes.FILETIME(),
         )
-        ctypes.windll.kernel32.GetSystemTimes(
-            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
-        )
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            windll.kernel32.GetSystemTimes(
+                ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+            )
 
         def n(f: Any) -> int:
             return int((f.dwHighDateTime << 32) | f.dwLowDateTime)
@@ -113,7 +115,7 @@ def _cpu_times() -> tuple[int, int]:
 
 
 def _ram_free_gb() -> float:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
 
         class M(ctypes.Structure):
@@ -127,7 +129,9 @@ def _ram_free_gb() -> float:
 
         m = M()
         m.dwLength = ctypes.sizeof(M)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
         return float(m.avail) / 1e9
     if sys.platform == "darwin":
         # HOST_VM_INFO64 is 38 numbers wide; the 1st is pages free and the 3rd pages inactive. Inactive pages

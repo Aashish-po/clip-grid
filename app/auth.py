@@ -106,6 +106,8 @@ def _check_password_rules(password: str) -> None:
 # ---------------------------------------------------------------- rate limiting (per address and per email)
 def throttle(key: str, limit: int, window: int) -> None:
     """Raise if `key` has been used more than `limit` times in the last `window` seconds."""
+    if config.THROTTLE_OFF:  # the test runner turns the limiter off in local mode only
+        return
     now, key = time.time(), key[:200]
     with _lock:
         if len(_attempts) > 20000:  # never let the store of attempts grow without limit

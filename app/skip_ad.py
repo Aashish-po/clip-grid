@@ -264,8 +264,30 @@ def relay(upstream: str, text: str) -> str:
 
 def _fetch(u: str) -> str:
     """Download a playlist from Twitch."""
+    parsed = urllib.parse.urlsplit(u)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in ("http", "https")
+        or parsed.username
+        or parsed.password
+        or parsed.port is not None
+        or not any(host.endswith(h) for h in HOSTS)
+    ):
+        raise ValueError("refused")
+    canonical = urllib.parse.urlunsplit(
+        (
+            parsed.scheme,
+            parsed.hostname,
+            parsed.path or "",
+            parsed.query or "",
+            parsed.fragment or "",
+        )
+    )
     resp = httpx.get(
-        u, timeout=10, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True
+        canonical,
+        timeout=10,
+        headers={"User-Agent": "Mozilla/5.0"},
+        follow_redirects=False,
     )
     resp.raise_for_status()
     return resp.text

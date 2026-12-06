@@ -12,64 +12,56 @@ permissions:
   packages: read
 
 jobs:
-  test:
-    name: Test & Lint
+  audit:
+    name: Audit, Test & Build
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: .
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: Install dependencies
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
 
       - name: Install Node.js dependencies
         working-directory: ui
         run: npm ci
 
-      - name: Run backend tests
-        run: python tests/run.py
+      - name: Make audit script executable
+        run: chmod +x scripts/audit.sh
 
-      - name: Run frontend lint
-        working-directory: ui
-        run: npm run lint
-
-      - name: Run frontend build
-        working-directory: ui
-        run: npm run build
-
-  check:
-    name: Type Checks & Security
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
-    needs: test
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
+      - name: Run repository audit
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run mypy
-        run: mypy app/ --ignore-missing-imports
-
-      - name: Run ruff lint
-        run: ruff check app/ ui/src/
+          set -euo pipefail
+          echo "=== Environment ==="
+          echo "Python: $(python3 --version)"
+          echo "Node: $(node --version)"
+          echo "npm: $(npm --version)"
+          echo "PWD: $(pwd)"
+          echo "=== Running audit ==="
+          bash -euo pipefail scripts/audit.sh --strict

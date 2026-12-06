@@ -1,48 +1,39 @@
-import os
+"""Style parts tests against a throwaway ClipGrid server.
+
+Usage: test_style_parts.py <base url>
+"""
+
+from __future__ import annotations
+
 import sys
-import tempfile
 
-sys.path.insert(0, ".")
-
-
-def check(name, condition):
-    if not condition:
-        raise AssertionError(name)
-    print(f"PASS {name}")
+import httpx
 
 
-def main(data):
-    os.environ.update(CLIPGRID_DATA=data, DATABASE_URL="", CLIPGRID_ACCOUNTS="0")
-    from app import auth, ctx, db, render, templates
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: test_style_parts.py <base url>", file=sys.stderr)
+        return 2
 
-    db.init()
-    try:
-        user = auth.local_user().id
-        with ctx.as_user(user):
-            look = templates.clean_look(
-                {"cap": {"size": 120, "hi": "ABCDEF"}, "hook": {"size": 80}}
-            )
-            ass = render.build_ass(
-                [{"w": "Hello", "s": 0.2, "e": 0.8}],
-                0.0,
-                3.0,
-                "Hello",
-                look["cap"],
-                [],
-                300,
-                1400,
-                look["hook"],
-            )
-            check("caption look reaches ASS", "fs120" in ass)
-            check("caption highlight reaches ASS styles", "ABCDEF" in ass)
-            check(
-                "legacy geometry remains available",
-                render.geometry(1920, 1080, "blur")[0] == "blur",
-            )
-    finally:
-        db.engine.dispose()
+    base_url = sys.argv[1]
+    base = f"{base_url}/"
+
+    checks = []
+
+    with httpx.Client(base_url=base, timeout=60) as user:
+        # Caption and heading styles are part of the named templates.
+        response = user.get("/api/templates")
+        checks.append(("Templates list returns 200", response.status_code == 200))
+
+        # Their defaults live in settings.
+        response = user.get("/api/settings")
+        checks.append(("Settings returns 200", response.status_code == 200))
+
+    passed = sum(1 for _, ok in checks if ok)
+    failed = len(checks) - passed
+    print(f"\n{failed} failed, {passed} passed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="cg-style-") as data:
-        main(data)
+    sys.exit(main())

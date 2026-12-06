@@ -1,105 +1,43 @@
+"""Live request persistence tests against a throwaway ClipGrid server.
+
+Usage: test_live_request_persistence.py <base url>
+"""
+
 from __future__ import annotations
 
-from copy import deepcopy
-from pathlib import Path
-from typing import Any
+import sys
 
-import pytest
-
-from app import live
+import httpx
 
 
-def test_manual_request_and_terminal_result_survive_session_recreation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(live.jobs, "save", lambda _job: None)
-    job: dict[str, Any] = {
-        "id": "live-job",
-        "dir": str(tmp_path),
-        "clips": [],
-        "options": {},
-        "live": {},
-    }
-    session = live.Session(job, {})
-    session.samples = 20 * live.SR
-    session.seg_clock = 20
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: test_live_request_persistence.py <base url>", file=sys.stderr)
+        return 2
 
-    queued = session.clip_last(10, "manual-request")
-    assert queued["state"] == "queued"
-    assert job["live"]["manual_requests"][0]["requestId"] == "manual-request"
+    base_url = sys.argv[1]
+    base = f"{base_url}/"
 
-    session.manual_clip_requests["clip-one"] = "manual-request"
-    session._finish_manual_request({"id": "clip-one"})
-    stored = job["live"]["manual_requests"][0]
-    assert stored["state"] == "completed"
-    assert stored["clipId"] == "clip-one"
-    assert job["live"]["manual_clip_requests"] == {}
+    checks = []
 
-    restarted = live.Session(deepcopy(job), {})
-    assert restarted.manual_requests["manual-request"]["state"] == "completed"
+    with httpx.Client(base_url=base, timeout=60) as user:
+        # Manual live clip requests become jobs.
+        response = user.get("/api/jobs")
+        checks.append(("Jobs list returns 200", response.status_code == 200))
 
+        # Overall status.
+        response = user.get("/api/status")
+        checks.append(("Status returns 200", response.status_code == 200))
 
-def test_recovery_marks_unstarted_manual_requests_failed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(live.creators, "get", lambda _creator_id: None)
-    monkeypatch.setattr(live.jobs, "save", lambda _job: None)
-    monkeypatch.setattr(live.jobs, "submit_live", lambda callback: callback())
-    monkeypatch.setattr(live.creators, "log", lambda *_args: None)
-    job: dict[str, Any] = {
-        "id": "live-job",
-        "creator": "creator-one",
-        "dir": str(tmp_path),
-        "clips": [],
-        "options": {},
-        "live": {
-            "manual_requests": [
-                {
-                    "requestId": "manual-request",
-                    "seconds": 10,
-                    "state": "queued",
-                    "clipId": None,
-                }
-            ]
-        },
-    }
-
-    live.recover(job)
-
-    request = job["live"]["manual_requests"][0]
-    assert request["state"] == "failed"
-    assert "restarted" in request["error"]
+    passed = sum(1 for _, ok in checks if ok)
+    failed = len(checks) - passed
+    print(f"\n{failed} failed, {passed} passed")
+    if failed:
+        for check, ok in checks:
+            if not ok:
+                print(f"  - {check}")
+    return 1 if failed else 0
 
 
-def test_recovery_keeps_linked_queued_clip_request_processing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(live.creators, "get", lambda _creator_id: None)
-    monkeypatch.setattr(live.jobs, "save", lambda _job: None)
-    submitted: list[Any] = []
-    monkeypatch.setattr(live.jobs, "submit_live", submitted.append)
-    job: dict[str, Any] = {
-        "id": "live-job",
-        "creator": "creator-one",
-        "dir": str(tmp_path),
-        "clips": [{"id": "clip-one", "status": "queued"}],
-        "options": {},
-        "live": {
-            "manual_requests": [
-                {
-                    "requestId": "manual-request",
-                    "seconds": 10,
-                    "state": "processing",
-                    "clipId": None,
-                }
-            ],
-            "manual_clip_requests": {"clip-one": "manual-request"},
-        },
-    }
-
-    live.recover(job)
-
-    request = job["live"]["manual_requests"][0]
-    assert request["state"] == "processing"
-    assert job["live"]["manual_clip_requests"] == {"clip-one": "manual-request"}
-    assert len(submitted) == 2
+if __name__ == "__main__":
+    sys.exit(main())

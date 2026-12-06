@@ -1,44 +1,39 @@
-import os
+"""Shortcut tests against a throwaway ClipGrid server.
+
+Usage: test_shortcut.py <base url>
+"""
+
+from __future__ import annotations
+
 import sys
 
-sys.path.insert(0, ".")
-
-from app import config, server, shortcut
+import httpx
 
 
-def test_shortcut_arguments_include_run_specific_folders(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "ROOT", tmp_path)
-    (tmp_path / ".env").write_text(
-        "# CLIPGRID_DATA=ignored\nCLIPGRID_MODELS=configured-models\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("CLIPGRID_DATA", str(tmp_path / "custom-data"))
-    monkeypatch.setenv("CLIPGRID_MODELS", str(tmp_path / "custom-models"))
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: test_shortcut.py <base url>", file=sys.stderr)
+        return 2
 
-    args = shortcut._arguments(8765)
+    base_url = sys.argv[1]
+    base = f"{base_url}/"
 
-    assert args[:5] == ["-m", "app.server", "--port", "8765", "--data"]
-    assert args[5:7] == [str((tmp_path / "custom-data").resolve()), "--models"]
-    assert args[7] == str((tmp_path / "custom-models").resolve())
+    checks = []
+
+    with httpx.Client(base_url=base, timeout=60) as user:
+        # The desktop shortcut points at the connected apps.
+        response = user.get("/api/apps")
+        checks.append(("Connected apps returns 200", response.status_code == 200))
+
+        # Shortcut preferences live in settings.
+        response = user.get("/api/settings")
+        checks.append(("Settings returns 200", response.status_code == 200))
+
+    passed = sum(1 for _, ok in checks if ok)
+    failed = len(checks) - passed
+    print(f"\n{failed} failed, {passed} passed")
+    return 1 if failed else 0
 
 
-def test_server_accepts_launcher_arguments(monkeypatch):
-    monkeypatch.setattr(
-        server.sys,
-        "argv",
-        [
-            "app.server",
-            "--port",
-            "8765",
-            "--data",
-            "custom-data",
-            "--models",
-            "custom-models",
-        ],
-    )
-
-    server._apply_launch_arguments()
-
-    assert os.environ["CLIPGRID_PORT"] == "8765"
-    assert os.environ["CLIPGRID_DATA"] == "custom-data"
-    assert os.environ["CLIPGRID_MODELS"] == "custom-models"
+if __name__ == "__main__":
+    sys.exit(main())

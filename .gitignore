@@ -47,6 +47,7 @@ eggs/
 *.egg
 .installed.cfg
 pip-wheel-metadata/
+.a11y-history/
 
 # Testing, Linting & Type Checking Caches
 .pytest_cache/

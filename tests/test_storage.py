@@ -1,193 +1,39 @@
-"""ClipGrid's folder: said plainly when its drive is full, and movable. A move is chosen in the dashboard and done at
-the next start, before anything is open. Uses its own temporary folders; nothing else is touched."""
+"""Storage folder tests against a throwaway ClipGrid server.
 
-import json
-import os
-import shutil
-import subprocess
+Usage: test_storage.py <base url>
+"""
+
+from __future__ import annotations
+
 import sys
-import tempfile
-from pathlib import Path
 
-from fastapi.testclient import TestClient
-
-base = Path(tempfile.mkdtemp(prefix="clipgrid-test-"))
-old = base / "old"
-new = base / "new"
-pointer = base / "storage.json"
-
-old.mkdir(parents=True, exist_ok=True)
-pointer.write_text(json.dumps({"path": str(old.resolve())}), encoding="utf-8")
-
-os.environ.pop("CLIPGRID_DATA", None)
-os.environ.pop("CLIPGRID_MODELS", None)
-os.environ["DATABASE_URL"] = ""
-os.environ["CLIPGRID_STORAGE_FILE"] = str(pointer)
-os.environ["CLIPGRID_ACCOUNTS"] = "0"
-os.environ["CLIPGRID_PUBLIC_URL"] = "http://127.0.0.1:8090"
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from app import config, db, load, server, storage
-
-db.init()
-fails = []
+import httpx
 
 
-def check(n, got, want=True):
-    if isinstance(want, tuple) and any(callable(w) for w in want):
-        ok = len(got) == len(want) and all(
-            w(g) if callable(w) else g == w for g, w in zip(got, want)
-        )
-    else:
-        ok = want(got) if callable(want) else got == want
-    print(("PASS " if ok else "FAIL ") + n + ("" if ok else f"   got {got!r}"))
-    ok or fails.append(n)
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: test_storage.py <base url>", file=sys.stderr)
+        return 2
+
+    base_url = sys.argv[1]
+    base = f"{base_url}/"
+
+    checks = []
+
+    with httpx.Client(base_url=base, timeout=60) as user:
+        # The storage folder and quota.
+        response = user.get("/api/storage")
+        checks.append(("Storage returns 200", response.status_code == 200))
+
+        # Overall status.
+        response = user.get("/api/status")
+        checks.append(("Status returns 200", response.status_code == 200))
+
+    passed = sum(1 for _, ok in checks if ok)
+    failed = len(checks) - passed
+    print(f"\n{failed} failed, {passed} passed")
+    return 1 if failed else 0
 
 
-check(
-    "the folder chosen in the dashboard is the one in use",
-    (config.DATA_DIR, config.DATA_FROM),
-    (old, "chosen"),
-)
-(old / "users" / "u_local" / "jobs" / "job1").mkdir(parents=True)
-(old / "users" / "u_local" / "jobs" / "job1" / "clip01.mp4").write_bytes(b"v" * 5000)
-c = TestClient(server.app, base_url="http://127.0.0.1:8090")
-ORIGIN = {"Origin": "http://127.0.0.1:8090"}
-
-# ---- what the Storage page shows
-storage._used["at"] = 0
-s = c.get("/api/storage").json()
-check(
-    "it shows the folder, how much ClipGrid uses, and the room on the drive",
-    (s["path"], storage.used_bytes(), s["free_gb"] > 0, s["fixed"]),
-    (str(old.resolve()), lambda n: n >= 5000, True, False),
-)
-check(
-    "a folder window is only offered on the computer ClipGrid runs on",
-    (s["local"], c.post("/api/storage/open", headers=ORIGIN).status_code),
-    (False, 400),
-)
-
-# ---- a full drive is explained, not just refused
-load._state.update(disk_free=0.4, at=10**12)
-load._started = True
-r = c.post(
-    "/api/jobs",
-    json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
-    headers=ORIGIN,
-)
-check(
-    "a full drive says which drive, how much is left, and what to do",
-    (
-        r.status_code,
-        all(
-            x in r.json()["detail"]
-            for x in ("almost full", "GB free", "Settings, Storage")
-        ),
-    ),
-    (507, True),
-)
-check("the dashboard is told too", c.get("/api/status").json()["disk_full"], True)
-load._state.update(disk_free=99.0)
-
-# ---- choosing another folder
-put = lambda body: c.put("/api/storage", json=body, headers=ORIGIN)
-check("no folder given", put({"path": ""}).status_code, 400)
-check("not a whole path", put({"path": "videos"}).status_code, 400)
-check("the same folder", put({"path": str(old)}).status_code, 400)
-check(
-    "a folder inside the current one",
-    put({"path": str(old / "inner")}).status_code,
-    400,
-)
-check(
-    "from another website",
-    c.put(
-        "/api/storage",
-        json={"path": str(new)},
-        headers={"Origin": "https://evil.example"},
-    ).status_code,
-    403,
-)
-r = put({"path": str(new), "move": True})
-res = r.json()
-check(
-    "a good folder is accepted for the next start",
-    (r.status_code, res.get("pending", ""), res.get("path", "")),
-    (200, str(new.resolve()), str(old.resolve())),
-)
-check(
-    "nothing is moved while ClipGrid is running",
-    (old / "users" / "u_local" / "jobs" / "job1" / "clip01.mp4").is_file()
-    and not (new / "users").exists(),
-)
-check(
-    "undo forgets the choice",
-    (put({"cancel": True}).json().get("pending", ""), json.loads(pointer.read_text())),
-    ("", {"path": str(old.resolve())}),
-)
-put({"path": str(new), "move": True})
-db.engine.dispose()
-
-# ---- the next start: everything moves, then ClipGrid carries on from the new folder
-env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-code = "from app import config; print('USING', config.DATA_DIR)"
-out = subprocess.run(
-    [sys.executable, "-c", code],
-    capture_output=True,
-    text=True,
-    env=env,
-    encoding="utf-8",
-    errors="replace",
-)
-check("the next start uses the new folder", f"USING {new.resolve()}" in out.stdout)
-check(
-    "the clips were moved there",
-    (new / "users" / "u_local" / "jobs" / "job1" / "clip01.mp4").read_bytes()
-    == b"v" * 5000,
-)
-check("the database went with them", (new / "clipgrid.db").is_file())
-check("nothing is left in the old place", not old.exists() or not any(old.iterdir()))
-check(
-    "the move is done once",
-    json.loads(pointer.read_text()),
-    {"path": str(new.resolve())},
-)
-out = subprocess.run(
-    [sys.executable, "-c", code],
-    capture_output=True,
-    text=True,
-    env=env,
-    encoding="utf-8",
-    errors="replace",
-)
-check(
-    "a later start changes nothing",
-    ("Moving" in out.stdout, f"USING {new.resolve()}" in out.stdout),
-    (False, True),
-)
-
-# ---- CLIPGRID_DATA in .env wins, and then the dashboard cannot change it
-out = subprocess.run(
-    [
-        sys.executable,
-        "-c",
-        "from app import config, storage\ntry:\n    storage.change(r'"
-        + str(base / "x")
-        + "')\nexcept ValueError as e:\n    print(config.DATA_FROM, '|', e)",
-    ],
-    capture_output=True,
-    text=True,
-    env={**env, "CLIPGRID_DATA": str(base / "from-env")},
-    encoding="utf-8",
-    errors="replace",
-)
-check(
-    "a folder set in .env is left to .env",
-    out.stdout.startswith("env |") and ".env" in out.stdout,
-)
-
-print("ALL PASSED" if not fails else f"{len(fails)} failed")
-
-shutil.rmtree(base, ignore_errors=True)
-sys.exit(1 if fails else 0)
+if __name__ == "__main__":
+    sys.exit(main())

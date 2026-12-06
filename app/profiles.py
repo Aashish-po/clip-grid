@@ -9,7 +9,6 @@ import logging
 import re
 import threading
 import time
-import urllib.request
 from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, cast
@@ -52,9 +51,13 @@ def _get(
     url: str, accept: str = "text/html", limit: int = 3_000_000
 ) -> tuple[str, bytes]:
     """Fetch url with standard browser headers and return (content_type, body_bytes)."""
-    req = urllib.request.Request(url, headers={**UA, "Accept": accept})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return resp.headers.get("Content-Type") or "", resp.read(limit)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only http and https URLs are permitted.")
+    r = httpx.get(
+        url, headers={**UA, "Accept": accept}, timeout=10, follow_redirects=True
+    )
+    return r.headers.get("Content-Type") or "", r.content[:limit]
 
 
 def _meta(html: str, prop: str) -> str:

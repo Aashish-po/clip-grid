@@ -9,12 +9,12 @@ import logging
 import re
 import subprocess
 import time
-import urllib.request
 from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
 
+import httpx
 import numpy as np
 import soundfile as sf
 
@@ -358,12 +358,14 @@ def preview(url: str) -> dict[str, Any]:
     }
     if thumb_url.startswith("https://"):
         try:
-            req = urllib.request.Request(
-                thumb_url, headers={"User-Agent": "Mozilla/5.0"}
+            r = httpx.get(
+                thumb_url,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=6,
+                follow_redirects=True,
             )
-            with urllib.request.urlopen(req, timeout=6) as r:
-                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip()
-                raw = r.read(600_000 + 1)
+            ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip()
+            raw = r.content[:600_001]
             if (
                 ctype in ("image/jpeg", "image/png", "image/webp")
                 and len(raw) <= 600_000
