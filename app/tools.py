@@ -89,7 +89,8 @@ def setup() -> list[str]:
                     )
                     break
             except OSError:
-                pass
+                # Some candidate locations may be inaccessible or invalid; skip and keep probing.
+                continue
         if not shutil.which(name):
             missing.append(name)
     _seen["at"] = time.time()
