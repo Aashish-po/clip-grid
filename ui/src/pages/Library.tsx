@@ -5,6 +5,7 @@ import { apiFetch, usePoll } from "../lib/api";
 import {
   type ClipItem,
   clipKey,
+  clipThumbUrl,
   formatDuration,
   clipDownloadUrl,
 } from "../lib/clips";
@@ -75,6 +76,7 @@ interface RawClip {
   end: number;
   file?: string;
   thumb?: string;
+  cover?: string;
   hook?: string;
   title?: string;
   score?: number;
@@ -139,6 +141,7 @@ export default function LibraryPage() {
             end: clip.end,
             file: clip.file,
             thumb: clip.thumb,
+            cover: clip.cover,
             hook: clip.hook,
             title: clip.title,
             score: clip.score,
@@ -147,7 +150,7 @@ export default function LibraryPage() {
           creator: job.creator ?? null,
           title: clip.title || clip.hook || job.title || "Untitled",
           score: clip.score ?? 0,
-          duration: job.duration ?? Math.max(0, clip.end - clip.start),
+          duration: Math.max(0, clip.end - clip.start) || (job.duration ?? 0),
           start: clip.start,
           end: clip.end,
           status: clip.status,
@@ -227,6 +230,9 @@ export default function LibraryPage() {
   };
 
   const visibleClips = clips.filter(applyFilter);
+  const fallbackClips = visibleClips.filter(
+    (item) => String(item.clip.reason || "").includes("AI was unavailable"),
+  );
   const visibleKeys = visibleClips.map((item) =>
     clipKey(item.jobId, item.clipId),
   );
@@ -416,6 +422,14 @@ export default function LibraryPage() {
         </div>
       )}
 
+      {fallbackClips.length > 0 && (
+        <div className="notice warn" role="status" style={{ maxWidth: "none" }}>
+          {fallbackClips.length} clip
+          {fallbackClips.length === 1 ? " was" : "s were"} picked by
+          loudness because the AI was unavailable. They are marked below.
+        </div>
+      )}
+
       {postTargets && (
         <PostClipsDialog
           clips={postTargets}
@@ -590,12 +604,14 @@ export default function LibraryPage() {
           {visibleClips.map((item) => {
             const key = clipKey(item.jobId, item.clipId);
             const isSelected = selectedIds.includes(key);
+            const isFallback = String(item.clip.reason || "").includes(
+              "AI was unavailable",
+            );
+            const isRejected = Boolean(item.clip.rejected);
             const durationSec = Math.round(
               item.duration || item.end - item.start,
             );
-            const thumbUrl =
-              item.clip.thumb ||
-              `/media/${encodeURIComponent(item.jobId)}/thumb.jpg`;
+            const thumbUrl = clipThumbUrl(item);
             const downloadUrl = clipDownloadUrl(item);
 
             return (
@@ -668,6 +684,11 @@ export default function LibraryPage() {
                       <span className="uppercase tracking-wider">
                         {item.creator ? `Creator: ${item.creator}` : "General"}
                       </span>
+                      {isFallback && (
+                        <span className="text-xs font-medium text-danger">
+                          ⚠ Picked by loudness
+                        </span>
+                      )}
                       <span>
                         {formatDuration(Math.max(0, durationSec))} • Score{" "}
                         {Math.round(item.clip.score ?? item.score ?? 0)}
@@ -681,11 +702,11 @@ export default function LibraryPage() {
                   <div className="flex gap-2 mt-4">
                     <button
                       type="button"
-                      disabled={actionLoading === `${key}-reject`}
+                      disabled={isRejected || actionLoading === `${key}-reject`}
                       onClick={() =>
                         void handleAction(item.jobId, item.clipId, "reject")
                       }
-                      className="btn-secondary flex-1"
+                      className={`btn-secondary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
                       style={{
                         padding: "var(--s2) var(--s3)",
                         fontSize: "var(--text-xs)",
@@ -695,11 +716,11 @@ export default function LibraryPage() {
                     </button>
                     <button
                       type="button"
-                      disabled={actionLoading === `${key}-post`}
+                      disabled={isRejected || actionLoading === `${key}-post`}
                       onClick={() =>
                         void handleAction(item.jobId, item.clipId, "post")
                       }
-                      className="btn-primary flex-1"
+                      className={`btn-primary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
                       style={{
                         padding: "var(--s2) var(--s3)",
                         fontSize: "var(--text-xs)",

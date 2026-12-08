@@ -12,6 +12,7 @@ export interface ClipItem {
     end: number;
     file?: string;
     thumb?: string;
+    cover?: string;
     hook?: string;
     title?: string;
     score?: number;
@@ -44,9 +45,9 @@ export const formatDuration = (secs: number): string => {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 };
 
-/** Thumbnail URL — falls back to a per-job default */
+/** Thumbnail URL — prefers the clip's cover frame, falls back to a per-job default */
 export const clipThumbUrl = (item: ClipItem): string =>
-  item.clip.thumb || `/media/${item.jobId}/thumb.jpg`;
+  item.clip.thumb || item.clip.cover || `/media/${item.jobId}/thumb.jpg`;
 
 /** Download URL for the source media file, or null if unavailable */
 export const clipDownloadUrl = (item: ClipItem): string | null => {

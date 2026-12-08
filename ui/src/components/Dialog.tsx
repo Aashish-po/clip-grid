@@ -15,6 +15,7 @@ interface DialogProps {
   confirmLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  confirmDisabled?: boolean;
   closeOnEscape?: boolean;
   closeOnOverlayClick?: boolean;
 }
@@ -48,6 +49,7 @@ export function Dialog(props: DialogProps) {
     confirmLabel,
     destructive = false,
     busy = false,
+    confirmDisabled = false,
     closeOnEscape = true,
     closeOnOverlayClick = true,
   } = props;
@@ -123,13 +125,13 @@ export function Dialog(props: DialogProps) {
       aria-describedby={description ? "dialog-description" : undefined}
     >
       <div
-        className="fixed inset-0 bg-black/75 transition-opacity"
+        className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
         aria-hidden="true"
         onClick={closeOnOverlayClick && !busy ? dismiss : undefined}
       />
       <div
         ref={dialogRef}
-        className={`w-full ${sizeClasses[size]} bg-surface-1 border border-line rounded-xl shadow-xl overflow-hidden`}
+        className={`w-full ${sizeClasses[size]} bg-surface-1 border border-line ring-1 ring-white/5 rounded-xl shadow-2xl overflow-hidden`}
       >
         <div className="flex items-start justify-between p-4 border-b border-line">
           <div className="flex-1 pr-4">
@@ -173,7 +175,7 @@ export function Dialog(props: DialogProps) {
                 variant={destructive ? "danger" : "primary"}
                 onClick={onConfirm}
                 loading={busy}
-                disabled={busy}
+                disabled={busy || confirmDisabled}
               >
                 {confirmLabel ?? "Confirm"}
               </Button>

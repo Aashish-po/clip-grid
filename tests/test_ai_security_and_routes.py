@@ -347,7 +347,9 @@ def test_redact_text_preserves_non_sensitive_context() -> None:
     raw = "Completed request to api.openai.com with Authorization: Bearer sk-ant-api03-abcdef1234567890 in 142ms"
     cleaned = redact_text(raw)
     assert "sk-ant-api03-abcdef1234567890" not in cleaned
-    domain_token = next((token for token in cleaned.split() if token == "api.openai.com"), "")
+    domain_token = next(
+        (token for token in cleaned.split() if token == "api.openai.com"), ""
+    )
     parsed = urlparse(f"https://{domain_token}") if domain_token else urlparse("")
     assert parsed.hostname == "api.openai.com"
     assert "142ms" in cleaned

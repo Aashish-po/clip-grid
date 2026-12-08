@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import event  # instead of accessing sqlalchemy.event
 
 from . import config
+from .ai_telemetry import TelemetryBase
 
 _SQLITE = config.DATABASE_URL.startswith("sqlite")
 engine = sa.create_engine(
@@ -283,6 +284,7 @@ SCHEMA_VERSION = "1.0"
 
 def init() -> None:
     meta.create_all(engine)
+    TelemetryBase.metadata.create_all(engine)
     # Apply schema migrations newer than the version this database already had.
     _migrate_to(SCHEMA_VERSION)
     # Add columns that newer versions of ClipGrid introduce, to databases made by older ones.
