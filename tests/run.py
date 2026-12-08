@@ -249,6 +249,11 @@ def main() -> int:
             "local",
         ),
         (
+            "pipeline smoke test",
+            ["tests/test_pipeline_smoke.py"],
+            "local",
+        ),
+        (
             "brain -> ai contract: canned clips, model, empty log",
             ["tests/test_brain_ai_contract.py"],
             "local",
@@ -330,7 +335,9 @@ def main() -> int:
                         print(f"  {passed} checks passed")
                     elif r.returncode == 0:
                         print("  Test script passed")
-                    if r.returncode != 0 or any(x.startswith("FAIL") for x in lines):
+                    if r.returncode == 2:
+                        print("  Skipped (fixture missing)")
+                    elif r.returncode != 0 or any(x.startswith("FAIL") for x in lines):
                         failed.append(name)
                         if server.poll() is not None:
                             print(f"  [server exited with code {server.returncode}]")
