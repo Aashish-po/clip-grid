@@ -157,30 +157,27 @@ def pin_dns(url: str, allow_loopback: bool = False) -> tuple[str, str]:
 
     # If host is already an IP address (already pinned), just validate and return.
     try:
-        ipaddress.ip_address(hostname)
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        pass  # Not an IP, continue with normal DNS resolution
+    else:
         # Already pinned: validate against scheme + allow_loopback rules.
         is_test_domain = (
             hostname.endswith(".example.test") or hostname == "example.test"
         )
         if is_private_or_reserved_ip(hostname):
-            try:
-                ip = ipaddress.ip_address(hostname)
-                if ip.is_loopback:
-                    # Loopback allowed only over HTTP with explicit allow_loopback,
-                    # or for RFC 2606 test domains on any scheme.
-                    if parsed.scheme == "http" and allow_loopback:
-                        return url, hostname
-                    if is_test_domain:
-                        return url, hostname
-            except ValueError:
-                pass
+            if ip.is_loopback:
+                # Loopback allowed only over HTTP with explicit allow_loopback,
+                # or for RFC 2606 test domains on any scheme.
+                if parsed.scheme == "http" and allow_loopback:
+                    return url, hostname
+                if is_test_domain:
+                    return url, hostname
             raise SSRFSecurityError(
                 f"Blocked connection to private or reserved IP ({hostname}) "
                 f"for host {hostname}"
             )
         return url, hostname
-    except ValueError:
-        pass  # Not an IP, continue with normal DNS resolution
 
     # RFC 2606 test domains (.example.test) are permitted to resolve to loopback
     # even on HTTPS, since they are reserved for testing and never point to

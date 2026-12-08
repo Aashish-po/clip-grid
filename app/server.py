@@ -2288,6 +2288,8 @@ def list_inbox() -> dict[str, Any]:
                             "score": clip.get("score", 0),
                             "duration": clip.get("end", 0) - clip.get("start", 0),
                             "file": clip.get("file"),
+                            "cover": clip.get("cover"),
+                            "thumb": clip.get("thumb"),
                             "start": clip.get("start"),
                             "end": clip.get("end"),
                         }
@@ -3175,20 +3177,13 @@ def read_ai_usage(
     from datetime import timedelta
 
     since = datetime.now(UTC) - timedelta(days=30)
-    # The AI telemetry table is part of the AI work; if it has not been created
-    # yet (or the query fails for any other reason), report explicit
-    # unavailability instead of silently returning empty usage or 500ing the
-    # settings page.
+    # The AI telemetry table is part of the in-progress AI work; if it has not
+    # been created yet, report empty usage instead of failing the settings page.
     try:
         with db.engine.connect() as conn:
             usage = ai_telemetry.get_user_usage_summary(conn, user_id, since, task=task)
-    except Exception:
-        logger.exception("AI usage summary unavailable for user %s", user_id)
-        return {
-            "task": task or "all",
-            "usage": [],
-            "unavailable": True,
-        }
+    except Exception:  # noqa: BLE001 - telemetry table may not exist yet
+        usage = []
     return {
         "task": task or "all",
         "usage": usage,
