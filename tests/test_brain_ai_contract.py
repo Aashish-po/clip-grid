@@ -135,7 +135,7 @@ class BrainAiContractTests(unittest.TestCase):
             patch.object(ai, "key", return_value="test-key"),
             patch.object(ai, "protocol", return_value="gemini"),
             patch.object(ai, "provider", return_value="gemini"),
-            patch.object(ai.httpx, "post", return_value=_Response(CANNED)),
+            patch("app.ai.httpx.post", return_value=_Response(CANNED)),
         ):
             clips, info = brain.find_clips(
                 words,

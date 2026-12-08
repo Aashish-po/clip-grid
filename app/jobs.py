@@ -829,7 +829,12 @@ def _caption_words(
             "fixed_words"
         ]  # already tidied for this exact span: no second AI call
     else:
-        raw = [w for w in words if clip["start"] - 1 <= w["s"] <= clip["end"] + 1]
+        raw = [
+            w
+            for w in words
+            if clip["start"] - 1 <= w["s"] <= clip["end"] + 1
+            and str(w.get("w", "")).strip() != ">>"
+        ]
         try:
             usage.set_context(job.get("creator"), job.get("title") or "")
             raw = brain.english_captions(
