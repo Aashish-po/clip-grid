@@ -13,6 +13,8 @@ import contextlib
 import ipaddress
 import json
 import logging
+
+logger = logging.getLogger(__name__)
 import os
 import re
 import shutil
@@ -3157,7 +3159,7 @@ def test_ai(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any
     except ai.AIError as e:
         raise HTTPException(502, str(e)) from None
     except ValueError:
-        logging.exception("AI test failed due to invalid configuration or input")
+        logger.exception("AI test failed due to invalid configuration or input")
         return {"ok": False, "model": "", "ok_result": False, "error": "AI test failed"}
 
 
@@ -3173,8 +3175,20 @@ def read_ai_usage(
     from datetime import timedelta
 
     since = datetime.now(UTC) - timedelta(days=30)
-    with db.engine.connect() as conn:
-        usage = ai_telemetry.get_user_usage_summary(conn, user_id, since, task=task)
+    # The AI telemetry table is part of the AI work; if it has not been created
+    # yet (or the query fails for any other reason), report explicit
+    # unavailability instead of silently returning empty usage or 500ing the
+    # settings page.
+    try:
+        with db.engine.connect() as conn:
+            usage = ai_telemetry.get_user_usage_summary(conn, user_id, since, task=task)
+    except Exception:
+        logger.exception("AI usage summary unavailable for user %s", user_id)
+        return {
+            "task": task or "all",
+            "usage": [],
+            "unavailable": True,
+        }
     return {
         "task": task or "all",
         "usage": usage,
