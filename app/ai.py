@@ -44,6 +44,12 @@ except ImportError:  # pragma: no cover - keyring missing on some installs
 
 _KEYRING_SERVICE = "clipgrid"
 
+# AITask tags every AI call with the pipeline stage it serves, so per-task
+# model routing, fallback, telemetry, and quota enforcement all use the same
+# bucket: scoring = clip/hook discovery and visual analysis, captions =
+# caption and social-copy generation, chat = interactive Q&A.
+AITask = str  # "scoring" | "captions" | "chat"
+
 
 def _keyring_name(provider_id: str) -> str:
     return f"ai:{str(provider_id).strip().lower()}"
@@ -451,6 +457,8 @@ def current() -> dict[str, Any]:
         key = _keyring_get(ALIASES.get(p, p))
     else:
         key = str(config.ai_key() or "")
+    raw_routing = d.get("task_routing") if d.get("provider") else None
+    raw_fallbacks = d.get("fallback_models") if d.get("provider") else None
     return {
         "provider": ALIASES.get(p, p),
         "protocol": _protocol_id(
@@ -463,6 +471,10 @@ def current() -> dict[str, Any]:
             else str(config.AI_BASE_URL or "")
         ).rstrip("/"),
         "key": key,
+        "task_routing": dict(raw_routing) if isinstance(raw_routing, dict) else {},
+        "fallback_models": dict(raw_fallbacks)
+        if isinstance(raw_fallbacks, dict)
+        else {},
     }
 
 
@@ -658,6 +670,8 @@ def public() -> dict[str, Any]:
         "models": c["models"],
         "base_url": c["base_url"],
         "protocol": c["protocol"],
+        "task_routing": c.get("task_routing", {}),
+        "fallback_models": c.get("fallback_models", {}),
         "has_key": bool(k),
         "key_hint": k[-4:] if len(k) >= 12 else "",
         "ready": ready(),
@@ -692,6 +706,9 @@ def save(
     address: str = "",
     new_key: str | None = None,
     protocol_id: str | None = None,
+    *,
+    task_routing: dict[str, Any] | None = None,
+    fallback_models: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Save dashboard settings. `new_key` None keeps the current key; an empty string removes it."""
     p = ALIASES.get(
@@ -741,15 +758,24 @@ def save(
     with _lock:
         f = _file()
         tmp = f.with_suffix(".tmp")
+        data: dict[str, Any] = {
+            "provider": p,
+            "protocol": selected_protocol,
+            "models": ms,
+            "base_url": addr,
+        }
+        if task_routing is not None:
+            data["task_routing"] = task_routing
+        else:
+            data.pop("task_routing", None)
+
+        if fallback_models is not None:
+            data["fallback_models"] = fallback_models
+        else:
+            data.pop("fallback_models", None)
+
         tmp.write_text(
-            json.dumps(
-                {
-                    "provider": p,
-                    "protocol": selected_protocol,
-                    "models": ms,
-                    "base_url": addr,
-                }
-            ),
+            json.dumps(data),
             encoding="utf-8",
         )
         try:

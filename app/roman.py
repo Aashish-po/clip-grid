@@ -878,7 +878,21 @@ def to_roman(text: str) -> str:
     exactly as it is."""
     text = text or ""
     if DEVANAGARI.search(text):
+        import logging
+        import unicodedata
+
+        logger = logging.getLogger("clipgrid.roman")
+        text = unicodedata.normalize("NFC", text)
+        # Collapse repeated matras/vowel signs (e.g., "ाा" -> "ा") that leak from ASR
+        text = re.sub(r"([\u093E-\u094C\u0901-\u0903])\1+", r"\1", text)
         text = re.sub(_HINDI_RUN, lambda m: _word(m.group(0)), text)
+        # Safety net: strip any Devanagari that slipped through (prevents tofu in Poppins)
+        leaked = re.findall(r"[\u0900-\u097F]", text)
+        if leaked:
+            logger.warning(
+                "Devanagari leaked through transliterator: %s", "".join(set(leaked))
+            )
+        text = re.sub(r"[\u0900-\u097F]", "", text)
     if OTHER_SCRIPT.search(text):
         text = text.replace("،", ",").replace("؟", "?").replace("۔", ".")
         text = re.sub(_URDU_RUN, lambda m: _to_urdu_or_arabic(m.group(0)), text)

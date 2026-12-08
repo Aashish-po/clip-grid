@@ -29,7 +29,17 @@ from urllib.parse import quote, urlencode, urlparse
 
 import sqlalchemy as sa
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -41,6 +51,7 @@ from . import (
     account,
     accounts,
     ai,
+    ai_telemetry,
     auth,
     brain,
     campaigns,
@@ -51,6 +62,7 @@ from . import (
     discover,
     jobs,
     live,
+    logging_redaction,
     media,
     posting,
     profiles,
@@ -104,7 +116,13 @@ def _quiet(fn: Callable[[], Any]) -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize thread pool limits, database schema, background workers, and models on startup."""
+    import os
+
     import anyio.to_thread
+
+    # Log code identity for stale-process detection
+    jobs_path = Path(__file__).resolve().parent / "jobs.py"
+    logger.info("jobs.py loaded: %s mtime=%s", jobs_path, os.path.getmtime(jobs_path))
 
     # Increase default worker threads so blocking endpoint calls do not starve requests.
     anyio.to_thread.current_default_thread_limiter().total_tokens = int(
@@ -156,6 +174,10 @@ fastapi_app = FastAPI(
     openapi_url=None,
     lifespan=_lifespan,
 )
+
+# Wire secret-redacting logging and FastAPI audit middleware before routes
+# are registered so Uvicorn, FastAPI, httpx, and httpcore all inherit redaction.
+logging_redaction.install_logging_security(fastapi_app)
 
 
 class ContractHTTPError(Exception):
@@ -2167,8 +2189,31 @@ def link_preview(request: Request, url: str = "") -> Any:
         raise HTTPException(422, "Couldn't open that video.") from e
 
 
+async def enforce_daily_token_quota(
+    user_id: str = Depends(ctx.uid),
+) -> None:
+    """FastAPI dependency that enforces per-user daily token ceiling."""
+    if _has_user_byok_key(user_id):
+        return
+
+    with db.engine.connect() as conn:
+        used_tokens = await ai_telemetry.get_user_tokens_last_24h(conn, user_id)
+
+    if used_tokens >= DAILY_TOKEN_CEILING:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Daily AI token quota exceeded ({used_tokens:,} / "
+                f"{DAILY_TOKEN_CEILING:,} tokens in the last 24h)."
+            ),
+            headers={"Retry-After": "3600"},
+        )
+
+
 @fastapi_app.post("/api/jobs")
-def create_from_link(body: dict[str, Any] = Body(...)) -> Any:
+def create_from_link(
+    body: dict[str, Any] = Body(...),
+) -> Any:
     _need_verified()
     _quota()
     _throttle("newjob:" + ctx.uid(), 30, 600)
@@ -2941,6 +2986,8 @@ def get_ai(request: Request) -> dict[str, Any]:
             {"id": p, "label": ai.PROVIDERS[p][0], "models": ai.PROVIDERS[p][4]}
             for p in ai.PROVIDERS
         ],
+        "task_routing": current.get("task_routing", {}),
+        "fallback_models": current.get("fallback_models", {}),
     }
 
 
@@ -2975,6 +3022,80 @@ def update_ai(request: Request, body: schemas.AICreate) -> dict[str, Any]:
             base_url,
             key if key else None,
             protocol_id=body.protocol,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    usage.forget_all()
+    return get_ai(request)
+
+
+@fastapi_app.patch("/api/ai")
+def patch_ai(request: Request, body: schemas.AIUpdate) -> dict[str, Any]:
+    """Partial update of AI provider settings.
+
+    PATCH-safe: empty or omitted `key` preserves the existing encrypted key,
+    so clients can rotate base_url or models without losing credentials.
+    Missing fields fall back to the current saved values.
+    """
+    _admin(request)
+    current = ai.current()
+
+    provider = str(body.provider or current.get("provider") or "").strip()
+    protocol = str(
+        body.protocol or current.get("protocol") or config.AI_PROTOCOL
+    ).strip()
+    if body.models is not None:
+        models_str = (
+            ", ".join(body.models)
+            if isinstance(body.models, list)
+            else str(body.models).strip()
+        )
+    elif isinstance(current.get("models"), list):
+        models_str = ", ".join(current["models"])
+    else:
+        models_str = str(current.get("models") or "").strip()
+    base_url = str(body.base_url or current.get("base_url") or "").strip()
+
+    # Resolve key: PATCH-safe — empty/omitted preserves existing key
+    new_key = None
+    if body.key is not None:
+        new_key = str(body.key).strip() or None
+
+    if not provider or provider not in ai.PROVIDERS:
+        raise HTTPException(400, "Unknown provider")
+    if base_url and not isHttpUrl(base_url):
+        raise HTTPException(400, "base_url must be an http or https URL")
+    if provider not in ai.NO_KEY and not new_key:  # noqa: SIM102
+        if current.get("provider") != provider or not current.get("key"):
+            raise HTTPException(400, "Key required for this provider")
+    if provider != "ollama" and not models_str:
+        raise HTTPException(400, "At least one model is required")
+    if provider == "custom" and not base_url:
+        raise HTTPException(400, "Custom provider needs a base URL")
+
+    model_list = (
+        [m.strip() for m in models_str.split(",") if m.strip()] if models_str else []
+    )
+
+    # Merge task_routing and fallback_models at key level so partial PATCH
+    # updates (e.g. only scoring fallback) preserve existing bindings.
+    current_routing = current.get("task_routing") or {}
+    current_fallbacks = current.get("fallback_models") or {}
+    if body.task_routing is not None:
+        current_routing = {**current_routing, **body.task_routing}
+    if body.fallback_models is not None:
+        current_fallbacks = {**current_fallbacks, **body.fallback_models}
+
+    try:
+        ai.save(
+            provider,
+            model_list,
+            base_url,
+            new_key,
+            protocol_id=protocol,
+            task_routing=current_routing or None,
+            fallback_models=current_fallbacks or None,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -3037,6 +3158,47 @@ def test_ai(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any
         raise HTTPException(502, str(e)) from None
     except ValueError as e:
         return {"ok": False, "model": "", "ok_result": False, "error": str(e)}
+
+
+@fastapi_app.get("/api/ai/usage")
+def read_ai_usage(
+    task: str | None = Query(
+        default=None,
+        description="Optional pipeline task filter",
+        pattern="^(scoring|captions|chat)$",
+    ),
+    user_id: str = Depends(ctx.uid),
+) -> dict[str, Any]:
+    from datetime import timedelta
+
+    since = datetime.now(UTC) - timedelta(days=30)
+    with db.engine.connect() as conn:
+        usage = ai_telemetry.get_user_usage_summary(conn, user_id, since, task=task)
+    return {
+        "task": task or "all",
+        "usage": usage,
+    }
+
+
+# ---- Daily token quota enforcement -----------------------------------------
+
+DAILY_TOKEN_CEILING = int(os.environ.get("CLIPGRID_DAILY_TOKEN_CEILING", "2000000"))
+
+
+def _has_user_byok_key(user_id: str) -> bool:
+    """Return True if the user has their own AI key configured (BYOK)."""
+    try:
+        current_ai = ai.current()
+        if not current_ai:
+            return False
+        # If provider is in NO_KEY, it's a local provider, no quota needed
+        if current_ai.get("provider") in ai.NO_KEY:
+            return True
+        # Check if user has a key saved
+        key_str = ai.key()
+        return bool(key_str)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # ================================================================ media / clips
@@ -3583,7 +3745,7 @@ app: Any = Gate(fastapi_app)
 
 def main() -> None:
     db.init()
-    print(f"\n  ClipGrid is running:  {config.PUBLIC_URL}\n")
+    print(f"\n  ClipGrid is running:  {config.PUBLIC_URL}\n", flush=True)
     if not config.ACCOUNTS and (
         config.HTTPS or config.HOST not in ("127.0.0.1", "localhost", "::1")
     ):

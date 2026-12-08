@@ -385,5 +385,7 @@ def _read_apple_client() -> tuple[Any, ...]:
     return "", ""
 
 
-MAX_SOURCE_HEIGHT = 1080
+TIDY = env("CLIPGRID_TIDY", "0") == "1"
+KEEP_SOURCE = env("CLIPGRID_KEEP_SOURCE", "1") == "1"
+MAX_SOURCE_HEIGHT = int(env("CLIPGRID_MAX_SOURCE_HEIGHT", "2160"))
 OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30

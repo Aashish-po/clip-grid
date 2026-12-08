@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class JobOptions(BaseModel):
@@ -245,6 +245,35 @@ class SettingsResponse(BaseModel):
     quiet_hours_start: str = ""
     quiet_hours_end: str = ""
     storage_path: str
+
+
+class AIUpdate(BaseModel):
+    """PATCH schema for partial AI provider updates.
+
+    Empty or omitted `key` preserves the existing encrypted key
+    (PATCH-safe rotation: clients can update base_url or models without
+    overwriting saved credentials).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = None
+    protocol: str | None = None
+    models: str | None = None
+    base_url: str | None = None
+    key: str | None = None
+    task_routing: dict[str, str] | None = None
+    fallback_models: dict[str, str] | None = None
+
+    @model_validator(mode="after")
+    def validate_distinct_fallbacks_and_inventory(self) -> AIUpdate:
+        if self.task_routing and self.fallback_models:
+            for task in ("scoring", "captions", "chat"):
+                primary = self.task_routing.get(task)
+                fallback = self.fallback_models.get(task)
+                if primary and fallback and primary == fallback:
+                    raise ValueError(f"Fallback for {task} must differ from primary")
+        return self
 
 
 class AIResponse(BaseModel):

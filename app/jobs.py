@@ -252,7 +252,7 @@ def job_dir(jid: str) -> Path:
     return Path(_jobs[jid]["dir"])
 
 
-HIDDEN = ("dir", "user", "source_path", "recover")
+HIDDEN = ("dir", "user", "source_path", "recover", "traceback")
 
 
 def public(job: dict[str, Any]) -> dict[str, Any]:
@@ -325,7 +325,6 @@ def _set(job: dict[str, Any], **kw: Any) -> None:
     save(job)
     # record stage run for crash resume (ADR-3)
     try:
-        import json
         import time
 
         from . import db as _db
@@ -1063,7 +1062,6 @@ def _run_job(job: dict[str, Any]) -> None:
         if not cache_key:
             # derive from source hash + stage + options hash
             import hashlib
-            import json
 
             h = hashlib.sha256(
                 (
@@ -1395,14 +1393,21 @@ def _run_job(job: dict[str, Any]) -> None:
             notes.append,
             game=game,
         )
+        logger.info(
+            "job %s block %s: find_clips returned %d (quota=%d, max_clips=%s)",
+            job["id"],
+            bi,
+            len(found),
+            quota,
+            o.get("max_clips"),
+        )
         tokens += ai.get("tokens", 0)
         model = ai.get("model") or model
         if ai.get("note"):
             notes.append(ai["note"])
+        # Filter out clips that sit mostly in ad breaks or static screens
+        keep = []
         if found and statics:
-            # A commercial or a "be right back" slate is not a clip. Any clip that sits mostly inside one
-            # is dropped.
-            keep = []
             for c in found:
                 a_s, b_s = c["start"] + shift, c["end"] + shift
                 inside = quality.static_overlap(a_s, b_s, statics)
@@ -1412,7 +1417,12 @@ def _run_job(job: dict[str, Any]) -> None:
                     )
                 else:
                     keep.append(c)
-            found = keep
+        else:
+            keep = list(found) if found else []
+        found = keep
+        logger.info(
+            "job %s block %s: after static filter %d remain", job["id"], bi, len(found)
+        )
         for c in found:
             c.update(
                 id=f"clip{len(job['clips']) + 1:02d}",
@@ -1444,6 +1454,9 @@ def _run_job(job: dict[str, Any]) -> None:
                 c["facecam"] = face
             job["clips"].append(c)
             futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
+        logger.info(
+            "job %s block %s: clips total now %d", job["id"], bi, len(job["clips"])
+        )
         job["ai"] = {"model": model, "tokens": tokens, "note": "", "log": notes[-5:]}
         job["done_blocks"] = (
             bi + 1
@@ -1472,6 +1485,7 @@ def _run_job(job: dict[str, Any]) -> None:
     }
     stage = "Done" if clips else "Done, but nothing clip-worthy was found"
     _set(job, status="done", stage=stage, progress=1.0, took=round(time.time() - t0))
+    tidy_source(job)
     try:
         from . import notices
 
@@ -1524,9 +1538,11 @@ def _worker(quick_only: bool = False) -> None:
                     )
                 render_one(job, clip, words)
         except Exception as e:  # noqa: BLE001
-            (Path(job["dir"]) / "error.log").write_text(
-                traceback.format_exc(), encoding="utf-8"
-            )
+            tb = traceback.format_exc()
+            try:
+                (Path(job["dir"]) / "error.log").write_text(tb, encoding="utf-8")
+            except Exception as exc:  # noqa: BLE001 - error log is best-effort
+                logger.debug("Ignored exception writing error.log: %s", exc)
             if kind == "job":
                 for c in job["clips"]:
                     if c.get("status") in ("queued", "rendering"):
@@ -1534,7 +1550,13 @@ def _worker(quick_only: bool = False) -> None:
                             status="error",
                             error="The video stopped before this clip was made.",
                         )
-                _set(job, status="error", error=safe.friendly(e), stage="Stopped")
+                _set(
+                    job,
+                    status="error",
+                    error=safe.friendly(e),
+                    stage="Stopped",
+                    traceback=tb,
+                )
                 creators.log(job["creator"], f"Video failed: {safe.friendly(e)[:200]}")
         finally:
             ctx._uid.reset(token)
@@ -1555,6 +1577,69 @@ def _pick_up_after_restart() -> None:
             _q.put(("clip", j["id"], cid))
         if j.get("status") == "done":
             save(j)
+
+
+def tidy_source(job: dict[str, Any]) -> None:
+    """Delete or downscale the source video after its clips are made, when the owner has asked for it.
+
+    KEEP_SOURCE=False deletes the source after clips are made.
+    TIDY=True shrinks any kept source above MAX_SOURCE_HEIGHT.
+    Both are off by default so the original is never lost without consent.
+    """
+    if not config.TIDY and config.KEEP_SOURCE:
+        return
+    if job.get("kind") == "live":
+        return  # live streams don't have a single source file to tidy
+    src = job.get("source") or {}
+    path_str = job.get("source_path") or src.get("path")
+    if not path_str:
+        return
+    path = Path(path_str)
+    if not path.exists():
+        return
+
+    if not config.KEEP_SOURCE:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("Ignored exception deleting source %s: %s", path, exc)
+        return
+
+    try:
+        info = media.probe(path)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Ignored exception probing source %s: %s", path, exc)
+        return
+
+    if info.get("height", 0) > config.MAX_SOURCE_HEIGHT:
+        # Keep the original extension so ffmpeg knows which muxer to use
+        tmp = path.with_name(f"{path.stem}.downscale{path.suffix}")
+        try:
+            from .media import run
+
+            scale_filter = f"scale=-2:{config.MAX_SOURCE_HEIGHT}"
+            run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(path),
+                    "-vf",
+                    scale_filter,
+                    "-c:a",
+                    "copy",
+                    str(tmp),
+                ],
+            )
+            if tmp.exists() and tmp.stat().st_size > 0:
+                tmp.replace(path)
+        except Exception as exc:  # noqa: BLE001 - downscale is best-effort
+            logger.debug("Ignored exception downscaling source %s: %s", path, exc)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def shutdown() -> None:

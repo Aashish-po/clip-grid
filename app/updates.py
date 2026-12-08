@@ -12,7 +12,7 @@ from . import config
 
 logger = logging.getLogger(__name__)
 
-REPO = (config.env("CLIPGRID_UPDATE_REPO") or "aashish-po/clipgrid").strip().strip("/")
+REPO = (config.env("CLIPGRID_UPDATE_REPO") or "aashish-po/clip-grid").strip().strip("/")
 BRANCH = (config.env("CLIPGRID_UPDATE_BRANCH") or "main").strip()
 ON = config.env("CLIPGRID_UPDATE_CHECK", "1") != "0" and bool(
     re.fullmatch(r"[\w.\-]+/[\w.\-]+", REPO)
