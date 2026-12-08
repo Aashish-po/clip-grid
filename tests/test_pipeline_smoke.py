@@ -165,6 +165,7 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
     with (
         patch("app.transcribe.transcribe", side_effect=mock_transcribe),
         patch("app.brain.find_clips", side_effect=mock_find_clips),
+        patch("app.fetch_model.ensure", return_value=None),
     ):
         jobs._run_job(job)
 
@@ -172,6 +173,9 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
 
 
 def main() -> int:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        print("SKIP: ffmpeg/ffprobe not installed")
+        return 0
     if not FIXTURE.exists():
         print(f"Fixture not found: {FIXTURE}")
         return 2

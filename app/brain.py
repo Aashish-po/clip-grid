@@ -412,21 +412,25 @@ def _snap(
         s = min(starts, key=lambda x: abs(x - s))
     lo, hi = s + min_len, min(s + max_len, duration)
     stops = [x for x in sentence_ends(words) if lo <= x <= hi]
+    ends = [
+        float(w["e"])
+        for w in words
+        if lo <= float(w["e"]) <= hi and abs(float(w["e"]) - e) <= 4
+    ]
     if stops:
         after = [x for x in stops if x >= e - 1.0]
-        e = (
-            after[0]
-            if after and after[0] - e <= 12
-            else min(stops, key=lambda x: abs(x - e))
-        )
-    else:  # no sentence ends in reach (one long unbroken stretch): at least end on a whole word
-        ends = [
-            float(w["e"])
-            for w in words
-            if lo <= float(w["e"]) <= hi and abs(float(w["e"]) - e) <= 4
-        ]
-        if ends:
-            e = min(ends, key=lambda x: abs(x - e))
+        if after and after[0] - e <= 12:
+            e = after[0]
+        else:
+            near = [x for x in stops if abs(x - e) <= 12]
+            if near:
+                e = min(near, key=lambda x: abs(x - e))
+            elif ends:
+                e = min(ends, key=lambda x: abs(x - e))
+            else:
+                e = min(stops, key=lambda x: abs(x - e))
+    elif ends:
+        e = min(ends, key=lambda x: abs(x - e))
     e = max(e, s + min_len)
     e = min(e, s + max_len, duration)
     # a short breath after the last word, but never into the next sentence
@@ -527,6 +531,8 @@ def find_clips(
         try:
             out, used_model, spent = ask_ai(prompt, purpose="Video: finding clips")
             tokens += spent
+            if isinstance(out, Mapping):
+                out = out.get("items") or out.get("clips") or []
             if isinstance(out, list):
                 found += [
                     c

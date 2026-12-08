@@ -13,6 +13,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,12 +22,12 @@ from app import ai, brain
 
 
 class _Response:
-    def __init__(self, data: dict) -> None:
+    def __init__(self, data: dict[str, Any]) -> None:
         self.status_code = 200
         self.text = json.dumps(data)
 
-    def json(self) -> dict:
-        return json.loads(self.text)
+    def json(self) -> dict[str, Any]:
+        return cast("dict[str, Any]", json.loads(self.text))
 
 
 CANNED = {
@@ -95,12 +96,28 @@ class BrainAiContractTests(unittest.TestCase):
         ai._saved.update(self.saved)
 
     def test_find_clips_returns_all_canned_clips_with_model_and_empty_log(self) -> None:
-        # Dense transcript so make_lines produces several lines in the single 0-511s window.
-        words = [
-            {"w": "word", "s": round(i * 0.5, 2), "e": round(i * 0.5 + 0.5, 2)}
-            for i in range(101)
+        # Realistic transcript with clear sentence boundaries and pauses around each canned clip.
+        phrases = [
+            (0.0, 4.0, ["Intro", "line", "right", "here."]),
+            (5.0, 10.0, ["Watch", "this", "clutch", "play", "win."]),
+            (12.0, 18.0, ["Moving", "on", "to", "next", "round."]),
+            (20.0, 25.0, ["Oh", "no", "that", "was", "bad!"]),
+            (28.0, 36.0, ["Another", "setup", "for", "the", "match."]),
+            (40.0, 45.0, ["Wait", "what", "just", "happened?"]),
+            (48.0, 55.0, ["Closing", "out", "the", "stream", "now."]),
         ]
-        duration = 511.0
+        words: list[dict[str, float | str]] = []
+        for seg_start, seg_end, tokens in phrases:
+            step = (seg_end - seg_start) / len(tokens)
+            for idx, tok in enumerate(tokens):
+                words.append(
+                    {
+                        "w": tok,
+                        "s": round(seg_start + idx * step, 2),
+                        "e": round(seg_start + (idx + 1) * step, 2),
+                    }
+                )
+        duration = 55.0
         import numpy as np
 
         db = np.zeros(int(duration) + 1, dtype=float)
