@@ -8,6 +8,11 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { PageHeader } from "../components/ui";
+import {
+  TaskModelRoutingSection,
+  type TaskRoutingMap,
+} from "../components/TaskModelRoutingSection";
+import { AIUsageSummaryCard } from "../components/AIUsageSummaryCard";
 import "../styles/settings.css";
 
 /*------------------------------------------------------------------ types
@@ -39,6 +44,8 @@ interface AiState {
   key_hint: string;
   providers: AiProviderOption[];
   protocols?: AiProtocolOption[];
+  task_routing?: TaskRoutingMap;
+  fallback_models?: TaskRoutingMap;
 }
 
 interface AppInfo {
@@ -69,7 +76,7 @@ type Load<T> =
 type Message = { tone: "ok" | "error"; text: string } | null;
 
 // Mirrors app/ai.py NO_KEY and app/accounts.py PLATFORM_NAMES.
-const NO_KEY = new Set(["ollama", "custom"]);
+const NO_KEY = new Set(["ollama", "lmstudio", "custom"]);
 const PLATFORM_LABEL: Record<string, string> = {
   youtube: "YouTube",
   instagram: "Instagram",
@@ -251,6 +258,16 @@ function AiProviderCard({
   const [message, setMessage] = useState<Message>(null);
   const [connectionVerified, setConnectionVerified] = useState(false);
 
+  // Per-task model routing + fallback models
+  const [taskRouting, setTaskRouting] = useState<TaskRoutingMap>(
+    state.task_routing ?? {},
+  );
+  const [fallbackModels, setFallbackModels] = useState<TaskRoutingMap>(
+    state.fallback_models ?? {},
+  );
+  // Refresh key for AIUsageSummaryCard
+  const [usageRefreshKey, setUsageRefreshKey] = useState<number>(0);
+
   const savedForThis = provider === state.provider;
   const keyOnFile = savedForThis && state.has_key;
   const needsKey = !NO_KEY.has(provider);
@@ -321,6 +338,8 @@ function AiProviderCard({
           key: key.trim(),
           models: modelList.join(", "),
           base_url: baseUrl.trim(),
+          task_routing: taskRouting,
+          fallback_models: fallbackModels,
         }),
       });
       onChange(next);
@@ -397,10 +416,13 @@ function AiProviderCard({
                 tone: "error",
                 text:
                   result.error ||
-                  "Saved, but the provider didn’t confirm the connection.",
+                  "Saved, but the provider didn't confirm the connection.",
               },
         );
         setConnectionVerified(result.ok && result.ok_result);
+
+        // Re-fetch /api/ai/usage so the probe call's tokens & latency appear immediately
+        setUsageRefreshKey((prev) => prev + 1);
       } catch (err: unknown) {
         setMessage({
           tone: "error",
@@ -758,6 +780,16 @@ function AiProviderCard({
           </button>
         </div>
       </form>
+
+      <TaskModelRoutingSection
+        availableModels={modelList}
+        taskRouting={taskRouting}
+        onChangeTaskRouting={setTaskRouting}
+        fallbackModels={fallbackModels}
+        onChangeFallbackModels={setFallbackModels}
+      />
+
+      <AIUsageSummaryCard refreshKey={usageRefreshKey} />
     </section>
   );
 }
