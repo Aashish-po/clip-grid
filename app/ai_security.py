@@ -203,8 +203,10 @@ def pin_dns(url: str, allow_loopback: bool = False) -> tuple[str, str]:
                     ip = ipaddress.ip_address(address)
                     if ip.is_loopback:
                         continue  # Allow loopback
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    raise SSRFSecurityError(
+                        f"Failed to parse resolved IP address ({address}) for host {hostname}"
+                    ) from exc
             raise SSRFSecurityError(
                 f"Blocked connection to private or reserved IP ({address}) "
                 f"for host {hostname}"
