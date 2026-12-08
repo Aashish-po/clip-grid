@@ -217,6 +217,10 @@
   border-color: var(--danger);
   color: var(--danger-text-small);
 }
+.notice.warn {
+  border-color: var(--accent-amber);
+  color: var(--text-muted);
+}
 
 /* ---------- Empty state ---------- */
 .empty {

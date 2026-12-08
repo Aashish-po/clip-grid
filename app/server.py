@@ -13,6 +13,8 @@ import contextlib
 import ipaddress
 import json
 import logging
+
+logger = logging.getLogger(__name__)
 import os
 import re
 import shutil
@@ -3158,8 +3160,9 @@ def test_ai(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any
         }
     except ai.AIError as e:
         raise HTTPException(502, str(e)) from None
-    except ValueError as e:
-        return {"ok": False, "model": "", "ok_result": False, "error": str(e)}
+    except ValueError:
+        logger.exception("AI test failed due to invalid configuration or input")
+        return {"ok": False, "model": "", "ok_result": False, "error": "AI test failed"}
 
 
 @fastapi_app.get("/api/ai/usage")

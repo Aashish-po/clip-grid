@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Dialog from "./Dialog";
 import { apiFetch } from "../lib/api";
 import { fetchSchedule, type PublishingAccount } from "../lib/schedule";
@@ -19,6 +20,7 @@ export default function PostClipsDialog({
   onCancel,
   onComplete,
 }: PostClipsDialogProps) {
+  const navigate = useNavigate();
   const [accounts, setAccounts] = useState<PublishingAccount[]>([]);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
@@ -51,6 +53,10 @@ export default function PostClipsDialog({
 
   const submit = async () => {
     if (submitting) return;
+    if (availableAccounts.length === 0) {
+      setError("Connect a publishing account in Settings before posting clips.");
+      return;
+    }
     if (selectedAccountIds.length === 0) {
       setError("Choose at least one publishing account.");
       return;
@@ -109,13 +115,26 @@ export default function PostClipsDialog({
       cancelLabel="Cancel"
       confirmLabel="Queue clips"
       busy={submitting}
+      confirmDisabled={availableAccounts.length === 0}
       onCancel={onCancel}
       onConfirm={() => void submit()}
     >
       {loadingAccounts ? (
         <p role="status" className="muted">Loading publishing accounts…</p>
       ) : accounts.length === 0 ? (
-        <p className="muted">Connect a publishing account in Settings before posting clips.</p>
+        <p className="muted">
+          Connect a publishing account in{" "}
+          <a
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/app/settings");
+            }}
+            className="text-primary-400 hover:text-primary-500 underline underline-offset-4"
+          >
+            Settings
+          </a>{" "}
+          before posting clips.
+        </p>
       ) : (
         <fieldset className="stack tight" disabled={submitting}>
           <legend className="small font-medium">Publishing accounts</legend>
