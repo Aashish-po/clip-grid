@@ -748,6 +748,13 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
         ext, _mime = sniff_logo(data)
         folder = _logo_folder()
         target = folder / f"{key}.{ext}"
+        folder_resolved = folder.resolve()
+        target_resolved = target.resolve(strict=False)
+        try:
+            target_resolved.relative_to(folder_resolved)
+        except ValueError as e:
+            raise ValueError("Invalid campaign logo file.") from e
+        target = target_resolved
         old_files = _campaign_files(key)
         if any(path.is_symlink() for path in old_files) or target.is_symlink():
             raise ValueError("Invalid campaign logo file.")
