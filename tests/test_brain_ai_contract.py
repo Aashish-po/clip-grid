@@ -110,7 +110,11 @@ class BrainAiContractTests(unittest.TestCase):
         with (
             patch.object(ai, "ready", return_value=True),
             patch.object(ai, "models", return_value=["gemini-2.5-flash"]),
-            patch.object(ai, "base_url", return_value="https://generativelanguage.googleapis.com/v1beta/models"),
+            patch.object(
+                ai,
+                "base_url",
+                return_value="https://generativelanguage.googleapis.com/v1beta/models",
+            ),
             patch.object(ai, "key", return_value="test-key"),
             patch.object(ai, "protocol", return_value="gemini"),
             patch.object(ai, "provider", return_value="gemini"),
@@ -131,9 +135,14 @@ class BrainAiContractTests(unittest.TestCase):
         self.assertEqual(len(clips), 3, f"expected 3 canned clips, got {len(clips)}")
         self.assertIsNotNone(info.get("model"), "ai.model must not be null")
         self.assertEqual(notes, [], "ai.log must be empty when the AI answers")
-        self.assertEqual(info.get("note"), "", "no degradation note when the AI answers")
+        self.assertEqual(
+            info.get("note"), "", "no degradation note when the AI answers"
+        )
         # The clips keep the AI's chosen titles.
-        self.assertEqual([c["title"] for c in clips], ["A great play", "A bad fail", "Shocking moment"])
+        self.assertEqual(
+            [c["title"] for c in clips],
+            ["A great play", "A bad fail", "Shocking moment"],
+        )
 
 
 if __name__ == "__main__":
