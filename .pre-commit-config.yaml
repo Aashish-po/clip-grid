@@ -1,0 +1,27 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: ruff check app/jobs.py app/server.py app/roman.py tests/run.py tests/test_pipeline_smoke.py tests/test_roman_unit.py --select F
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format app/jobs.py app/server.py app/roman.py tests/run.py tests/test_pipeline_smoke.py tests/test_roman_unit.py
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: pytest-smoke
+        name: pytest smoke test
+        entry: pytest tests/test_pipeline_smoke.py tests/test_roman_unit.py -x -q
+        language: system
+        types: [python]
+        pass_filenames: false
+        verbose: true
+
+ci:
+  autofix_commit_msg: "chore: auto-fix from pre-commit"

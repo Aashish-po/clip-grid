@@ -239,6 +239,14 @@ for d in app src; do
     [[ -d "$d" ]] && MYPY_TARGETS+=("$d")
 done
 
+has_npm_script() {
+    [[ -f ui/package.json ]] && "$PYTHON_BIN" -c "
+import json, sys
+data = json.load(open('ui/package.json', encoding='utf-8'))
+sys.exit(0 if '$1' in data.get('scripts', {}) else 1)
+"
+}
+
 mapfile -t SHELL_FILES < <(
     find "$REPO_ROOT" -type f -name "*.sh" -not -path "*/node_modules/*" -not -path "*/.venv/*"
 )
@@ -307,7 +315,7 @@ check_fix() {
         run "Ruff Auto Fix" "$PYTHON_BIN" -m ruff check --fix "${PY_TARGETS[@]}"
         run "Ruff Format" "$PYTHON_BIN" -m ruff format "${PY_TARGETS[@]}"
     fi
-    if [[ -d ui ]] && npm --prefix ui run | grep -q "lint:fix"; then
+    if [[ -d ui ]] && has_npm_script "lint:fix"; then
         run "Frontend Lint Fix" npm --prefix ui run lint:fix
     fi
 }
@@ -379,7 +387,7 @@ check_backend() {
 
 check_typecheck() {
     [[ -d ui ]] || return 0
-    if npm --prefix ui run | grep -q "typecheck"; then
+    if has_npm_script "typecheck"; then
         run "Frontend Typecheck" npm --prefix ui run typecheck
     elif [[ -f ui/tsconfig.app.json ]]; then
         run "Frontend Typecheck" npm --prefix ui exec -- tsc -b --noEmit
