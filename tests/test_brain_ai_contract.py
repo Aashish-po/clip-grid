@@ -1,0 +1,140 @@
+"""Contract test for the brain -> ai call path.
+
+Drives brain.find_clips against a fake httpx transport that returns canned AI JSON
+with 3 clips. Asserts 3 clips come back, ai.model is not null, and the AI log is
+empty (no degraded fallbacks).
+
+Run: python tests/test_brain_ai_contract.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import ai, brain
+
+
+class _Response:
+    def __init__(self, data: dict) -> None:
+        self.status_code = 200
+        self.text = json.dumps(data)
+
+    def json(self) -> dict:
+        return json.loads(self.text)
+
+
+CANNED = {
+    "candidates": [
+        {
+            "content": {
+                "parts": [
+                    {
+                        "text": json.dumps(
+                            {
+                                "items": [
+                                    {
+                                        "start": 5.0,
+                                        "end": 10.0,
+                                        "score": 80,
+                                        "category": "funny",
+                                        "hook": "THE CLUTCH PLAY",
+                                        "title": "A great play",
+                                        "description": "He won the round.",
+                                        "hashtags": ["gaming", "clutch"],
+                                        "highlight_words": ["clutch", "won"],
+                                        "reason": "A clutch round win.",
+                                    },
+                                    {
+                                        "start": 20.0,
+                                        "end": 25.0,
+                                        "score": 70,
+                                        "category": "fail",
+                                        "hook": "OH NO",
+                                        "title": "A bad fail",
+                                        "description": "He fell.",
+                                        "hashtags": ["fail"],
+                                        "highlight_words": ["oops"],
+                                        "reason": "A silly fail.",
+                                    },
+                                    {
+                                        "start": 40.0,
+                                        "end": 45.0,
+                                        "score": 60,
+                                        "category": "shock",
+                                        "hook": "WAIT WHAT",
+                                        "title": "Shocking moment",
+                                        "description": "Wow.",
+                                        "hashtags": ["shock"],
+                                        "highlight_words": ["wow"],
+                                        "reason": "Shocking.",
+                                    },
+                                ]
+                            }
+                        )
+                    }
+                ]
+            }
+        }
+    ],
+    "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 14},
+}
+
+
+class BrainAiContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.saved = ai._saved.copy()
+
+    def tearDown(self) -> None:
+        ai._saved.clear()
+        ai._saved.update(self.saved)
+
+    def test_find_clips_returns_all_canned_clips_with_model_and_empty_log(self) -> None:
+        # Dense transcript so make_lines produces several lines in the single 0-511s window.
+        words = [
+            {"w": "word", "s": round(i * 0.5, 2), "e": round(i * 0.5 + 0.5, 2)}
+            for i in range(101)
+        ]
+        duration = 511.0
+        import numpy as np
+
+        db = np.zeros(int(duration) + 1, dtype=float)
+
+        notes: list[str] = []
+
+        with (
+            patch.object(ai, "ready", return_value=True),
+            patch.object(ai, "models", return_value=["gemini-2.5-flash"]),
+            patch.object(ai, "base_url", return_value="https://generativelanguage.googleapis.com/v1beta/models"),
+            patch.object(ai, "key", return_value="test-key"),
+            patch.object(ai, "protocol", return_value="gemini"),
+            patch.object(ai, "provider", return_value="gemini"),
+            patch.object(ai.httpx, "post", return_value=_Response(CANNED)),
+        ):
+            clips, info = brain.find_clips(
+                words,
+                db,
+                duration,
+                "Test video",
+                "Uploader",
+                max_clips=3,
+                min_len=3,
+                max_len=60,
+                log=notes.append,
+            )
+
+        self.assertEqual(len(clips), 3, f"expected 3 canned clips, got {len(clips)}")
+        self.assertIsNotNone(info.get("model"), "ai.model must not be null")
+        self.assertEqual(notes, [], "ai.log must be empty when the AI answers")
+        self.assertEqual(info.get("note"), "", "no degradation note when the AI answers")
+        # The clips keep the AI's chosen titles.
+        self.assertEqual([c["title"] for c in clips], ["A great play", "A bad fail", "Shocking moment"])
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[__file__], verbosity=2)

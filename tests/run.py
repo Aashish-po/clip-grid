@@ -114,6 +114,11 @@ def main() -> int:
             ["tests/test_ai_protocols.py", BASE],
             "local",
         ),
+        (
+            "AI security and routes",
+            ["tests/test_ai_security_and_routes.py", BASE],
+            "local",
+        ),
         ("caption rendering", ["tests/test_captions.py", BASE], "local"),
         ("campaign safety", ["tests/test_campaign_safety.py", BASE], "local"),
         (
@@ -238,6 +243,16 @@ def main() -> int:
         ("server security", ["tests/test_server_security.py", BASE], "local"),
         ("clip stages", ["tests/test_stages.py", BASE], "local"),
         ("desktop shortcut", ["tests/test_shortcut.py", BASE], "local"),
+        (
+            "roman transliteration unit tests",
+            ["tests/test_roman_unit.py"],
+            "local",
+        ),
+        (
+            "brain -> ai contract: canned clips, model, empty log",
+            ["tests/test_brain_ai_contract.py"],
+            "local",
+        ),
     ]
 
     listed = {
