@@ -2,122 +2,110 @@
 
 ![ClipGrid App Preview](ui/public/preview.png)
 
-ClipGrid turns long-form videos and live streams into `1080 × 1920` (9:16) vertical clips with word-timed captions, hooks, titles, and policy-controlled publishing for YouTube Shorts, Instagram Reels, TikTok, and other short-form platforms.
+**ClipGrid** is a local-first, open-source AI video clipping engine that transforms long-form videos and live streams into `1080 × 1920` (`9:16`) vertical shorts with word-timed captions, hooks, titles, and policy-controlled publishing for **YouTube Shorts**, **Instagram Reels**, and **TikTok**.
 
-**Local-first, private, and fork-and-run:** Your media, transcripts, signal tracks, database, and credentials stay on your own machine—no cloud relay or AI markup fees.
+Run it locally on your own machine or self-host it on a Linux server using your own AI keys and developer credentials—with zero cloud relay, zero usage markups, and complete ownership of your media.
 
-- **Ingest:** Paste a YouTube, Twitch, or Kick URL, upload a local recording, or monitor a creator channel live.
-- **Score & Rank:** Combines speech transcription, audio intensity, unique-chatter velocity, and optional AI reranking to surface self-contained highlights.
-- **Render 9:16:** Produces `1080 × 1920` vertical videos with word-timed captions, gameplay/facecam layouts, hooks, and titles.
-- **Review & Publish:** Refine trims and captions in the Clip Inbox, or automate posting with built-in autonomy levels, source rights enforcement, and daily caps.
+- **Ingest:** Paste a YouTube, Twitch, or Kick URL, upload local recordings, or monitor creator channels live.
+- **Transcribe & Score:** Runs local `sherpa-onnx` speech-to-text (or offloads to a remote GPU worker), extracts acoustic and unique-chatter velocity signals, and optionally reranks moments with your chosen LLM.
+- **Render 9:16:** Produces `1080 × 1920` vertical videos across 8 spatial layouts (including automatic facecam + gameplay split) with animated word-by-word captions (`bounce`, `hype`, `clean`).
+- **Review & Automate:** Refine trims, hooks, and captions in the **Clip Inbox**, or automate publishing under deterministic source-rights tiers, daily caps, quiet hours, and timed veto windows.
+
+---
+
+## Table of Contents
+
+1. [Why ClipGrid?](#why-clipgrid)
+2. [Core Features](#core-features)
+3. [How It Works](#how-it-works)
+4. [Quick Start (Local Setup)](#quick-start-local-setup)
+5. [Deployment Topologies](#deployment-topologies)
+6. [Supported AI Providers](#supported-ai-providers)
+7. [Layouts & Caption Styles](#layouts--caption-styles)
+8. [Gaming Mode & Live Stream Governor](#gaming-mode--live-stream-governor)
+9. [Rights & Policy-Controlled Publishing](#rights--policy-controlled-publishing)
+10. [Privacy, Security & Trust Boundaries](#privacy-security--trust-boundaries)
+11. [Architecture & Repository Layout](#architecture--repository-layout)
+12. [Configuration Reference](#configuration-reference)
+13. [Documentation Index](#documentation-index)
+14. [Contributing & Verification](#contributing--verification)
+15. [License, Brand Assets & Responsible Use](#license-brand-assets--responsible-use)
 
 ---
 
 ## Why ClipGrid?
 
-Most creators produce hours of content but only publish a handful of shareable moments. ClipGrid automates the entire repurposing workflow locally:
+Most creators record hours of VODs and live streams, yet only a handful of shareable moments ever get published. ClipGrid automates the entire discovery, editing, and publishing pipeline on your own hardware:
 
-- **Highlight Detection:** Fuses audio spikes, laughter, unique-chatter velocity, and transcript scoring—with optional LLM reranking.
-- **Live Stream Governor:** Monitors streams with a disk-backed ring buffer and automatically defers heavy renders while you are gaming so FPS stays untouched.
-- **Safe Automation & Rights Policy:** Enforces source permissions (`owned`, `authorized`, `unverified`), daily posting caps, minimum spacing, quiet hours, veto windows, and a global kill switch.
-- **Bring Your Own AI & Credentials:** Connect your own AI keys and platform developer credentials with zero usage markups.
-- **Crash-Safe Resume:** Stage-level content-addressed caching and an idempotent posting outbox ensure crashes never duplicate posts or repeat paid AI/ASR work.
+- **Highlight Detection:** Fuses acoustic peaks, laughter, unique-chatter velocity, and transcript scoring—with optional LLM reranking that evaluates only top candidate windows to keep token costs minimal.
+- **Offline-Capable by Design:** Works out of the box with **zero API keys** by scoring numeric acoustic and transcript signals locally.
+- **Zero-Impact Live Stream Governor:** Monitors streams with a disk-backed ring buffer and automatically defers heavy ASR/rendering while you are actively gaming so frame rates stay untouched.
+- **Safe Automation & Rights Policy:** Enforces source ownership permissions (`owned`, `authorized`, `unverified`), autonomy tiers (`L0`–`L3`), daily posting caps, minimum spacing, quiet hours, veto windows, and a global kill switch.
+- **Bring Your Own AI & Credentials:** Connect your own AI API keys and platform developer apps with zero SaaS middleman fees.
+- **Crash-Safe Resume & Idempotency:** Stage-level content-addressed caching and an idempotent outbox ensure restarts resume cleanly without duplicating posts or re-running paid AI/ASR work.
 
 ---
 
-## Features
+## Core Features
 
-### Process Live or Recorded Content
+### 1. VOD & Live Stream Ingestion
 
-- **Supported Sources:** YouTube videos and live streams, Twitch streams (EventSub WebSocket + IRC), Kick streams, uploaded recordings, and monitored creator channels.
-- **Live Ring Buffer:** Captures live streams into rolling 4-second `.ts` segments capped by both disk size and duration (with a free-disk safety margin), flagging any network gaps rather than silently stitching broken footage.
-- **Smart Live Triggers:** Detects chat-velocity z-scores (counted by unique chatters to ignore bot spam), audio spikes, laughter, `!clip` commands (broadcaster/mod-restricted), and hotkeys with a 30-second deduplication cooldown.
+- **Supported Sources:** YouTube videos and live streams, Twitch (EventSub WebSocket + chat), Kick streams, uploaded video files (with automatic 40 MB chunked uploads for reverse proxies), and monitored creator channels.
+- **Disk-Backed Live Ring Buffer:** Captures live streams into rolling segments bounded by both byte size (`CLIPGRID_RING_BUFFER_MB`) and duration (`CLIPGRID_RING_BUFFER_MINUTES`), enforcing a free-disk safety margin (`CLIPGRID_MIN_FREE_GB`) and explicitly flagging network gaps rather than silently stitching broken footage.
+- **Bot-Resistant Live Triggers:** Combines unique-chatter velocity z-scores (counting distinct participants rather than raw messages to ignore bot/emote spam), audio loudness peaks, laughter detection, broadcaster/mod `!clip` commands, and hotkeys with a 30-second deduplication cooldown.
 
-### Discover the Best Moments
+### 2. Multi-Signal Scoring & Optional LLM Reranking
 
-- **Multi-Signal Scoring Core:** Runs fast numeric extractors across the full video, snaps boundaries to sentence edges and silence gaps, and verifies that clips are self-contained without needing prior context.
-- **Optional LLM Reranking:** Only candidate windows are sent to your chosen LLM for hook generation, title writing, and final ranking—keeping token costs low. Works completely offline without an AI key using transcript and loudness scoring.
-- **Quality Gate:** Evaluated against a labeled golden set (precision@k, recall, mid-sentence boundary rate, cost, and latency per video-hour).
+- **Fast Numeric Extractors:** Scans full-length videos locally, snaps cut boundaries to sentence edges and silence gaps, and verifies that clips are self-contained without needing prior context.
+- **Targeted LLM Reranking:** Sends only candidate windows (~30/hour) to your configured LLM for hook generation, title writing, and final ranking.
+- **Ad-Break & Dead-Air Filtering (`app/quality.py`):** Computes inter-frame differences to detect black screens, freeze frames, and static sponsor overlays, ensuring clips are never cut from commercial breaks.
+- **Evaluation Gate:** Benchmarked against labeled golden sets tracking `precision@k`, recall, mid-sentence boundary rate, token cost, and latency per video-hour.
 
-### Gaming Mode & Resource Governor
+### 3. Clip Inbox & Studio Refinement
 
-- **Game-Aware Shorts:** Automatic game detection, game-specific titles and hashtags, chat-participant analysis, and webcam/gameplay split layouts (supporting GTA V/VI, Fortnite, Minecraft, Valorant, League of Legends, Counter-Strike, Rocket League, Apex Legends, Elden Ring, Call of Duty, and more).
-- **Zero-Impact Live Governor:** Continuously samples CPU, GPU (NVML), and fullscreen game state with 30-second hysteresis:
-  - `IDLE` / `STREAM_LIGHT`: Runs signals, live ASR, and low-priority rendering.
-  - `STREAM_HEAVY`: Collects lightweight audio/chat triggers only and automatically defers heavy ASR/rendering until `POST_STREAM`.
-
-Learn more in [GAMING.md](GAMING.md).
-
-### Create & Refine Platform-Ready Vertical Clips
-
-- Generates `1080 × 1920` (9:16) vertical videos with word-timed captions, multiple caption styles, facecam/gameplay layouts, and editable trims, hooks, and titles in the **Clip Inbox**.
-
-### Policy-Controlled Publishing
-
-- **Autonomy Levels (`L0`–`L3`):** Choose between manual library-only (`L0`), inbox review (`L1`), auto-post with a timed veto window (`L2`), or full autopilot (`L3`).
-- **Hard Rights Ceilings:** Maximum allowed autonomy is enforced in pure code by `(source_rights, platform)` pairs—`unverified` sources are restricted to `L0`, `authorized` sources cap at `L1` (or `L0` on TikTok), and `owned` sources unlock up to `L3` where permitted.
-- **Platform Support:** Direct resumable uploads to **YouTube Shorts** and **Instagram Reels**, with **TikTok** and **Facebook Reels** supported through ClipGrid's extensible platform adapter layer.
-- **Exactly-Once Outbox:** Tracks `idempotency_key` and persists `remote_handle` before final commit so retries or crashes reconcile cleanly and never double-post.
-
-### Bring Your Own AI & Credentials
-
-- **AI Providers:** Google Gemini, OpenAI, Anthropic Claude, xAI Grok, Groq, OpenRouter, local **Ollama** (100% on-device), or any OpenAI-compatible endpoint.
-- **No Hosted Relay:** You create your own developer/OAuth apps once (YouTube Data API v3, Twitch, Meta, TikTok). Tokens are stored locally in your **OS Keychain** (`keyring`)—never in plaintext config files.
+- Review generated highlights in the **Clip Inbox**, adjust start/end trims, customize hooks, titles, and hashtags, preview frame layouts, and export clips or queue them for publishing.
 
 ---
 
 ## How It Works
 
+### End-to-End Pipeline
+
 ```mermaid
-flowchart TD
-    subgraph Start ["1. Source"]
-        A[URL / Upload / Live Stream]
+flowchart LR
+    A[1. Ingest<br/>URL / Upload / Live Buffer] --> B[2. Transcribe<br/>sherpa-onnx Local or GPU]
+    B --> C[3. Score & Rerank<br/>Signals + Optional LLM]
+    C --> D[4. Render 9:16<br/>Layouts + Word Captions]
+    D --> E{5. Policy Engine<br/>Rights × Autonomy × Caps}
+    E -->|Review| F[Clip Inbox]
+    E -->|Approved / Auto| G[Idempotent Outbox<br/>YT / IG / TikTok]
+
+```
+
+### Live Stream Clipping Loop
+
+```mermaid
+sequenceDiagram
+    participant Stream as Live Stream (Twitch/YT/Kick)
+    participant Buffer as Disk Ring Buffer
+    participant Governor as Resource Governor
+    participant Signals as Loudness + Unique Chat + Quality
+    participant Judge as Background AI Thread
+    participant Render as 9:16 Renderer & Outbox
+
+    Stream->>Buffer: Record rolling segments (default 10–30 min)
+    Stream->>Signals: Audio levels & unique chatter names
+    Signals->>Judge: Trigger on spike or interval (non-blocking)
+    Judge-->>Render: Candidate timestamps, hook & layout
+    Render->>Governor: Request render slot
+    alt System Load Normal
+        Governor-->>Render: Approved (low-priority render)
+        Render-->>Stream: Queue in Inbox or Auto-Post
+    else Heavy Fullscreen Game Load
+        Governor-->>Render: Defer until POST_STREAM
+        Render-->>Stream: Save metadata placeholder
     end
 
-    subgraph Ingest ["2. Ingest & Ring Buffer"]
-        B[Ingest & Ring Buffer]
-    end
-
-    subgraph Signals ["3. Signals & ASR"]
-        C[Signals & ASR<br/>Whisper / Local / Remote GPU]
-    end
-
-    subgraph Scoring ["4. Pure Scoring Core + LLM Rerank"]
-        D[Pure Scoring Core<br/>+ Optional LLM Rerank]
-    end
-
-    subgraph Render ["5. Render 9:16 + Captions"]
-        E[Render 9:16 + Captions]
-    end
-
-    subgraph Policy ["6. Policy Engine<br/>Rights × Autonomy × Caps × Kill Switch"]
-        F[Policy Engine]
-    end
-
-    subgraph Inbox ["Clip Inbox"]
-        G[Manual Review / Trim / Edit]
-    end
-
-    subgraph Outbox ["Publishing Outbox"]
-        H[Scheduled / Veto Window / Auto-Post]
-    end
-
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    F --> G
-    F --> H
-
-    style A fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style B fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style C fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style D fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style E fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style F fill:#0B100E,stroke:#F0A93B,color:#EAF0ED
-    style G fill:#0B100E,stroke:#17C37B,color:#EAF0ED
-    style H fill:#0B100E,stroke:#17C37B,color:#EAF0ED
 ```
 
 ---
@@ -126,11 +114,11 @@ flowchart TD
 
 ### Requirements
 
-- **Python 3.10+** (Python 3.11 recommended)
-- **FFmpeg** (with NVENC support optional for hardware-accelerated rendering)
-- **Git**
+- **Python 3.10+** (`3.11` recommended)
+- **FFmpeg** (`ffmpeg` and `ffprobe` on `PATH`; NVIDIA NVENC optional for hardware-accelerated rendering)
+- **Git** & **Node.js LTS** *(Node.js is only required if building frontend changes from source)*
 
-> **Windows Tip:** Install into a short path such as `C:\clipgrid` to avoid Windows 260-character path limits during media processing.
+> **Windows Path-Length Warning:** Always install ClipGrid into a short root path such as `C:\clipgrid` (or `~/clipgrid` on Linux/macOS). Deeply nested paths can exceed Windows' 260-character limit and cause `DLL load failed` or FFmpeg subtitle rendering errors.
 
 ### 1. Clone & Run Setup
 
@@ -138,13 +126,13 @@ flowchart TD
 # Windows (Git Bash) — install prerequisites if needed:
 # winget install Gyan.FFmpeg Python.Python.3.11 Git.Git
 
-git clone <your-fork-url> C:/clipgrid
+git clone [https://github.com/Aashish-po/clip-grid.git](https://github.com/Aashish-po/clip-grid.git) C:/clipgrid
 cd C:/clipgrid
 bash scripts/setup.sh
 
 ```
 
-The setup script creates `.venv`, installs pinned dependencies, downloads the English speech model (`~480 MB`, one-time download with SHA-256 verification), and runs environment self-checks (Python version, FFmpeg/NVENC availability, free disk space, path length, and writable data directory).
+The setup script creates `.venv`, installs pinned dependencies, downloads the English `sherpa-onnx` Parakeet speech model (`~480 MB`, one-time download), and runs environment self-checks (Python version, FFmpeg/NVENC availability, free disk space, path length, and writable data directory).
 
 *(Manual setup alternative: `python -m venv .venv && pip install -r requirements.txt`)*
 
@@ -155,290 +143,152 @@ python -m app.server
 
 ```
 
-Open **`http://127.0.0.1:8090`** in your browser and follow the setup wizard to:
+Open **`http://127.0.0.1:8090`** in your browser to:
 
-1. Add an AI provider in **Settings -> AI** (optional—ClipGrid runs without AI using numeric signal scoring).
-2. Connect your platform credentials using Bring-Your-Own developer apps (e.g., Google Cloud desktop OAuth `client_secret.json` for YouTube Data API v3, Twitch client ID/secret for live streams).
-3. Configure source rights (`owned` / `authorized` / `unverified`) and posting autonomy levels.
+1. **Configure AI (Optional):** Select a provider and API key in **Settings → AI**, or skip this step to run offline using acoustic and transcript scoring.
+2. **Connect Social Accounts (Optional):** Add Bring-Your-Own (BYO) developer credentials under **Settings → Connected Apps** for YouTube Data API v3, Instagram Content Publishing API, TikTok, or Twitch.
+3. **Set Source Rights & Autonomy:** Classify creator sources (`owned`, `authorized`, `unverified`) and choose your publishing autonomy level (`L0`–`L3`).
+
+### 3. Optional Additional Speech Languages
+
+Pre-download extra `sherpa-onnx` language models (`~107 MB` each) via CLI or install them in **Settings → Speech Models**:
+
+```bash
+python -m app.fetch_model <lang>   # Example: python -m app.fetch_model ar
+
+```
 
 ---
 
-## Deployment Modes
+## Deployment Topologies
 
-ClipGrid runs the exact same pipeline across three deployment configurations:
+ClipGrid runs the exact same codebase across three deployment setups:
 
 | Mode | Database | Auth & Network | Best For |
 | --- | --- | --- | --- |
-| **Local (Default)** | SQLite (WAL mode) | Bound to `127.0.0.1`, OS Keychain | Single streamer running on one PC |
-| **Local + GPU Worker** | SQLite (WAL mode) | Token-authenticated remote `asr_worker` | Gaming PC + secondary machine for ASR |
-| **Server / Production** | PostgreSQL | User accounts enabled (`CLIPGRID_ACCOUNTS=1`) + Caddy HTTPS | Multi-user or dedicated Linux host (`docker compose`) |
+| **Local Mode (Default)** | SQLite (WAL mode) | Bound to `127.0.0.1`, OS Keychain / encrypted `.env` | Individual creators running on one PC |
+| **Local + GPU ASR Worker** | SQLite (WAL mode) | Token-authenticated `asr_worker` over private LAN/VPN | Gaming PC offloading transcription to a second GPU machine |
+| **Server / Production** | PostgreSQL 16 | Multi-user auth (`CLIPGRID_ACCOUNTS=1`) + Caddy HTTPS | Dedicated Linux servers or multi-user teams (`docker compose`) |
 
-For full Linux server and Docker Compose deployment instructions, see [DEPLOY.md](DEPLOY.md).
-
----
-
-## Privacy & Security
-
-- **Local by Default:** Raw video, audio, transcripts, signal tracks, and SQLite databases never leave your machine.
-- **Minimal Egress:** Only short candidate transcript excerpts are sent to your configured LLM provider (or stay 100% on-device if using Ollama).
-- **Privacy Ledger:** Every outbound network request (provider, purpose, byte count) is recorded locally in `egress_log` and visible in Settings. Zero telemetry is collected by default.
-- **OS Keychain Storage:** OAuth refresh tokens and API keys are stored via the system credential manager (`keyring`), never committed to git or stored in plaintext JSON.
-- **Prompt & Network Hardening:** Untrusted video/chat text is sanitized before/after LLM prompts (`_safe` / `_text`), URL ingestion is restricted to allowlisted domains with private IP ranges blocked, and mutating requests enforce `Host`/`Origin` checks on `127.0.0.1`.
+For complete Linux server setup, Nginx/Traefik configs, Cloudflare CDN proxy settings, and GPU worker deployment, see **[DEPLOY.md](DEPLOY.md)**.
 
 ---
 
-## Architecture & Project Layout
+## Supported AI Providers
+
+Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Settings → AI**:
+
+| Provider ID | Service / Backend | Notes |
+| --- | --- | --- |
+| `gemini` | Google Gemini | Default provider |
+| `openai` | OpenAI | GPT-4 series and compatible models |
+| `anthropic` | Anthropic | Claude models |
+| `xai` | xAI | Grok models |
+| `groq` | Groq | High-speed inference |
+| `openrouter` | OpenRouter | Multi-model routing with a single API key |
+| `ollama` | Local Ollama Instance | 100% on-device inference; no API key required |
+| `custom` | OpenAI-Compatible Endpoint | Requires `CLIPGRID_AI_BASE_URL` |
+
+---
+
+## Layouts & Caption Styles
+
+### Vertical Frame Layouts (`1080 × 1920`)
+
+| Layout ID | Visual Behavior | Recommended Use |
+| --- | --- | --- |
+| `blur` | Centers the `16:9` frame with a blurred background fill above and below *(default)* | Talking heads, podcasts, interviews |
+| `gameplay` | Center-crops gameplay to fill `9:16` and pins the detected webcam to the top corner | Gaming streams with facecams |
+| `crop` | Full-bleed center crop filling the vertical screen | Action footage or facecam-free games |
+| `zoom` | Scaled center punch-in | Single-speaker close-ups |
+| `left` / `right` | Crops to the left or right half of the source frame | Side-by-side panels |
+| `split` | Dual-pane vertical split screen | Two-person reactions or comparisons |
+| `fit` | Preserves full source aspect ratio with black letterbox bars | Widescreen cinematics |
+
+### Word-Synchronized Caption Styles
+
+| Style ID | Typeface (OFL) | Active Highlight Color | Text Casing |
+| --- | --- | --- | --- |
+| `bounce` | Archivo Black | `#FFFF00` (Yellow) | `UPPERCASE` |
+| `hype` | Anton | `#FF3C3C` (Red) | `UPPERCASE` |
+| `clean` | Poppins ExtraBold | `#6BD7FF` (Cyan) | Sentence case |
+
+---
+
+## Gaming Mode & Live Stream Governor
+
+- **Automatic Game Recognition (`app/games.py`):** Identifies **25 titles** (*GTA VI*, *GTA V*, *GTA IV*, *GTA: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*) from creator settings, stream titles, filenames, or channel names—automatically injecting game-specific AI rules and hashtags.
+- **Stationary-Border Facecam Detection (`app/facecam.py`):** Detects webcam overlays by measuring stationary straight edges and low interior pixel variance across frames (with optional single-frame AI confirmation), automatically falling back to `crop` if no webcam is present.
+- **Zero-Impact Resource Governor:** Continuously samples CPU, GPU, and fullscreen game state with 30-second hysteresis:
+- `IDLE` / `STREAM_LIGHT`: Executes signal extraction, live ASR, and low-priority rendering.
+- `STREAM_HEAVY`: Collects lightweight audio/chat triggers only and defers heavy ASR/rendering until `POST_STREAM`.
+
+*(See [GAMING.md](GAMING.md) for full details and recommended launch-night presets.)*
+
+---
+
+## Rights & Policy-Controlled Publishing
+
+- **Autonomy Tiers (`L0`–`L3`):**
+- `L0` (**Manual**): Clips stay in the local library only.
+- `L1` (**Review**): Clips queue in the Clip Inbox for manual approval.
+- `L2` (**Auto + Veto**): Schedules posts automatically with a configurable veto window (`CLIPGRID_DEFAULT_VETO_WINDOW_S`).
+- `L3` (**Full Autopilot**): Publishes automatically within daily caps, minimum spacing, and quiet hours.
+
+- **Hard Rights Ceilings:** Maximum autonomy is enforced in code by `(source_rights, platform)` pairs—`unverified` sources are restricted to `L0`, `authorized` sources cap at `L1` (or `L0` on TikTok), and `owned` sources unlock up to `L3` where permitted.
+- **Idempotent Outbox:** Tracks unique `idempotency_key` values and reconciles `remote_handle` states across **YouTube Shorts**, **Instagram Reels**, and **TikTok** so retries or crashes never double-post.
+
+---
+
+## Privacy, Security & Trust Boundaries
+
+- **Local by Default:** Source videos, extracted audio, transcripts, signal tracks, and SQLite databases never leave your device unless you opt into cloud integrations.
+- **Zero Telemetry:** Collects no usage analytics, crash reports, or tracking identifiers. Optional anonymous GitHub release checks can be disabled via `CLIPGRID_UPDATE_CHECK=0`.
+- **Inspectable Privacy Ledger (`egress_log`):** Every outbound HTTP call (provider, purpose, and byte count) is recorded locally and inspectable in Settings.
+- **Credential & Prompt Hardening:**
+- API keys and OAuth tokens are encrypted at rest (Fernet AES-256 / OS Keychain) and never written to logs.
+- Untrusted video and chat text passes through `brain._safe()` and `brain._text()` before and after LLM evaluation.
+- URL ingestion is restricted to `CLIPGRID_ALLOWED_SITES` with private/loopback IP ranges blocked.
+- Mutating requests (`POST`, `PUT`, `DELETE`) enforce same-origin checks via Gate middleware, and admin privileges (`users.is_admin`) can **only** be granted via server CLI (`python -m app.admin grant <email>`).
+
+*(See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for complete details and private vulnerability reporting.)*
+
+---
+
+## Architecture & Repository Layout
 
 ```text
 clipgrid/
-├─ app/                 # Active backend runtime (server, ingest, ASR, live, scoring, rendering, publishing)
-├─ ui/                  # Frontend UI (Clip Inbox, Live Console, Settings, Autopilot views)
-├─ infra/               # Reverse proxy configs (Nginx, Traefik) and GPU ASR worker Docker setup
-├─ tools/               # Maintenance, evaluation, and developer utility scripts
-├─ tests/               # End-to-end, unit, golden-set, and regression test suites
-├─ Dockerfile           # Application container build definition
-├─ docker-compose.yml   # Production multi-service stack (app, PostgreSQL, Caddy)
-├─ pyproject.toml       # Project metadata, linter, and import-linter layer rules
-├─ requirements.txt     # Pinned Python dependencies
-├─ .env.example         # Environment variable template
-├─ AGENTS.md            # Contributor and AI assistant coding conventions
-├─ DEPLOY.md            # Linux server Docker Compose deployment guide
-├─ GAMING.md            # Gaming Mode detection, layouts, and stream behavior
-└─ README.md            # Project overview and quick-start guide
+├── app/                    # Python backend (FastAPI server, ingest, ASR, live loop, brain, render, posting)
+│   ├── core/               # Typed config, error hierarchy, structured logging, per-stage metrics
+│   ├── domain/             # Ownership rights & deterministic publishing policy engine
+│   ├── fonts/              # Bundled OFL typefaces (Anton, Archivo Black, Poppins)
+│   └── workers/            # Thread pools (CPU, GPU, IO) and user-aware job queues
+├── ui/                     # Frontend application (React, TypeScript, Vite)
+│   ├── brand/              # Proprietary brand marks (excluded from MIT License)
+│   └── src/                # Pages, reusable components, typed API clients, CSS design tokens
+├── infra/                  # Reverse proxy configs (Nginx, Traefik) and GPU ASR worker Docker setup
+├── scripts/                # Local setup and environment verification scripts
+├── tests/                  # End-to-end, unit, golden-set scoring, and game detection test suites
+├── Dockerfile              # Application container build definition
+├── docker-compose.yml      # Production multi-service stack (app, PostgreSQL 16, Caddy)
+├── .env.example            # Documented environment configuration template
+├── ARCHITECTURE.md         # Internal module map, DB schema, queue & failure recovery reference
+├── AGENTS.md               # Contributor & AI assistant engineering invariants
+├── CODE_OF_CONDUCT.md      # Community standards and enforcement guidelines
+├── CONTRIBUTING.md         # Branch naming, Conventional Commits, and PR checklist
+├── DEPLOY.md               # Linux server & Docker production deployment guide
+├── GAMING.md               # Gaming Mode detection, facecam heuristics & launch-night presets
+├── PRIVACY.md              # Local-first data handling & compliance policy
+├── SECURITY.md             # Vulnerability disclosure policy & research scope
+├── TRADEMARK.md            # Brand asset & logo usage guidelines
+└── LICENSE                 # MIT License (source code)
 
 ```
 
 ---
 
-## Architecture Diagrams
-
-### System Context
-
-```mermaid
-flowchart LR
-  subgraph Sources
-    TW[Twitch]:::ext
-    KI[Kick]:::ext
-    YL[YouTube Live / VOD]:::ext
-    UP[Uploaded File]:::ext
-  end
-
-  subgraph Local["User Machine (ClipGrid)"]
-    ING[Ingest + Ring Buffer]
-    SIG[Signal Extractors]
-    SCO[Scoring Core - Pure]
-    PIPE[Pipeline Stages]
-    POL[Policy Engine - Pure]
-    PUB[Publisher + Outbox]
-    DB[(SQLite / PostgreSQL + Media)]
-    UI[Web UI: Inbox, Live Console, Editor]
-    GOV[Resource Governor]
-  end
-
-  subgraph External["User-Configured Services"]
-    LLM[LLM Provider]:::ext
-    YT[YouTube]:::ext
-    IG[Instagram]:::ext
-    TT[TikTok]:::ext
-  end
-
-  TW & KI & YL & UP --> ING --> SIG --> SCO --> PIPE
-  PIPE <--> DB
-  PIPE -- Candidate transcript excerpts only --> LLM
-  PIPE --> POL --> PUB
-  PUB --> YT & IG & TT
-  UI <--> DB
-  GOV -. Throttles .-> ING & PIPE
-
-  classDef ext fill:#1A2320,stroke:#657770,color:#EAF0ED;
-```
-
-**Trust Boundary:** Source media, transcripts, signal tracks, databases, and credentials remain inside the local boundary. Outbound network calls only cross when explicitly triggered (LLM reranking, platform uploads, OAuth refreshes, optional update checks) and are recorded in the privacy ledger.
-
-### Post Lifecycle State Machine
-
-```mermaid
-stateDiagram-v2
-  [*] --> pending_review
-  pending_review --> scheduled: Approved or auto-scheduled
-  pending_review --> cancelled: Rejected
-  scheduled --> cancelled: Vetoed or kill switch
-  scheduled --> uploading: Due time reached
-  uploading --> processing: Upload accepted
-  uploading --> retry_wait: Transient or rate-limit error
-  uploading --> needs_reauth: Auth error
-  uploading --> failed: Permanent error
-  processing --> published: Platform confirms
-  processing --> failed: Platform rejects
-  retry_wait --> uploading: Backoff elapsed
-  needs_reauth --> scheduled: User reconnects account
-  published --> [*]
-  failed --> [*]
-  cancelled --> [*]
-```
-
-### VOD Detection Pipeline
-
-```mermaid
-flowchart LR
-  A[URL / Upload] --> B[Ingest: MP4 + 16 kHz WAV]
-  B --> C[Transcribe]
-  B --> D[Signals: Audio, Laughter, Visual, Facecam, Quality]
-  E[Chat Log / Replay] --> D
-  C --> D
-  D --> F[Scoring: Normalize + Fuse]
-  F --> G[Top Candidates ~30/hr]
-  G --> H[Snap to Sentence & Silence]
-  H --> I[Self-Contained Context Check]
-  I --> J[LLM Rerank: Hook, Title, Reason]
-  J --> K[Blend Fused + LLM Score]
-  K --> L[Render 9:16 + Captions]
-  L --> M[Policy Engine -> Inbox / Schedule]
-```
-
-- **Cost & Context Efficiency:** Cheap numeric extractors scan the full video; the LLM evaluates only candidate windows (~30/hour) with signal attributions.
-- **Boundary & Context Quality:** Cuts snap to sentence edges and silence gaps, then pass a self-contained check (extending or dropping clips that depend on missing context).
-- **Graceful Degradation:** LLM timeouts or invalid JSON retry twice before falling back to the numeric fused score (`scored without AI`). Individual signal extractor failures renormalize remaining weights; only zero active tracks fails the job.
-- **Evaluation Gate:** `scoring/evaluation.py` runs against a labeled golden set (20–30 videos across podcasts, gaming, interviews, and streams), tracking `precision@k`, recall, mid-sentence cut rate, token cost, and latency per video-hour.
-
-### Live Stream Path
-
-```mermaid
-sequenceDiagram
-  participant S as Stream (Twitch/YT/Kick)
-  participant I as Ingest (Streamlink/yt-dlp + FFmpeg)
-  participant R as Disk Ring Buffer
-  participant G as Resource Governor
-  participant T as Trigger Detector
-  participant P as Pipeline
-  participant O as Policy + Publisher
-
-  S->>I: Live video stream
-  I->>R: 4s .ts segments (sequence-numbered)
-  S->>T: Chat / events (EventSub WS, IRC, Chat API)
-  R->>T: Per-segment audio levels
-  T->>T: Unique-chatter z-score, !clip, hotkey, laughter
-  T->>P: Trigger (strength, timestamp t)
-  P->>R: Wait for post-roll, extract [t-45s, t+15s]
-  P->>G: Request render permission
-  alt Governor allows
-    G-->>P: Approved (NVENC, low priority)
-    P->>O: Rendered clip -> Inbox / Schedule
-  else Heavy game load
-    G-->>P: Defer to post-stream queue
-    P->>O: Metadata placeholder ("rendering after stream")
-  end
-```
-
-- **Ring Buffer & Gap Safety:** At ~6 Mbps (`0.75 MB/s`), a 30-minute ring buffer uses `~1.35 GB` (`~45 MB/min`). The buffer is bounded by both byte size and duration, enforces a free-disk safety floor (default `10 GB`), evicts oldest segments first, and tracks `last_segment_seq` so clips spanning dropped segments are explicitly flagged rather than silently stitched.
-- **Latency & Backpressure:** Minimum cut latency is governed by post-roll (`15 s`) plus segment close (`up to 4 s`), totaling `~19 s` before render. When the bounded render queue saturates, lowest-`strength` triggers are shed (`decision='shed'`) so live ingest is never blocked.
-- **Trigger Deduplication:** Combines unique-chatter velocity z-scores (resistant to single-user bot floods), audio peaks, laughter, mod/broadcaster `!clip` commands, hotkeys, and optional Twitch clip cross-checks within a 30-second per-session cooldown.
-
----
-
-## Job Engine & Stage Idempotency
-
-> **Scope Note:** Stage idempotency and resume is implemented on top of the existing in-process queue. The database-backed `jobs` table, lease heartbeats, and reaper ship after day 30.
-
-### Atomic Job Claiming
-
-SQLite enforces single-writer semantics; workers claim tasks atomically via `UPDATE ... RETURNING` (requires SQLite 3.35+ with `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`):
-
-```sql
-UPDATE jobs
-   SET state = 'running',
-       worker = :worker,
-       lease_until = :now + :lease_s,
-       attempts = attempts + 1
- WHERE id = (
-   SELECT id FROM jobs
-    WHERE pool = :pool AND state = 'queued' AND run_after <= :now
-    ORDER BY priority DESC, run_after, id
-    LIMIT 1
- )
-RETURNING *;
-```
-
-### Leases, Heartbeats & Reaper
-
-Active workers extend `lease_until` every 10 seconds. A background reaper scans every 30 seconds to requeue expired leases and transition rows exceeding `max_attempts` to `failed`.
-
-### Stage Cache Keys
-
-Each pipeline stage writes artifacts to content-addressed storage keyed by deterministic inputs. Re-executing a stage with an identical key returns the cached output immediately:
-
-| Stage | Cache Key |
-| --- | --- |
-| `ingest` | `source_sha256` |
-| `transcribe` | `(source_sha256, asr_engine, model)` |
-| `signals` | `(source_sha256, signal_name, extractor_version)` |
-| `candidates` | `run_config_hash` (weights, thresholds) |
-| `rerank` | `(candidate_id, prompt_version, model)` |
-| `render` | `(clip_id, clip_version, render_preset)` |
-| `publish` | `posts.idempotency_key` |
-
-### Fairness, Pools & UI Sync
-
-- **Pools:** `asr`, `render`, `io`, and `live`. The `live` pool maintains reserved capacity so VOD jobs never starve live stream capture.
-- **Fairness:** Within equal priority levels, jobs schedule round-robin across users by least-recently-served timestamp.
-- **UI Sync:** State mutations increment `ctx.bump()`, which clients poll via `/api/sync`. Post-day-30, `api/events.py` adds Server-Sent Events (SSE) for sub-second Live Console updates.
-
----
-
-## Privacy & Security Controls
-
-### Data Egress Inventory
-
-| Data Category | Local Only | Outbound Conditions |
-| --- | --- | --- |
-| Source video/audio, full transcripts, signal tracks, DB | Yes | Never leaves machine |
-| Candidate transcript windows | Optional | Sent only to user-configured LLM provider (stays local when using Ollama) |
-| Rendered vertical clips | Until published | Uploaded only to user-authorized target platforms |
-| OAuth & API credentials | Yes (OS keychain) | Sent only to the issuing platform/provider |
-| Update check | Opt-out | Sends commit hashes to GitHub unless `CLIPGRID_UPDATE_CHECK=0` |
-| Telemetry | Yes | None collected by default |
-
-All outbound HTTP traffic logs `(ts, provider, purpose, bytes)` to `egress_log` (surfaced in Settings) and supports optional host allowlisting.
-
-### Threat Mitigations
-
-- **Local API CSRF / Cross-Origin Access:** Binds to `127.0.0.1`, validates `Host` and `Origin` headers on mutating endpoints, and uses per-install API tokens.
-- **Prompt Injection:** All transcript and chat text passes through `_safe` before prompt insertion and `_text` on output; LLM responses are schema-validated and never executed.
-- **SSRF:** URL ingestion enforces `CLIPGRID_ALLOWED_SITES` and blocks private/loopback IP ranges post-DNS resolution.
-- **Media Processing Safety:** FFmpeg runs as a bounded subprocess with timeouts after input probe validation.
-- **Supply Chain:** Dependencies are pinned; `yt-dlp` updates pass a canary test suite before adoption.
-
----
-
-## Reliability, Observability & Scalability
-
-### Failure Mitigation Matrix
-
-| Failure Mode | Mitigation Strategy |
-| --- | --- |
-| `yt-dlp` extractor breakage | Pinned versions, canary-tested updates, typed errors; manual file uploads remain unaffected. |
-| ASR / GPU OOM on long media | Chunk audio into 10-minute overlapping windows, stitch word timestamps, retry with smaller batch size. |
-| LLM timeout or invalid JSON | Schema validation + 2 retries, then fallback to numeric fused score. |
-| Signal extractor failure | Drop failed track and renormalize remaining weights; fail only if zero tracks succeed. |
-| Disk exhaustion | Byte/duration caps on ring buffer, render TTL (default 14 days), reject new jobs above 90% disk usage. |
-| Retry double-posting | Unique `idempotency_key` + `remote_handle` status reconciliation. |
-| Token expiration / revocation | Transition account to `needs_reauth`, surface reconnect banner, isolate other accounts. |
-| Process crash / power loss | Stage cache keys resume at failed stage; outbox reconciler heals in-flight uploads. |
-| System clock drift | Use monotonic clocks for leases and cooldowns; wall clocks only for scheduled publish times. |
-
-### Observability & Service Targets
-
-- **Local Diagnostics:** Structured JSON rotating logs, per-stage `stage_runs.metrics` (wall time, GPU seconds, tokens, cost), a Diagnostics UI page (queue depths, governor state, account health, FFmpeg/`yt-dlp` versions), and a secret-redacted support bundle export.
-- **Targets:** `100%` exactly-once post delivery (0 duplicates/losses in soak tests), `100%` explicit gap flagging on live stream reconnects (0 silent stitches), and crash recovery without re-running completed paid stages.
-
-### Capacity & Scaling Order
-
-- **Resource Estimates:** Scoring runs in $O(T \cdot n)$ (~20 ms for a 10-hour video). A 30-minute 6 Mbps live buffer requires `~1.35 GB`. A 60-second `1080 × 1920` clip at 8 Mbps is `~60 MB` (`~1.4 GB/day` at 4 clips/hr over 6 hours).
-- **Bottleneck Progression:** Scale only when metrics identify saturation: (1) single local machine -> (2) offload ASR to remote GPU `asr_worker` -> (3) PostgreSQL + dedicated render worker in server mode -> (4) split worker pools across hosts.
-
----
-
-## Configuration
+## Configuration Reference
 
 Copy `.env.example` to `.env` to customize runtime behavior:
 
@@ -447,70 +297,69 @@ cp .env.example .env
 
 ```
 
-Key configuration categories include:
-
-- **Database & Storage:** SQLite path or PostgreSQL connection, render retention TTL (default 14 days), ring buffer byte/duration caps
-- **Live & Resource Governor:** CPU/GPU throttling thresholds, remote `CLIPGRID_ASR_URL` and `CLIPGRID_ASR_TOKEN` worker settings
-- **Security & Networking:** Allowed source domains (`CLIPGRID_ALLOWED_SITES`), multi-user account mode (`CLIPGRID_ACCOUNTS`), update check toggle (`CLIPGRID_UPDATE_CHECK`), and `secrets/` directory for local credentials
-- **Publishing Limits:** Default daily posting caps, minimum spacing, quiet hours, and rate-limit controls
+| Category | Key Variables | Default | Description |
+| --- | --- | --- | --- |
+| **Runtime & Auth** | `CLIPGRID_ACCOUNTS`, `CLIPGRID_HOST`, `CLIPGRID_PORT` | `0`, `127.0.0.1`, `8090` | Toggle multi-user login (`1` on servers) and network bind address |
+| **Storage & DB** | `CLIPGRID_DATA`, `DATABASE_URL`, `CLIPGRID_MIN_FREE_GB` | `./data`, *(SQLite)*, `10` | Data root directory, PostgreSQL URI, and free-disk safety threshold |
+| **AI Providers** | `CLIPGRID_AI_PROVIDER`, `CLIPGRID_AI_MODELS`, `CLIPGRID_AI_KEY` | `gemini`, *(empty)*, *(empty)* | Configure Gemini, OpenAI, Anthropic, xAI, Groq, OpenRouter, Ollama, or custom endpoints |
+| **Workers & Live** | `CLIPGRID_JOB_WORKERS`, `CLIPGRID_MAX_LIVE`, `CLIPGRID_ASR_URL` | `2`, `2`, *(unset)* | Concurrency limits and optional remote GPU transcription offload |
+| **Resource Governor** | `CLIPGRID_GOVERNOR_MAX_CPU`, `CLIPGRID_GOVERNOR_MAX_GPU` | `0.80`, `0.85` | Hardware utilization thresholds for throttling heavy background renders |
+| **Security & Egress** | `CLIPGRID_ALLOWED_SITES`, `CLIPGRID_UPDATE_CHECK`, `CLIPGRID_STRICT_EGRESS` | `youtube.com,...`, `1`, `0` | URL domain allowlist, update check toggle, and strict outbound host enforcement |
+| **Publishing Policy** | `CLIPGRID_DEFAULT_AUTONOMY`, `CLIPGRID_DEFAULT_DAILY_CAP`, `CLIPGRID_KILL_SWITCH` | `1`, `3`, `0` | Default autonomy level (`0`–`3`), daily post limit, and global kill switch |
 
 ---
 
-## Documentation
+## Documentation Index
 
-| Document | Description |
+| Document | Purpose |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | Contributor guidelines, coding standards, and AI assistant conventions |
-| [DEPLOY.md](DEPLOY.md) | Production Linux Docker Compose deployment guide (App + PostgreSQL + Caddy) |
-| [GAMING.md](GAMING.md) | Gaming Mode detection, layouts, and stream behavior |
-| [LICENSE](https://www.google.com/search?q=LICENSE) | MIT License |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Full internal architecture: module boundaries, database schemas, thread pools, and failure recovery |
+| **[DEPLOY.md](DEPLOY.md)** | Production Linux deployment with Docker Compose, PostgreSQL, Caddy HTTPS, BYO OAuth, and GPU workers |
+| **[GAMING.md](GAMING.md)** | Game detection across 25 titles, bot-resistant chat counting, facecam detection, and stream presets |
+| **[AGENTS.md](AGENTS.md)** | Core engineering priorities, path-length rules, security invariants, and AI assistant guidelines |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Development workflow, branch naming, Conventional Commits, and pull request checklist |
+| **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** | Contributor Covenant community standards and enforcement guidelines |
+| **[PRIVACY.md](PRIVACY.md)** | Local-first data retention, opt-in cloud integrations, and GDPR/CCPA compliance |
+| **[SECURITY.md](SECURITY.md)** | Supported versions, private vulnerability reporting SLAs, and safe harbor scope |
+| **[TRADEMARK.md](TRADEMARK.md)** | Permitted and prohibited uses of the ClipGrid name, logo, and brand assets |
 
 ---
 
-## Contributing
+## Contributing & Verification
 
-Contributions are welcome. Before opening a pull request, ensure all checks pass:
+Contributions are welcome! Please review [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before submitting a pull request, and verify that all checks pass locally:
 
 ```bash
-# Run end-to-end test suite
+# 1. Run end-to-end backend test suite (uses isolated temp folder & port; no API keys needed)
 python tests/run.py
 
-# Run pure scoring & policy unit and property tests
+# 2. Run pure scoring & policy unit tests
 pytest tests/unit
 
-# Verify architectural layer boundaries
+# 3. Verify architectural layer boundaries
 lint-imports
 
-# Run frontend checks (if modifying ui/)
+# 4. Run frontend lint and production build (if modifying ui/)
 cd ui && npm run lint && npm run build
 
 ```
 
-See [AGENTS.md](AGENTS.md) for architecture rules, golden-set evaluation gates, and project conventions.
+### Engineering Priorities
+
+1. **Protect user data** — Never risk data loss, corruption, or cross-user leakage.
+2. **Preserve existing functionality** — Ensure features work in both single-user local mode and `CLIPGRID_ACCOUNTS=1` server mode.
+3. **Maintain predictable behavior** — Keep policy decisions deterministic and restarts crash-safe.
+4. **Keep the codebase understandable** — Favor explicit, readable modules over unnecessary complexity.
+5. **Optimize performance responsibly** — Improve throughput without sacrificing stability.
 
 ---
 
-## Development Principles
+## License, Brand Assets & Responsible Use
 
-ClipGrid prioritizes:
-
-1. Reliability
-2. User data safety
-3. Predictable behavior
-4. Maintainability
-5. Performance
-6. Feature growth
-
-Every contribution should preserve existing user workflows and avoid introducing unnecessary complexity.
+- **Source Code:** Open-source under the [MIT License](https://www.google.com/search?q=LICENSE). You are free to use, modify, distribute, and self-host the software under its terms.
+- **Brand Assets:** The **ClipGrid** name, winking play-button mark, and files inside `ui/brand/` and `ui/public/brand/` are proprietary trademarks and are **not** covered by the MIT License. See [TRADEMARK.md](TRADEMARK.md) for usage rules.
+- **Responsible Use:** Only clip, repurpose, or publish content that you own or have explicit authorization to use. Always comply with platform Terms of Service and copyright laws—responsibility for published content remains with the user.
 
 ---
 
-## License & Responsible Use
-
-ClipGrid is open-source software released under the [MIT License](https://www.google.com/search?q=LICENSE). You are free to use, modify, distribute, self-host, and commercially use the software under its terms.
-
-Only clip, repurpose, or publish content that you own or have explicit authorization to use. Always comply with platform Terms of Service, copyright laws, and creator permissions—responsibility for published content remains with the user.
-
----
-
-### Built for creators who would rather create than spend hours searching for clips
+*Built for creators who would rather create than spend hours searching for clips.*

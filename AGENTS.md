@@ -1,83 +1,71 @@
 # ClipGrid Contributor & AI Assistant Guide
 
-This guide is the primary reference for contributors, maintainers, and AI coding assistants working on ClipGrid. It covers repository layout, local and frontend workflows, testing, engineering rules, and creator-first conventions.
+This guide serves as the primary engineering reference for contributors, maintainers, and AI coding assistants working on ClipGrid. It outlines repository layout, local and frontend workflows, verification steps, engineering invariants, and creator-first product standards.
 
-ClipGrid transforms long-form videos and live streams into short-form clips using local-first and AI-assisted workflows. Every change should prioritize stability, data safety, and user trust.
-
----
-
-## Core Principles
-
-Follow these priorities in order when making changes:
-
-1. Protect user data.
-2. Preserve existing functionality.
-3. Maintain predictable behavior.
-4. Keep the codebase understandable.
-5. Improve performance where appropriate.
-6. Add new features without compromising reliability.
-
-Never sacrifice stability for convenience.
+ClipGrid converts long-form videos and live streams into short-form clips using local-first and AI-assisted pipelines. Every change must prioritize system stability, data safety, and user trust.
 
 ---
 
-## Installation & Upgrade Rules
+## Core Engineering Priorities
 
-### Always Ask First
+When designing or reviewing changes, adhere strictly to this hierarchy:
 
-Before installing ClipGrid for someone else, ask where they want it installed.
-
-Recommended locations:
-
-- **Windows:** `C:\clipgrid`
-- **Linux:** `~/clipgrid`
-- **macOS:** `~/clipgrid`
-
-Do not install inside temporary AI workspaces, session folders, sandboxes, downloads folders, or deeply nested directories. Always tell the user where ClipGrid was installed.
-
-### Why Path Length Matters
-
-Long paths on Windows can trigger `DLL load failed` or `The filename or extension is too long` errors across speech recognition models, native libraries, and FFmpeg integrations. Keep installation and working paths short and predictable.
-
-### Updating Existing Installations
-
-Before updating:
-
-1. Locate the existing installation.
-2. Check whether it lives in a permanent location.
-3. Check total path length (recommend moving if it is inside a temporary workspace or roughly greater than 100 characters).
-
-#### Safe Migration Procedure
-
-1. Clone or extract the new version into a new short location.
-2. Copy `.env`, `storage.json`, and `data/`.
-3. Install dependencies.
-4. Start the new installation.
-5. Verify clips, settings, and data remain available.
-6. Only after verification, ask whether the old installation should be removed. Never delete user files without permission.
+1. **Protect user data** — Never risk data loss, corruption, or cross-user leakage.
+2. **Preserve existing functionality** — Avoid breaking working local or multi-user workflows.
+3. **Maintain predictable behavior** — Keep state transitions and policy outcomes deterministic.
+4. **Keep the codebase clear** — Favor explicit, readable code over clever abstractions.
+5. **Optimize performance responsibly** — Improve throughput without sacrificing reliability.
+6. **Ship reliable features** — Never compromise stability for convenience.
 
 ---
 
-## Development Environment & Running Locally
+## Installation & Upgrade Protocol
+
+### Ask Before Installing
+
+When installing ClipGrid on behalf of a user, always confirm the target installation path first and report the final location afterward.
+
+**Recommended Root Paths:**
+
+* **Windows:** `C:\clipgrid`
+* **Linux / macOS:** `~/clipgrid`
+
+> **Path-Length Warning:** Never install inside temporary AI workspaces, session folders, download directories, or deeply nested paths. Long file paths on Windows frequently trigger `DLL load failed` or `The filename or extension is too long` errors across `sherpa-onnx` speech models, native binaries, and FFmpeg filters.
+
+### Safe Upgrade & Migration Procedure
+
+Before upgrading an existing installation, locate it, verify that it resides in a permanent directory, and check that its total path length does not exceed ~100 characters:
+
+1. Clone or extract the updated release into a clean, short directory.
+2. Copy `.env`, `storage.json`, and the entire `data/` directory into the new location.
+3. Install updated backend and frontend dependencies.
+4. Start the new instance and verify that existing clips, jobs, and settings load properly.
+5. **Confirm before cleanup:** Only after verifying data integrity, ask the user before removing the previous installation. Never delete user files without explicit consent.
+
+---
+
+## Local Development Workflow
+
+### Prerequisites
 
 | Component | Requirement |
 | --- | --- |
-| **Python** | 3.10+ |
-| **FFmpeg** | Required |
-| **Node.js & npm** | Current LTS |
+| **Python** | `3.10+` |
+| **FFmpeg** | Required (`ffmpeg` & `ffprobe` on `PATH`) |
+| **Node.js & npm** | Current LTS release |
 
-### Start the Backend
+### Running the Backend
 
 ```bash
 python -m app.server
 
 ```
 
-Configuration is loaded from `.env` (see `.env.example` for available settings).
+Runtime settings are loaded from `.env` (refer to `.env.example` for supported variables).
 
-### Isolated Development Environment
+### Running an Isolated Dev Instance
 
-Run against a separate data directory and port during experiments so primary data stays untouched:
+Use a separate data directory and port during active development or experimentation so production user data remains untouched:
 
 ```bash
 # Linux / macOS
@@ -93,17 +81,29 @@ python -m app.server
 
 ```
 
-### Speech Models
+### Managing Speech-to-Text Models
 
-- **English (~480 MB):** Downloads automatically on first startup, or pre-download with `python -m app.fetch_model`.
-- **Additional Languages:** Pre-download with `python -m app.fetch_model <lang>` (for example, `python -m app.fetch_model ar`, `~107 MB`) or install via **Settings -> Speech Models**.
+* **English Model (`~480 MB`):** Downloads automatically on first run, or pre-fetch manually via `python -m app.fetch_model`.
+* **Additional Languages (`~107 MB` each):** Pre-download via `python -m app.fetch_model <lang>` (e.g., `python -m app.fetch_model ar`) or install inside the UI under **Settings → Speech Models**.
 
-### Testing & Frontend Checks
-
-Run backend and frontend checks before and after changes:
+### Frontend Development
 
 ```bash
-# End-to-end backend suite (uses isolated data folder and temporary port; no API keys required)
+cd ui
+npm install
+npm run dev      # Starts Vite dev server proxying API requests to the Python backend
+npm run lint     # Runs linter checks
+npm run build    # Creates production bundle
+npm run preview  # Serves the production build locally
+
+```
+
+### Verification Suite
+
+Run both backend and frontend checks before and after making changes:
+
+```bash
+# End-to-end backend tests (runs on an isolated temporary directory and port; requires no API keys)
 python tests/run.py
 
 # Frontend lint and production build
@@ -111,107 +111,92 @@ cd ui && npm run lint && npm run build
 
 ```
 
-### Frontend Development
-
-```bash
-cd ui
-npm install
-npm run dev
-npm run build
-npm run preview
-npm run lint
-
-```
-
-The frontend communicates with the Python backend through the Vite development proxy.
-
 ---
 
-## Project Structure
+## Repository Architecture
 
-### Backend (`app/`)
+### Backend Modules (`app/`)
 
 | Module / Group | Responsibilities |
 | --- | --- |
-| `server.py` | Application entry point, routing, middleware, authentication, security headers, upload validation, rate limiting |
-| `config.py` | Centralized environment variables, feature flags, runtime settings, and path helpers |
-| `ai.py` | Direct AI provider integration, model selection, request/response handling, and token tracking (`ai.json` in the data directory) |
-| `brain.py` | Prompt and decision-making logic: clip discovery, hooks, titles, caption refinement, and live clip analysis |
-| `usage.py` | AI token consumption, provider statistics, and usage metrics |
-| `jobs.py` | Background job queues, worker pools, task execution, and scheduling |
-| `live.py` | Ring buffer management, live recording, trigger detection (chat spikes, laughter, audio peaks, manual clip commands), and extraction |
-| `transcribe.py` / `asr_worker.py` | Local and distributed `sherpa-onnx` speech recognition and multi-language support |
-| `fetch_model.py` | Speech model registry (`MODELS`), validation, and downloads |
-| `render.py` | FFmpeg rendering, captions, facecam layouts, and video composition |
-| `media.py` | `yt-dlp` ingestion, metadata extraction, audio processing, and source downloads |
-| `auth.py` / `account.py` / `admin.py` | Login, sessions, permissions, and admin dashboard |
-| `db.py` | SQLite and PostgreSQL models and operations via SQLAlchemy Core |
-| `posting.py` | Platform adapters, upload orchestration, retries, outbox management, and idempotency |
-| `app/domain/policy.py` / `app/posting.py` | Ownership verification, authorization tracking, and credit generation |
-| `storage.py` | Per-user disk quotas, usage tracking, and cleanup controls |
-| `tools.py` | External tool checks (`ffmpeg`, `yt-dlp`, NVENC) |
-| `ctx.py` | Current user, sync counters (`ctx.bump()`), and request/task context (`ctx.uid()`, `ctx.as_user(...)`) |
-| `safe.py` | Text sanitization utilities for LLM prompts, UIs, and generated output |
-| Supporting modules | `alerts.py`, `notices.py`, `hashtags.py`, `games.py`, `facecam.py`, `quality.py`, `roman.py`, `creators.py`, `profiles.py`, `accounts.py`, `stages.py`, `updates.py`, `load.py`, `cache.py`, `discover.py`, `campaigns.py` |
+| `server.py` | FastAPI entry point, routing, Gate middleware, auth, security headers, upload validation, rate limiting |
+| `config.py` | Environment variable parsing, feature flags, runtime configuration, and path resolution |
+| `ai.py` | AI provider adapters, model fallback chains, request execution, and local token accounting (`ai.json`) |
+| `brain.py` | LLM prompt orchestration: clip discovery, hooks, titles, caption refinement, and live stream evaluation |
+| `usage.py` | Token consumption metrics, provider statistics, and usage aggregation |
+| `jobs.py` | Asynchronous job queues, worker pools, task lifecycle, and scheduling |
+| `live.py` | Rolling stream buffers, live capture, trigger detection (chat spikes, laughter, audio peaks, manual commands) |
+| `transcribe.py` / `asr_worker.py` | Local CPU and remote GPU `sherpa-onnx` speech recognition and multi-language handling |
+| `fetch_model.py` | Speech model registry (`MODELS`), checksum validation, and model downloads |
+| `render.py` | FFmpeg video cutting, `9:16` layouts, facecam compositing, and animated word-by-word captions |
+| `media.py` | `yt-dlp` VOD ingestion, stream probing, audio extraction, and file management |
+| `auth.py` / `account.py` / `admin.py` | Session management, authentication flows, permissions, and admin controls |
+| `db.py` | SQLite and PostgreSQL schema definitions and queries via SQLAlchemy Core |
+| `posting.py` | Social platform adapters, upload orchestration, retries, outbox queue, and idempotency |
+| `domain/policy.py` | Content ownership classification, authorization checks, autonomy rules, and credit generation |
+| `storage.py` | Per-user disk quota enforcement, space monitoring, and retention cleanup |
+| `tools.py` | External binary checks (`ffmpeg`, `yt-dlp`, hardware NVENC availability) |
+| `ctx.py` | Request/task user context (`ctx.uid()`, `ctx.as_user(...)`) and frontend sync counters (`ctx.bump()`) |
+| `safe.py` | Input/output sanitization helpers for untrusted media text and LLM responses |
+| **Supporting Modules** | `alerts.py`, `notices.py`, `hashtags.py`, `games.py`, `facecam.py`, `quality.py`, `roman.py`, `creators.py`, `profiles.py`, `accounts.py`, `stages.py`, `updates.py`, `load.py`, `cache.py`, `discover.py`, `campaigns.py` |
 
-### Frontend (`ui/`)
+### Frontend Structure (`ui/`)
 
-- `ui/index.html` — Single-page application entry point.
-- `ui/src` — Pages (`Dashboard`, `Inbox`, `LiveConsole`, `Discover`, `Campaigns`, `Studio`, `Library`, `Autopilot`, `Settings`, `Admin`, `Logout`), components, API clients, utilities, and styling.
-- `ui/src/styles` — CSS variables, design tokens, and shared theme system.
-
----
-
-## Critical Engineering Rules
-
-- **Authentication:** Disabled by default (`config.ACCOUNTS = False`, actions belong to `auth.local_user()`); enable multi-user mode with `CLIPGRID_ACCOUNTS=1`. All features must work in both modes.
-- **User Identity:** Never trust user IDs from requests; always use `ctx.uid()` in request handlers and `ctx.as_user(...)` in background tasks.
-- **UI Synchronization:** Call `ctx.bump()` whenever an action changes visible state so frontend sync counters stay accurate.
-- **Untrusted Video Text:** Pass video-derived text through `brain._safe(...)` before inserting into prompts and `brain._text(...)` before displaying output. Never bypass these helpers.
-- **Adding an AI Provider:** For OpenAI-compatible providers, add a row to `PROVIDERS`, configure settings, and verify token accounting. Custom providers must return `(parsed_json, tokens_in, tokens_out)`.
-- **Adding a Language:** Register a `sherpa-onnx`-compatible NVIDIA NeMo transducer model (using `▁` word-start markers) in `app/fetch_model.py` and pass language selection via `transcribe.transcribe(..., lang=...)`.
-- **Rendering Paths:** Always render using temporary short paths to avoid Windows path-length issues with FFmpeg caption rendering; never render directly inside deeply nested folders.
-- **Secrets:** Keep secrets in environment variables, `*_FILE` references, or OS keychain storage. Never commit API keys, OAuth tokens, email addresses, personal paths, or credentials.
+* `ui/index.html` — Single-page application root HTML.
+* `ui/src/` — Application views (`Dashboard`, `Inbox`, `LiveConsole`, `Discover`, `Campaigns`, `Studio`, `Library`, `Autopilot`, `Settings`, `Admin`, `Logout`), reusable components, API clients, and utilities.
+* `ui/src/styles/` — Design tokens, CSS custom properties, and shared theme stylesheets.
 
 ---
 
-## Product & Policy Rules
+## Critical Engineering Invariants
 
-- **Cross-Origin Protection:** The Gate middleware enforces same-origin validation on `POST`, `PUT`, and `DELETE` requests to block unsafe cross-site writes.
-- **Upload Limits:** Respect configured limits across all upload paths (including 256 KB form limits and configurable video upload limits).
-- **Storage Quotas:** Enforce storage quotas per user; when exhausted, block new allocations, apply retention policies, and preserve ownership boundaries during cleanup.
-- **Autonomy Levels & Rights Model:** Sources are classified as `owned`, `authorized`, or `unverified` and constrain autonomy levels (`L0` manual, `L1` review before posting, `L2` auto-post with veto period, `L3` fully automated).
-- **Policy Engine:** Make deterministic, testable posting decisions based on rights, quality scores, daily caps, quiet hours, kill switches, posting intervals, and autonomy limits.
-- **Outbox & Idempotency:** Prevent duplicate uploads using unique idempotency keys and always verify platform state before retrying.
-- **Audit Logging & Privacy Ledger:** Record automated decisions (`trigger`, `decision`, `reason`, `outcome`) in the audit log, and record outbound requests (`destination`, `purpose`, `size`, `time`) in the privacy ledger inspectable via Settings.
+* **Dual Auth Mode Support:** Authentication is off by default (`config.ACCOUNTS = False`, operating as `auth.local_user()`) and enabled via `CLIPGRID_ACCOUNTS=1`. Every feature must function cleanly in both modes.
+* **Strict User Context:** Never trust user IDs supplied in request payloads or query parameters. Always resolve the active user via `ctx.uid()` in HTTP handlers and `ctx.as_user(...)` inside background workers.
+* **UI State Synchronization:** Invoke `ctx.bump()` whenever an operation mutates state displayed in the UI so frontend polling/sync counters stay consistent.
+* **Sanitizing Untrusted Text:** Always sanitize video titles, transcripts, and chat messages with `brain._safe(...)` before embedding them in LLM prompts, and pass generated output through `brain._text(...)` before rendering in the UI.
+* **Registering AI Providers:** When adding an OpenAI-compatible provider, add an entry to `PROVIDERS`, expose its configuration settings, and verify token tracking. Custom adapters must return `(parsed_json, tokens_in, tokens_out)`.
+* **Adding ASR Languages:** Register a `sherpa-onnx`-compatible NVIDIA NeMo transducer model (using `▁` word-boundary tokens) in `app/fetch_model.py` and pass the language code via `transcribe.transcribe(..., lang=...)`.
+* **Short Render Paths:** Execute FFmpeg rendering inside short temporary paths (`data/tmp/`) before moving final clips into place to prevent Windows path-length failures with subtitle/caption filters.
+* **Secret Hygiene:** Store sensitive credentials strictly in environment variables, `*_FILE` secret mounts, or the OS keychain. Never commit API keys, OAuth tokens, personal paths, or email addresses.
 
 ---
 
-## UI & Writing Guidelines
+## Product & Security Policy Rules
 
-### UI Styling
+* **CSRF & Cross-Origin Defense:** Gate middleware enforces same-origin checks on all state-mutating requests (`POST`, `PUT`, `DELETE`).
+* **Upload Bounds:** Enforce size limits across all ingestion endpoints (including the `256 KB` form payload cap and configurable video upload limits).
+* **Quota & Ownership Isolation:** Enforce per-user disk quotas; block new allocations when limits are reached, apply retention policies safely, and respect user ownership boundaries during cleanup.
+* **Rights & Autonomy Tiers:** Source media is classified as `owned`, `authorized`, or `unverified`, governing allowed autonomy levels (`L0` manual only, `L1` review required, `L2` auto-post with veto window, `L3` full autopilot).
+* **Deterministic Policy Engine:** Evaluate posting eligibility deterministically using source rights, quality scores, daily caps, quiet hours, global kill switches, minimum posting intervals, and autonomy caps.
+* **Idempotent Outbox:** Attach unique idempotency keys to every outbound publish job and reconcile remote platform state before retrying to eliminate duplicate posts.
+* **Audit & Privacy Ledgers:** Log all automated policy evaluations (`trigger`, `decision`, `reason`, `outcome`) to `audit_log`, and record every external network call (`destination`, `purpose`, `size`, `time`) in the user-inspectable privacy ledger.
 
-Preserve ClipGrid's design language (existing color palette, spacing system, typography, and design tokens). Avoid heavy shadows, glassmorphism, large animations, or visual clutter, and keep hover effects limited to color changes.
+---
+
+## UI & Copywriting Standards
+
+### Visual Design Language
+
+* Maintain ClipGrid's established color palette, spacing scale, typography, and CSS design tokens.
+* Avoid heavy drop shadows, glassmorphism, distracting animations, or visual clutter; restrict hover interactions to subtle color transitions.
 
 ### Creator-First Copy
 
-Write for creators in simple, human-friendly language with clear actions rather than internal jargon or buzzwords.
+Write UI text in plain, approachable language focused on creator actions rather than system internals:
 
-- **Avoid:** "The transcription subsystem initialized successfully."
-- **Prefer:** "Transcription is ready."
+* **Avoid:** *"The transcription subsystem initialized successfully."*
+* **Prefer:** *"Transcription is ready."*
 
 ---
 
-## Pull Request Checklist
+## Pre-Merge Verification Checklist
 
-Before merging:
+* [ ] Backend test suite passes (`python tests/run.py`)
+* [ ] Frontend builds and lints cleanly (`cd ui && npm run lint && npm run build`)
+* [ ] Existing clips render properly and legacy user data remains intact
+* [ ] Behavior verified in both single-user mode and multi-user mode (`CLIPGRID_ACCOUNTS=1`)
+* [ ] State mutations call `ctx.bump()`, and identity relies strictly on `ctx.uid()` / `ctx.as_user(...)`
+* [ ] All untrusted media/chat text passes through `brain._safe(...)` and `brain._text(...)`
+* [ ] No secrets or local paths committed, and relevant documentation is updated
 
-- [ ] Tests pass (`python tests/run.py`)
-- [ ] Frontend builds and lints cleanly (`cd ui && npm run lint && npm run build`)
-- [ ] Existing clips still render and user data remains accessible
-- [ ] Single-user and `CLIPGRID_ACCOUNTS=1` authentication modes both work
-- [ ] UI state changes call `ctx.bump()` and identity uses `ctx.uid()` / `ctx.as_user(...)`
-- [ ] Untrusted text passes through sanitization helpers
-- [ ] No secrets were added and documentation is updated
-
-When uncertain, choose the option that best protects creator content and user trust. Reliable software is more valuable than clever software.
+> When facing ambiguity, choose the approach that best safeguards creator content and user trust. Reliable software always wins over clever software.

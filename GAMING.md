@@ -1,409 +1,116 @@
-# Deploying ClipGrid (Server / Production Guide)
+# Gaming Mode
 
-This guide covers production deployment of ClipGrid on a Linux server using Docker Compose, including HTTPS, PostgreSQL, Bring-Your-Own (BYO) credentials, email configuration, Cloudflare support, and an optional GPU transcription worker.
+ClipGrid was originally built around spoken dialogue—reading transcripts to identify compelling moments. Gaming streams operate differently: they combine fast-paced 16:9 gameplay, a corner facecam overlay, and brief streamer reactions rather than continuous speech.
 
-In the v2.1 architecture, **Local (SQLite + OS Keychain)** is the default fork-and-run mode, while **Server mode** runs on Linux with PostgreSQL, multi-user accounts (`CLIPGRID_ACCOUNTS=1`), and Caddy HTTPS—using the exact same pipeline code.
-
-ClipGrid's production stack runs as three core services:
-
-- **ClipGrid Application** (`app`)
-- **PostgreSQL Database** (`db`)
-- **Caddy Reverse Proxy** (`caddy`, via the `own-https` profile)
-
-For most server deployments, a single properly sized Linux server is the recommended architecture.
+Four targeted adaptations make ClipGrid effective for gaming broadcasts:
 
 ---
 
-## Architecture Overview
+## 1. Automatic Game Recognition (`app/games.py`)
 
-```text
-                Internet
-                    │
-                    ▼
-               Caddy HTTPS
-                    │
-                    ▼
-             ClipGrid App
-                    │
-                    ▼
-               PostgreSQL
+ClipGrid identifies the active game across **25 supported titles**, including *Grand Theft Auto VI*, *Grand Theft Auto V*, *Grand Theft Auto IV*, *Grand Theft Auto: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*.
 
-```
+### Detection Priority Order
 
-### Service Responsibilities
+| Priority | Source | What ClipGrid Inspects |
+| --- | --- | --- |
+| **1** | **Creator Setup** | The `game` field configured on the creator's profile *(overrides all other signals)* |
+| **2** | **Live Stream** | The active stream title |
+| **3** | **Video / File** | The VOD title or uploaded filename |
+| **4** | **Channel** | The channel or uploader name |
 
-| Service | Purpose |
+### How Game Context Changes Output
+
+* **Game-Aware AI Prompting (`GAME_RULES` in `app/brain.py`):** Injects title-specific guidance so the model selects moments that make sense in context (e.g., clutches, jump scares, glitches, discoveries) and writes punchy 2–3 word hooks (`"1 VS 3"`, `"THE SHOT"`, `"HE GOT ME"`, `"CLUTCH"`) rather than generic summaries.
+* **Enforced Game Hashtags (`_tidy` in `app/brain.py`):** Appends canonical game hashtags to every post regardless of what the LLM generates (e.g., `#GTA6`, `#GTA6Game`, `#ViceCity`, `#RockstarGames`, `#GTA6Launch` for *GTA VI*; `#GTA5`, `#GTAOnline`, `#GTA5RP` for *GTA V*).
+
+> **Hint, Not a Filter:** Game detection enriches titles, hooks, and hashtags—it never blocks clip creation. If a stream is titled *GTA VI* while the creator is just chatting, ClipGrid still generates clips and tags them accordingly.
+
+---
+
+## 2. Bot-Resistant Crowd Counting (`app/live.py`)
+
+On platforms like Twitch, a single viewer or bot can spam dozens of emote messages per second. Counting raw message volume makes spam look like genuine audience excitement.
+
+ClipGrid's chat tracker (`_chat`) records **unique participant usernames** alongside message counts so reaction metrics measure real crowd size:
+
+* **Spike Watcher (`_chat_spike`):** A message surge only registers as a spike when backed by a rise in distinct chatters.
+* **Reaction Judge (`judge_signals`):** Evaluates how many *unique people* were active in each time slice, preventing bot storms from triggering false highlight clips.
+
+*(If participant names are unavailable from a chat source, ClipGrid falls back cleanly to raw message counting.)*
+
+---
+
+## 3. Facecam Detection & `gameplay` Layout (`app/facecam.py`)
+
+Standard `blur` layouts shrink a 16:9 game feed into a narrow horizontal band—suitable for talking heads, but poor for gameplay. The **`gameplay` layout** center-crops the 16:9 game feed to fill a `1080×1920` vertical frame and pins the streamer's webcam to the top corner.
+
+### How ClipGrid Locates the Webcam
+
+ClipGrid isolates the webcam using **stationary border detection**—exploiting the fact that a webcam box has straight edges that never move, whereas in-game scenery and HUD elements constantly shift:
+
+1. **Multi-Frame Sampling:** Samples frames across the video at `320×180` resolution and computes the median pixel change along every row and column to filter out transient motion.
+2. **Candidate Rectangles:** Pairs prominent stationary lines with frame edges to form candidate boxes (supporting corner, edge-aligned, padded, square, and vertical webcams).
+3. **Interior Motion Filtering:** Measures internal pixel variance to reject semi-transparent in-game HUD panels, minimaps, and chat boxes. *(On real test streams, genuine webcams measured `~4` in motion variance compared to `33–50` for translucent game HUD panels.)*
+4. **Full-Resolution Refinement:** Snaps candidate borders to exact pixel coordinates on a full-resolution frame.
+
+### Optional Single-Frame Vision Verification
+
+* When an AI provider is configured, ClipGrid sends **one downscaled JPEG frame** per stream to confirm which detected rectangle contains a person (or to confirm that no webcam is present).
+* If the AI provider is text-only, declines images, or returns invalid coordinates, ClipGrid relies purely on geometric border detection. Without an AI provider configured, zero image data leaves the machine.
+* **Safe Fallback:** If no webcam is detected with high confidence, ClipGrid automatically falls back to the full-screen **`crop`** layout.
+
+| Benchmark Case | Result |
 | --- | --- |
-| ClipGrid (`app`) | FastAPI web UI/API, ingest, scoring/reranking, 9:16 rendering, policy engine, outbox publisher |
-| PostgreSQL (`db`) | Users, jobs, clips, settings, audit/egress records, usage metrics |
-| Caddy (`caddy`) | Automatic HTTPS certificates, reverse proxy, security headers |
+| **Top-left webcam on a `1280×720` GTA V stream** | Detected at `289×162` with high confidence |
+| **Bottom-right translucent HUD panel** | Rejected due to background gameplay motion |
+| **Processing overhead** | `~1–4 seconds` once per video or stream |
 
 ---
 
-## Server Requirements
+## 4. Ad-Break & Static Screen Filtering (`app/quality.py`)
 
-ClipGrid performs CPU- and GPU-intensive work across speech transcription, signal extraction, vertical video rendering, and LLM reranking.
-
-| Usage | CPU | RAM | Storage |
-| --- | --- | --- | --- |
-| Personal | 4 Cores | 8 GB | 100 GB |
-| Small Team | 8+ Cores | 16 GB | 200+ GB |
-| Heavy Usage | 16+ Cores | 32+ GB | 500+ GB |
-
-### Speech Recognition Performance
-
-Expected baseline transcription throughput:
-
-```text
-4 CPU cores ≈ 10x real-time
-
-```
-
-Example:
-
-```text
-60-minute video ≈ 6 minutes transcription
-
-```
-
-Actual performance depends on CPU generation, active ASR model, concurrency settings, and whether a GPU worker is attached.
+`app/quality.py` scans for prolonged static frames—such as commercial breaks, BRB screens, and static sponsor overlays—and discards any candidate clip that overlaps those segments.
 
 ---
 
-## Prerequisites
+## Scope & Limitations
 
-Before deploying on a Linux server, prepare:
-
-### Linux Server
-
-Recommended distributions:
-
-- Ubuntu 24.04 LTS
-- Ubuntu 22.04 LTS
-- Debian 12
-- Rocky Linux 9
-
-### Docker & Docker Compose
-
-Verify installation:
-
-```bash
-docker --version
-docker compose version
-
-```
-
-### Domain Name
-
-A public domain is required for HTTPS certificates, OAuth callbacks, platform integrations, and signed media URLs.
-
-Create a DNS `A` record:
-
-```text
-clips.example.com -> SERVER_IP
-
-```
-
-### AI Provider
-
-Configure at least one AI provider via `.env` or **Settings -> AI** (supports Google Gemini, OpenAI, Anthropic Claude, xAI Grok, Groq, OpenRouter, Ollama, or OpenAI-compatible endpoints). Without an AI key, ClipGrid can still produce clips using numeric signal and transcript scoring.
-
-### Optional Services
-
-- **Google Cloud:** Required for Google Sign-in and YouTube publishing.
-- **SMTP Provider:** Required for email verification, password resets, and account confirmation (e.g., Mailgun, Amazon SES, Postmark, SendGrid, SMTP2GO).
+* **Audio & Chat Driven:** ClipGrid evaluates transcripts, acoustic loudness, and chat velocity—it does not watch continuous gameplay video. Aside from the single frame used for webcam detection, it cannot visually recognize a headshot unless the streamer reacts verbally or chat spikes.
+* **No Plot Awareness:** ClipGrid does not track in-game lore or quest states unless mentioned aloud.
+* **Curated Game Registry:** Only titles registered in `GAMES` (`app/games.py`) receive specialized prompts and hashtags. Adding a new game requires adding a single entry to `GAMES`.
 
 ---
 
-## Initial Setup
+## Recommended Launch-Night Creator Configuration
 
-### Step 1: Clone the Repository
+For high-activity game launches, configure the creator profile (`app/creators.py`) with the following settings:
 
-```bash
-git clone <repository-url> clipgrid
-cd clipgrid
-
-```
-
-### Step 2: Create `.env`
-
-```bash
-cp .env.example .env
-nano .env
-
-```
-
-### Step 3: Configure Required Values
-
-At minimum, set your domain and database password in `.env`:
-
-```env
-CLIPGRID_DOMAIN=clips.example.com
-POSTGRES_PASSWORD=change-me
+```json
+{
+  "style": "hype",
+  "layout": "gameplay",
+  "min_len": 15,
+  "max_len": 60,
+  "max_clips": 6,
+  "min_score": 65,
+  "auto_watch": false,
+  "buffer_min": 10,
+  "live_per_hour": 4,
+  "ai_every_min": 3,
+  "must_clip_min": 0,
+  "min_gap_min": 2,
+  "decide_mode": "both",
+  "ai_only_on_spike": true
+}
 
 ```
 
-Set your chosen AI provider key or endpoint (for example, `OPENAI_API_KEY` or `GEMINI_API_KEY`), and review source/privacy settings such as `CLIPGRID_ALLOWED_SITES` and `CLIPGRID_UPDATE_CHECK`.
-
-### Step 4: Enable Built-In HTTPS
-
-If Caddy on this server manages HTTPS for ClipGrid:
-
-```env
-COMPOSE_PROFILES=own-https
-
-```
-
-### Step 5: Create Secrets Folder
-
-Create a git-ignored directory for sensitive files, origin certificates, or credential uploads:
-
-```bash
-mkdir -p secrets
-
-```
-
-### Step 6: Start Services
-
-```bash
-docker compose up -d --build
-
-```
+* **`min_score: 65`:** Lowered from the default `80` to capture fast-paced launch-night moments without over-filtering.
+* **`CLIPGRID_LIVE_AI_TIMEOUT` (`45s` default in `app/config.py`):** Caps how long a single live AI evaluation can block. Because AI judging runs on a background thread, live transcription and manual `"clip that"` triggers continue uninterrupted even if an LLM call times out.
 
 ---
 
-## First Startup
+## Verification & Tests
 
-First startup may take several minutes while ClipGrid initializes the database, creates tables/migrations, sets up storage, and downloads the English speech model (`~480 MB`, downloaded once).
-
----
-
-## Creating the First Admin
-
-Visit:
-
-```text
-https://your-domain
-
-```
-
-Register a standard user account (`CLIPGRID_ACCOUNTS=1` is enabled for server deployments). Every new account starts as a standard user.
-
-### Promote an Account to Admin
-
-Run on the server:
-
-```bash
-docker compose exec app python -m app.admin grant you@example.com
-
-```
-
-### Security Model
-
-Admin privileges can only be granted via the server CLI—never through API calls, browser tools, or frontend forms. Non-admin users requesting `/admin` receive `404 Not Found`.
-
----
-
-## AI, Rights & Publishing Configuration
-
-### AI Configuration
-
-Sign in as an administrator and open **Settings -> AI** (or configure via `.env`) to select a provider, model, and API key. Outbound transcript excerpts and byte counts are tracked in the local privacy ledger (`egress_log`).
-
-### Source Rights & Posting Policy
-
-ClipGrid enforces source permissions (`owned`, `authorized`, `unverified`) and autonomy levels (`L0` manual library-only through `L3` full autopilot) alongside daily caps, quiet hours, veto windows, and a global kill switch. Automated decisions are recorded in `audit_log`, and published posts use idempotency keys plus `remote_handle` reconciliation to prevent duplicate uploads.
-
-Users connect accounts under **Settings -> Connected Apps** using Bring-Your-Own (BYO) developer credentials (no ClipGrid-hosted OAuth relay).
-
----
-
-## Platform Setup (BYO Credentials)
-
-### YouTube (YouTube Shorts)
-
-1. In Google Cloud Console, enable **YouTube Data API v3** and create an OAuth client.
-2. Register redirect URI:
-
-```text
-https://your-domain/oauth/youtube/callback
-
-```
-
-1. Before Google verification, users may encounter unverified-app warning screens, and token/privacy behavior should be verified on your project.
-
-### Instagram (Instagram Reels)
-
-1. Create a Meta app with **Instagram Login** and **Content Publishing API** (Creator or Business accounts).
-2. Register HTTPS redirect URI:
-
-```text
-https://your-domain/oauth/instagram/callback
-
-```
-
-1. Instagram requires public HTTPS URLs for media delivery; development mode restricts access to tester accounts until Meta review completes.
-
-### TikTok
-
-1. Create a TikTok for Developers app with **Login Kit** and **Content Posting API** (`user.info.basic`, `video.publish`).
-2. Register HTTPS redirect URI:
-
-```text
-https://your-domain/oauth/tiktok/callback
-
-```
-
-1. Unaudited apps are restricted by platform policy (such as private/self-only visibility and `L0` restriction on non-owned/authorized content).
-
-### Google Sign-In
-
-In the same Google Cloud project as YouTube Data API v3, register:
-
-```text
-https://your-domain/auth/google/callback
-https://your-domain/oauth/youtube/callback
-
-```
-
----
-
-## Email Configuration (SMTP)
-
-Configure SMTP in `.env`:
-
-```env
-CLIPGRID_SMTP_HOST=
-CLIPGRID_SMTP_PORT=
-CLIPGRID_SMTP_USER=
-CLIPGRID_SMTP_PASSWORD=
-CLIPGRID_MAIL_FROM=
-CLIPGRID_VERIFY_EMAIL=1
-
-```
-
-Without SMTP configured, email verification, password resets, and recovery emails are unavailable.
-
----
-
-## Data Storage & Backups
-
-ClipGrid persists state across Docker volumes (`pgdata` and `data`):
-
-| Volume | Contents |
-| --- | --- |
-| `pgdata` | PostgreSQL database files |
-| `data` | Media, rendered clips, settings, and application artifacts |
-
-### Database Backup
-
-```bash
-docker compose exec db pg_dump -U clipgrid clipgrid > backup.sql
-
-```
-
-### Recommended Backup Cadence
-
-- **Daily:** PostgreSQL dump plus `pgdata` and `data` volume snapshots.
-- **Weekly:** Offsite backup copy and periodic restore drills.
-
----
-
-## Capacity Planning & Single-Server Constraint
-
-Tune worker and live recording limits in `.env` according to server CPU/RAM and disk space:
-
-- `CLIPGRID_JOB_WORKERS` — Maximum concurrent video processing jobs.
-- `CLIPGRID_MAX_LIVE` — Maximum concurrent live stream recordings.
-
-**Single-Server Constraint:** Do not run multiple application containers against the same shared data volume or database without coordinating locks/leases, as concurrent writers can cause duplicate work or race conditions.
-
----
-
-## YouTube Download Limitations
-
-Datacenter IP ranges can trigger anti-bot checks on YouTube downloads (`Sign in to confirm you're not a bot`). When this happens, ClipGrid pauses affected sources and retries later while allowing local uploads and other workflows to continue.
-
----
-
-## Updating ClipGrid
-
-Pull changes and rebuild containers:
-
-```bash
-git pull
-docker compose up -d --build
-
-```
-
-- **Jobs:** In-flight work pauses and resumes cleanly across restarts.
-- **Live Recordings:** Active recordings stop during container restart; already-detected clips continue processing once services return.
-
----
-
-## Public Access & Reverse Proxies
-
-### Public Registration & Access Control
-
-When `CLIPGRID_ACCOUNTS=1` is active, new users can sign up unless restricted. Set sensible resource/storage limits in `.env` and consider putting sensitive instances behind Cloudflare Access, Tailscale, Authelia, a VPN, or corporate SSO.
-
-### Existing Nginx or Traefik
-
-If an external reverse proxy handles TLS, omit `COMPOSE_PROFILES=own-https` so ClipGrid binds locally (`127.0.0.1:8090`) and proxy traffic using `infra/nginx-clipgrid.conf` or `infra/docker-compose.traefik.yml`.
-
-### Cloudflare Proxy Settings
-
-When proxying through Cloudflare:
-
-```env
-CLIPGRID_CLIENT_IP_HEADER=CF-Connecting-IP
-CLIPGRID_UPLOAD_PART_MB=40
-
-```
-
-- Set Cloudflare SSL/TLS mode to **Full (Strict)**, configure `CLIPGRID_CADDYFILE=Caddyfile.origin`, and place origin certificates in `secrets/`.
-- Chunked uploads (`CLIPGRID_UPLOAD_PART_MB=40`) help handle large files through proxy limits.
-
----
-
-## Optional GPU Transcription Worker
-
-Offload speech transcription to a separate machine with an NVIDIA GPU, NVIDIA drivers, Docker, and the NVIDIA Container Toolkit.
-
-### Start GPU Worker
-
-On the GPU machine:
-
-```bash
-CLIPGRID_ASR_TOKEN=<shared-secret> \
-docker compose -f infra/gpu/docker-compose.yml up -d --build
-
-```
-
-Typical worker defaults: port `9000`, CUDA Parakeet model (`~1.1 GB`), `CLIPGRID_ASR_BATCH=16`, `CLIPGRID_ASR_COPIES=1`.
-
-### Main Server Configuration
-
-In `.env` on the main server:
-
-```env
-CLIPGRID_ASR_URL=[http://10.0.0.12:9000](http://10.0.0.12:9000)
-CLIPGRID_ASR_TOKEN=<shared-secret>
-
-```
-
-**Security Warning:** Never expose port `9000` to the public internet. Restrict access to a private network, VPN, or internal subnet. If the GPU worker becomes unreachable, ClipGrid falls back to CPU transcription automatically.
-
----
-
-## Production Checklist
-
-- [ ] Domain DNS `A` record configured
-- [ ] HTTPS active (Caddy `own-https` or external proxy + Cloudflare Full (Strict))
-- [ ] PostgreSQL running with `POSTGRES_PASSWORD` set
-- [ ] AI provider configured and tested
-- [ ] SMTP configured (`CLIPGRID_VERIFY_EMAIL=1`)
-- [ ] Backups scheduled and restore tested
-- [ ] First admin account created via CLI
-- [ ] Upload, rendering, and connected app OAuth flows verified
-- [ ] Worker/live concurrency and disk retention limits configured
+Integration tests in `tests/test_games.py` verify game title detection, hashtag injection, and preservation of AI-generated tags against a running ClipGrid instance.

@@ -1,0 +1,246 @@
+# ClipGrid Architecture
+
+A technical overview of ClipGrid's system design, processing pipelines, storage architecture, and deployment topology for developers and researchers.
+
+---
+
+## System Overview
+
+ClipGrid is a local-first video clipping engine that converts long-form videos and live streams into captioned, vertical (`9:16`) short-form clips ready for YouTube Shorts, Instagram Reels, and TikTok. It runs on local hardware or self-hosted servers using user-supplied AI credentials.
+
+| Layer | Technology / Specification |
+| --- | --- |
+| **Backend & Pipeline** | Python 3.10+ |
+| **Frontend UI** | Vanilla HTML, CSS, and JavaScript (zero build step) |
+| **Media Processing** | `ffmpeg`, `yt-dlp` |
+| **Speech-to-Text (ASR)** | `sherpa-onnx` with the Parakeet model (~480 MB, auto-downloaded) |
+| **Persistence** | SQLite (local single-user) or PostgreSQL (multi-user server) via SQLAlchemy Core |
+| **License** | MIT |
+
+### Core Workflow
+
+1. **Ingest:** Accepts a YouTube, Twitch, or Kick URL, or a direct local file upload.
+2. **Transcribe:** Extracts audio and generates word-level timestamps locally (or via an optional GPU worker).
+3. **Analyze:** Evaluates transcripts, audio loudness peaks, and live chat velocity to identify high-retention hooks.
+4. **Render:** Crops and composes each highlight into a `9:16` layout with animated word-by-word captions, titles, and hashtags.
+5. **Publish:** Stores clips in the local library or publishes automatically to connected social accounts.
+
+---
+
+## Supported AI Providers
+
+ClipGrid supports 8 AI backends configured via `CLIPGRID_AI_PROVIDER`. When no AI key is configured, ClipGrid falls back to acoustic loudness peak detection so the pipeline remains functional offline.
+
+| Provider ID | Service / Backend | Notes |
+| --- | --- | --- |
+| `gemini` | Google Gemini | Default provider |
+| `openai` | OpenAI | GPT-4 series and compatible models |
+| `xai` | xAI | Grok models |
+| `groq` | Groq | High-speed inference |
+| `openrouter` | OpenRouter | Multi-model routing via a single API key |
+| `anthropic` | Anthropic | Claude models |
+| `ollama` | Local Ollama Instance | Fully local inference; requires no API key |
+| `custom` | OpenAI-Compatible Endpoint | Requires `CLIPGRID_AI_BASE_URL` |
+
+---
+
+## Video Processing Pipeline
+
+```mermaid
+flowchart LR
+    A[URL / Upload] --> B[app/media.py<br/>Download & Probe]
+    B --> C[app/transcribe.py<br/>Audio & ASR]
+    C --> D[app/brain.py<br/>Moment Selection]
+    D --> E[app/render.py<br/>9:16 Composition]
+    E --> F[Library / Auto-Post]
+
+```
+
+### Stage 1: Media Acquisition (`app/media.py`)
+
+* Downloads VODs from YouTube, Twitch, and Kick via `yt-dlp`, or validates uploaded local video files.
+* Probes stream metadata (resolution, frame rate, duration, audio tracks) using `ffmpeg`.
+
+### Stage 2: Speech-to-Text (`app/transcribe.py`)
+
+* Extracts PCM audio and runs word-level transcription using the Parakeet model on `sherpa-onnx`.
+* **Distributed Offload:** If `CLIPGRID_ASR_URL` is configured, transcription tasks are dispatched to a remote GPU ASR worker; otherwise, inference executes on the local CPU.
+
+### Stage 3: Highlight Selection (`app/brain.py`)
+
+* Combines word-timed transcripts, audio loudness envelopes, and chat activity into structured prompts for the configured LLM.
+* Returns candidate start/end timestamps, viral hooks, titles, and tags. Falls back to loudness-based segmentation when running without an AI provider.
+
+### Stage 4: Composition & Rendering (`app/render.py`)
+
+* Cuts target segments and composites them into a `9:16` frame using one of eight spatial layouts.
+* Burns in word-synchronized captions (`bounce`, `hype`, or `clean` styles) and generates thumbnails and hashtags.
+* Renders inside an isolated temporary directory (`data/tmp/`) before atomically moving finished assets into the user's job directory.
+
+### Stage 5: Library & Distribution
+
+* Saves rendered clips and metadata to the user's library.
+* Evaluates `auto_post` rules to schedule or publish clips directly to connected YouTube, Instagram, and TikTok accounts.
+
+---
+
+## Live Stream Clipping
+
+ClipGrid monitors active streams and extracts highlights in real time without waiting for the broadcast to end:
+
+```mermaid
+flowchart TD
+    A[Stream Ingestion] --> B[Rolling Buffer<br/>Default: 10 min / creator]
+    B --> C[Real-Time Signal Monitor<br/>Audio Loudness + Unique Chatters]
+    C -->|Periodic Interval or Activity Spike| D[Background AI Thread<br/>Bounded by CLIPGRID_LIVE_AI_TIMEOUT]
+    C -->|No AI Configured| E[Loudness Heuristic]
+    D --> F[Cut & Render 9:16 Clip]
+    E --> F
+    F --> G[Library / Publish Queue]
+
+```
+
+* **Rolling Buffer:** Continuously records incoming stream segments into a sliding window (default: 10 minutes per creator).
+* **Bot-Resistant Chat Metrics (`app/live.py`):** Tracks unique chat participants rather than raw message counts so spam or bot floods do not trigger false spikes.
+* **Non-Blocking AI Evaluation:** Runs AI highlight evaluation on a dedicated background thread governed by `CLIPGRID_LIVE_AI_TIMEOUT` (default: `45s`), ensuring continuous audio transcription while the model generates responses. Evaluation cadence is controlled via `ai_every_min` (default: `3`) or `ai_only_on_spike`.
+
+---
+
+## Gaming Mode & Content Filtering
+
+Gaming broadcasts trigger specialized detection and layout modules:
+
+```mermaid
+flowchart TD
+    A[Gaming Stream Detected] --> B[app/games.py<br/>23 Supported Titles]
+    B --> C[Game-Specific AI Prompts & Hashtags]
+    A --> D[app/facecam.py<br/>Static Border & Vision Check]
+    D --> E[Gameplay 9:16 Layout]
+    A --> F[app/quality.py<br/>Static Frame Detection]
+    F --> G[Skip Ad Breaks & Sponsor Reads]
+
+```
+
+1. **Game Recognition (`app/games.py`):** Identifies the active game from creator metadata or stream/video titles across 23 supported titles (including *GTA VI*, *GTA V*, *Fortnite*, *Minecraft*, *Valorant*, *Elden Ring*, *Palworld*, *Helldivers 2*, *Cyberpunk 2077*, *Marvel Rivals*, *The Finals*, and *Rocket League*). Applies title-specific AI prompting rules and appends relevant game hashtags.
+2. **Facecam Detection (`app/facecam.py`):** Locates webcam overlays by detecting stationary rectangular borders across video frames, with optional single-frame AI verification. Drives the `gameplay` layout, which center-crops the gameplay feed and pins the facecam to the top corner.
+3. **Ad & Sponsor Filtering (`app/quality.py`):** Detects prolonged static frames or repetitive overlays to exclude AFK screens, ad breaks, and sponsor segments from highlight selection.
+
+---
+
+## Layouts & Caption Styles
+
+### Frame Layouts
+
+Configured per creator profile or overridden per job:
+
+| Layout ID | Visual Behavior |
+| --- | --- |
+| `blur` | Centers the source video with a blurred background fill above and below *(default for talking-head content)* |
+| `zoom` | Crops and scales inward on the center of the frame |
+| `crop` | Full-bleed center crop filling the `9:16` viewport |
+| `left` | Crops to the left side of the source frame |
+| `right` | Crops to the right side of the source frame |
+| `fit` | Letterboxes the full source frame with black bars |
+| `split` | Dual-pane vertical split screen |
+| `gameplay` | Full-height center-cropped gameplay paired with a top-corner facecam overlay |
+
+### Word-by-Word Caption Styles
+
+Rendered using bundled SIL Open Font License typefaces located in `app/fonts/`:
+
+| Style ID | Typeface | Active Word Highlight | Text Transform |
+| --- | --- | --- | --- |
+| `bounce` | Archivo Black | `#FFFF00` (Yellow) | `UPPERCASE` |
+| `hype` | Anton | `#FF3C3C` (Red) | `UPPERCASE` |
+| `clean` | Poppins ExtraBold | `#6BD7FF` (Cyan) | Sentence case |
+
+---
+
+## Storage Architecture
+
+All application state, media, and models reside under a single root directory (default: `./data`, configurable via `CLIPGRID_DATA`):
+
+```text
+data/
+├── users/<user-id>/
+│   ├── creators/       # Per-creator configuration and live buffer profiles
+│   ├── jobs/           # Ingested media, transcripts, and rendered clips
+│   └── accounts.json   # Encrypted OAuth tokens for connected social platforms
+├── models/             # Downloaded sherpa-onnx Parakeet speech model (~480 MB)
+├── tmp/                # Ephemeral working directory for active FFmpeg renders
+├── ai.json             # AI provider settings persisted from the web UI
+└── storage.json        # Storage path pointer and disk threshold metadata
+
+```
+
+* **Disk Monitoring:** **Settings → Storage** displays available drive space and supports migrating the data directory to another volume on next startup. Ingestion automatically pauses when free disk space drops below safe thresholds.
+* **Database Engine:** Uses SQLite inside the data directory by default, or an external PostgreSQL instance when `DATABASE_URL` is set.
+
+---
+
+## Deployment Topologies
+
+### 1. Single-Server Docker Deployment
+
+Deploys three services: `app` (ClipGrid + `ffmpeg`), `db` (PostgreSQL 16), and `caddy` (automatic HTTPS via optional profile).
+
+```bash
+cp .env.example .env
+# Configure CLIPGRID_AI_PROVIDER, CLIPGRID_AI_MODELS, CLIPGRID_AI_KEY,
+# CLIPGRID_DOMAIN, and POSTGRES_PASSWORD.
+# Add COMPOSE_PROFILES=own-https if ClipGrid manages TLS directly.
+docker compose up -d --build
+
+```
+
+* Multi-user authentication (`CLIPGRID_ACCOUNTS=1`) is enabled by default in Docker.
+* Grant admin privileges via CLI:
+
+```bash
+docker compose exec app python -m app.admin grant you@example.com
+
+```
+
+* Access the admin console at `https://your-domain/admin`.
+
+### 2. Reverse Proxy Integration (Nginx / Traefik)
+
+Omit `COMPOSE_PROFILES=own-https` so ClipGrid binds locally to `127.0.0.1:8765` (or `8090`):
+
+* **Nginx:** Route traffic using `deploy/nginx-clipgrid.conf`.
+* **Traefik:** Launch with `COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.traefik.yml`.
+
+### 3. Cloudflare CDN Configuration
+
+* Set `CLIPGRID_CLIENT_IP_HEADER=CF-Connecting-IP` to preserve accurate per-client rate limiting.
+* Set `CLIPGRID_CADDYFILE=Caddyfile.origin` and mount your Cloudflare Origin Certificate in `secrets/`.
+* To stay within Cloudflare's 100 MB request body cap, ClipGrid automatically chunks large uploads into 40 MB parts (`CLIPGRID_UPLOAD_PART_MB`).
+
+### 4. Remote GPU ASR Worker
+
+Offload speech-to-text processing to a dedicated machine with an NVIDIA GPU:
+
+* Deploy the worker stack using `deploy/gpu/docker-compose.yml`.
+* Configure `CLIPGRID_ASR_URL` and `CLIPGRID_ASR_TOKEN` on the primary server, keeping the GPU worker port firewalled from public internet access.
+* If the remote worker becomes unreachable, ClipGrid seamlessly falls back to local CPU transcription.
+
+---
+
+## Environment Variables Reference
+
+| Category | Variable | Default | Description |
+| --- | --- | --- | --- |
+| **AI Engine** | `CLIPGRID_AI_PROVIDER` | `gemini` | Active LLM backend (`gemini`, `openai`, `xai`, `groq`, `openrouter`, `anthropic`, `ollama`, `custom`) |
+| | `CLIPGRID_AI_MODELS` | *(empty)* | Comma-separated model IDs evaluated in fallback order |
+| | `CLIPGRID_AI_KEY` | *(empty)* | API key for the selected AI provider |
+| **Auth** | `CLIPGRID_ACCOUNTS` | `0` | Set to `1` to enforce multi-user login (required for shared servers) |
+| **Storage & Web** | `CLIPGRID_DATA` | `./data` | Root directory for media, models, and local database |
+| | `CLIPGRID_PORT` | `8765` | HTTP server listening port |
+| | `CLIPGRID_HOST` | `127.0.0.1` | Network bind address (`0.0.0.0` inside Docker) |
+| | `CLIPGRID_PUBLIC_URL` | `[http://127.0.0.1:8765](http://127.0.0.1:8765)` | External base URL (set to `https://your-domain` in production) |
+| | `DATABASE_URL` | *(SQLite in data dir)* | Database connection string (e.g., `postgresql+psycopg://user:pass@host/db`) |
+| **Quotas** | `CLIPGRID_MAX_JOBS_PER_USER` | `5` | Maximum concurrent/stored video jobs per user |
+| | `CLIPGRID_MAX_UPLOAD_MB` | `0` *(unlimited)* | Maximum allowed upload file size in megabytes |
+| | `CLIPGRID_MAX_VIDEO_HOURS` | `0` *(unlimited)* | Maximum source video duration in hours |
+| **GPU Offload** | `CLIPGRID_ASR_URL` | *(unset)* | Endpoint URL of a remote GPU ASR worker |
+| | `CLIPGRID_ASR_TOKEN` | *(unset)* | Shared authentication token for the ASR worker |
