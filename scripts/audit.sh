@@ -11,6 +11,7 @@ QUIET=0
 JOBS=1
 AUTO_FIX=0
 STRICT=0
+FAST=0
 ONLY_CHECKS=""
 SKIP_CHECKS=""
 
@@ -85,6 +86,7 @@ Options:
   -q, --quiet           Minimal output
   -j, --jobs N          Parallel workers
   --fix                 Apply Ruff & ESLint auto-fixes
+  --fast                Run fast static checks only (ruff,format,mypy,typecheck,lint)
   --strict              Fail if optional tools (bandit, pip-audit, shellcheck) are missing
   --only LIST           Comma-separated checks to run (e.g. ruff,mypy,bandit)
   --skip LIST           Comma-separated checks to skip (e.g. backend,build)
@@ -107,6 +109,7 @@ Checks:
 
 Examples:
   bash scripts/audit.sh
+  bash scripts/audit.sh --fast
   bash scripts/audit.sh --fix
   bash scripts/audit.sh --skip backend,build
   bash scripts/audit.sh --only ruff,mypy,bandit,secrets
@@ -140,6 +143,10 @@ while [[ $# -gt 0 ]]; do
             AUTO_FIX=1
             shift
             ;;
+        --fast)
+            FAST=1
+            shift
+            ;;
         --strict)
             STRICT=1
             shift
@@ -164,6 +171,10 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$FAST" -eq 1 && -z "$ONLY_CHECKS" ]]; then
+    ONLY_CHECKS="ruff,format,mypy,typecheck,lint"
+fi
 
 should_run() {
     local name="$1"
@@ -285,7 +296,6 @@ check_secrets() {
         return
     fi
 
-    # Check if any .env or private key files are accidentally tracked
     local tracked_sensitive
     tracked_sensitive="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|\.secrets\.enc$' | grep -vE '\.env\.(example|sample|template)$' || true)"
     if [[ -n "$tracked_sensitive" ]]; then
@@ -294,7 +304,6 @@ check_secrets() {
         exit 1
     fi
 
-    # Scan tracked source files for common hardcoded API key prefixes
     local hits
     hits="$(git grep -nE '(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9\-]{20,}|AIza[0-9A-Za-z\-_]{35}|xai-[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16})' -- ':!tests/*' ':!*.md' || true)"
     if [[ -n "$hits" ]]; then
@@ -353,7 +362,6 @@ check_bandit() {
         require_or_warn "Bandit Security Scan"
         return
     fi
-    # -ll = medium/high severity only; skips noisy assert_used warnings
     run "Bandit Security Scan" "$PYTHON_BIN" -m bandit -r app/ -ll -q
 }
 
@@ -443,7 +451,6 @@ bad = []
 for p in root.rglob("*.json"):
     if any(part in skip_dirs for part in p.parts):
         continue
-    # tsconfig.json allows comments/trailing commas; skip tsconfig*.json
     if p.name.startswith("tsconfig"):
         continue
     try:

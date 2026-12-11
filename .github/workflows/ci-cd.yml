@@ -11,13 +11,19 @@ permissions:
   contents: read
   packages: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLIPGRID_TEST_PORT: 8799
+  NO_PROXY: "127.0.0.1,localhost"
+
 jobs:
   audit:
     name: Audit, Test & Build
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -36,7 +42,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.13.0"
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
@@ -46,22 +52,28 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y shellcheck ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck ffmpeg
 
       - name: Install Node.js dependencies
         working-directory: ui
         run: npm ci
 
-      - name: Make audit script executable
-        run: chmod +x scripts/audit.sh
-
       - name: Run repository audit
-        run: |
-          set -euo pipefail
-          echo "=== Environment ==="
-          echo "Python: $(python3 --version)"
-          echo "Node: $(node --version)"
-          echo "npm: $(npm --version)"
-          echo "PWD: $(pwd)"
-          echo "=== Running audit ==="
-          bash -euo pipefail scripts/audit.sh --strict
+        run: bash -euo pipefail scripts/audit.sh --strict
+
+      - name: Upload ForgeLabs CI Evidence
+        id: forgelabs
+        if: always()
+        uses: brunnojob/ForgeLabs@v1.2.0
+        with:
+          run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Retain ForgeLabs evidence files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forgelabs-evidence
+          path: |
+            ${{ steps.forgelabs.outputs.case-path }}
+            ${{ steps.forgelabs.outputs.report-markdown-path }}
+          if-no-files-found: warn

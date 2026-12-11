@@ -74,6 +74,7 @@ claude/
 *.swo
 *~
 docs/
+plans/
 
 # OS Generated Files
 .DS_Store

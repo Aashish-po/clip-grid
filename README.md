@@ -333,6 +333,9 @@ Contributions are welcome! Please review [CONTRIBUTING.md](CONTRIBUTING.md), [AG
 # 1. Run end-to-end backend test suite (uses isolated temp folder & port; no API keys needed)
 python tests/run.py
 
+# Or run the full audit (backend tests + lint, typecheck, build, secret scan, etc.)
+bash scripts/audit.sh
+
 # 2. Run pure scoring & policy unit tests
 pytest tests/unit
 

@@ -15,6 +15,10 @@ strict = true
 exclude = ["^alembic/", "^tests/"]
 
 [[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+
+[[tool.mypy.overrides]]
 module = [
     "pynvml",
     "pynvml.*",
