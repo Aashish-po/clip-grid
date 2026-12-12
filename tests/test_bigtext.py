@@ -22,12 +22,18 @@ def main() -> int:
 
     with httpx.Client(base_url=base, timeout=60) as user:
         # Named clip styles carry the big-text look.
-        response = user.get("/api/templates")
-        checks.append(("Templates list returns 200", response.status_code == 200))
+        try:
+            response = user.get("/api/templates")
+            checks.append(("Templates list returns 200", response.status_code == 200))
+        except httpx.HTTPError as exc:
+            checks.append((f"Templates list returns 200 ({exc})", False))
 
         # Clip text and look defaults live in settings.
-        response = user.get("/api/settings")
-        checks.append(("Settings returns 200", response.status_code == 200))
+        try:
+            response = user.get("/api/settings")
+            checks.append(("Settings returns 200", response.status_code == 200))
+        except httpx.HTTPError as exc:
+            checks.append((f"Settings returns 200 ({exc})", False))
 
     passed = sum(1 for _, ok in checks if ok)
     failed = len(checks) - passed

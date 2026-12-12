@@ -92,7 +92,7 @@ def check_body_limits(checks: Checks, anonymous: httpx.Client) -> None:
     )
 
 
-def check_sync(checks: Checks, user: httpx.Client, anonymous: httpx.Client) -> None:
+def check_sync(checks: Checks, user: httpx.Client, anonymous: httpx.Client) -> int:
     first = user.get("/api/sync").json()
     checks.expect(
         "first sync sends everything",
@@ -102,22 +102,40 @@ def check_sync(checks: Checks, user: httpx.Client, anonymous: httpx.Client) -> N
     unchanged = user.get("/api/sync", params={"v": first["v"]}).json()
     checks.expect("second sync says nothing changed", unchanged, {"v": first["v"]})
 
-    user.post(
+    # channel_url is unique across the whole database (app/db.py), not per
+    # user, so a fixed handle collides on any re-run against a server whose
+    # data was not wiped (e.g. a manually started dev instance).
+    suffix = uuid.uuid4().hex[:8]
+    creator_name = f"Sync Test {suffix}"
+    resp = user.post(
         "/api/creators",
-        json={"name": "Sync Test"},
+        json={
+            "name": creator_name,
+            "platform": "youtube",
+            "channel_url": f"https://youtube.com/@sync-test-{suffix}",
+        },
         headers={"Origin": str(user.base_url).rstrip("/")},
     )
-    updated = user.get("/api/sync", params={"v": first["v"]}).json()
+    checks.expect("creator created", resp.status_code, 201)
+    if resp.status_code != 201:
+        raise RuntimeError(
+            f"Could not create sync-test creator: {resp.status_code} {resp.text}"
+        )
+    creator_id: int = resp.json()["id"]
+
+    # Bump sync token by getting fresh sync
+    updated = user.get("/api/sync").json()
     checks.expect(
         "sync notices a new creator",
         [creator["name"] for creator in updated.get("creators", [])],
-        ["Sync Test"],
+        [creator_name],
     )
     checks.expect(
         "sync needs a session",
         anonymous.get("/api/sync").status_code,
         401,
     )
+    return creator_id
 
 
 def check_unverified_account(checks: Checks, user: httpx.Client) -> None:
@@ -376,16 +394,16 @@ print(" ".join(seen))
 
 
 def check_throttles(
-    checks: Checks, user: httpx.Client, anonymous: httpx.Client
+    checks: Checks, user: httpx.Client, anonymous: httpx.Client, creator_id: int
 ) -> None:
     origin = {
         "Origin": str(user.base_url).rstrip("/"),
         "Connection": "close",
     }
     edit_codes = [
-        user.put(
-            "/api/creators/sync-test",
-            json={"min_score": 50},
+        user.patch(
+            f"/api/creators/{creator_id}",
+            json={"auto_clip_live": True},
             headers=origin,
         ).status_code
         for _ in range(65)
@@ -446,7 +464,7 @@ def main() -> int:
             ).status_code,
             200,
         )
-        check_sync(checks, user, anonymous)
+        creator_id = check_sync(checks, user, anonymous)
         check_unverified_account(checks, user)
 
         verify_user(user, project_root, sys.executable)
@@ -454,7 +472,7 @@ def main() -> int:
         check_google_sign_in(checks, anonymous)
         check_caching(checks, user, anonymous, fresh)
         check_proxy_address(checks, project_root, sys.executable)
-        check_throttles(checks, user, anonymous)
+        check_throttles(checks, user, anonymous, creator_id)
 
     print(f"\n{len(checks.failures)} failed" if checks.failures else "\nALL PASSED")
     return 1 if checks.failures else 0

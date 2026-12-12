@@ -226,5 +226,62 @@ class AIProtocolTests(unittest.TestCase):
             ai._saved.update(saved)
 
 
+class FakeKeyring:
+    def __init__(self) -> None:
+        self.store: dict[tuple[str, str], str] = {}
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.store[(service, username)] = password
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.store.get((service, username))
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.store.pop((service, username), None)
+
+
+class AIKeyPersistenceTests(unittest.TestCase):
+    def test_key_survives_reopen_without_keyring(self) -> None:
+        fake = FakeKeyring()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "ai.json"
+            with (
+                patch.object(ai, "_file", return_value=target),
+                patch.object(ai, "keyring", fake),
+            ):
+                ai._keyring_set("gemini", "test-key-1234")
+                self.assertTrue((Path(directory) / "ai.secrets.enc").exists())
+                # Reopen under a Python with no keyring module at all.
+                with patch.object(ai, "keyring", None):
+                    self.assertEqual(ai._keyring_get("gemini"), "test-key-1234")
+
+    def test_fallback_is_newest_after_rotation_without_keyring(self) -> None:
+        fake = FakeKeyring()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "ai.json"
+            with (
+                patch.object(ai, "_file", return_value=target),
+                patch.object(ai, "keyring", fake),
+            ):
+                ai._keyring_set("gemini", "old-key-1111")
+                with patch.object(ai, "keyring", None):
+                    ai._keyring_set("gemini", "new-key-2222")
+                self.assertEqual(ai._keyring_get("gemini"), "new-key-2222")
+
+    def test_vault_only_key_heals_into_fallback(self) -> None:
+        fake = FakeKeyring()
+        fake.set_password("clipgrid", "ai:gemini", "vault-key-9999")
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "ai.json"
+            with (
+                patch.object(ai, "_file", return_value=target),
+                patch.object(ai, "keyring", fake),
+            ):
+                self.assertEqual(ai._keyring_get("gemini"), "vault-key-9999")
+                fake.delete_password("clipgrid", "ai:gemini")
+                with patch.object(ai, "keyring", None):
+                    self.assertEqual(ai._keyring_get("gemini"), "vault-key-9999")
+
+
 if __name__ == "__main__":
     unittest.main(argv=[__file__], verbosity=2)
