@@ -173,7 +173,7 @@ export const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = (
                     disabled={disabled}
                     onChange={(e) => handlePrimaryChange(task.key, e.target.value)}
                     aria-invalid={Boolean(primaryError)}
-                    className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
+                    className={`h-9 w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
                       primaryError
                         ? 'border-red-500/70 focus:ring-red-500/30'
                         : 'border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30'
@@ -212,7 +212,7 @@ export const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = (
                     disabled={disabled || !primaryVal || backupOptions.length === 0}
                     onChange={(e) => handleFallbackChange(task.key, e.target.value)}
                     aria-invalid={Boolean(fallbackError)}
-                    className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
+                    className={`h-9 w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
                       fallbackError
                         ? 'border-red-500/70 focus:ring-red-500/30'
                         : 'border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30'

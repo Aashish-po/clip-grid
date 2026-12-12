@@ -16,9 +16,11 @@ const pageCases = [
   ["Dashboard", "/app", "Dashboard"],
   ["Inbox", "/app/inbox", "Inbox"],
   ["Library", "/app/library", "Library"],
-  ["LiveConsole", "/app/live", "Live Console"],
+  ["LiveSection", "/app/live", "Live Streams"],
+  ["LiveConsole", "/app/live-console", "Live Channels"],
   ["Discover", "/app/discover", "Live now"],
   ["Campaigns", "/app/campaigns", "Campaigns"],
+  ["Creators", "/app/creators", "Creators"],
   ["Studio", "/app/studio", "Editor & Styles"],
   ["Scheduler", "/app/autopilot", "Scheduler"],
   ["Scheduler", "/app/scheduler", "Scheduler"],
@@ -31,6 +33,9 @@ const pageCases = [
   ["Legal", "/privacy", "Privacy Policy"],
   ["Legal", "/terms", "Terms of Service"],
   ["Legal", "/acceptable-use", "Acceptable Use Policy"],
+  ["Legal", "/cookie", "Cookie Policy"],
+  ["Legal", "/dmca", "DMCA Notice"],
+  ["Legal", "/data-deletion", "Data Deletion Request"],
   ["NotFound", "/app/unknown", "404"],
   ["NotFound", "/unknown", "404"],
 ];
@@ -52,7 +57,11 @@ console.log(`PASS page inventory: ${routedPages.length} routed modules; legacy m
 const browserPath = process.env.CHROMIUM_PATH || [
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable", "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  // Ubuntu's chromium-browser is a snap stub that exits immediately when the
+  // snap is unavailable, so only use it as a last resort.
+  "/usr/bin/chromium-browser",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find(existsSync);
 assert(browserPath, "Set CHROMIUM_PATH to an installed Chromium browser executable.");
@@ -85,7 +94,7 @@ const fixtures = {
   "/api/speech": { models: [] },
   "/api/public": { accounts: true },
 };
-const legalTitles = { privacy: "Privacy Policy", terms: "Terms of Service", "acceptable-use": "Acceptable Use Policy" };
+const legalTitles = { privacy: "Privacy Policy", terms: "Terms of Service", "acceptable-use": "Acceptable Use Policy", cookie: "Cookie Policy", dmca: "DMCA Notice", "data-deletion": "Data Deletion Request" };
 const mime = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".html": "text/html" };
 const server = createServer(async (req, res) => {
   try {
@@ -177,7 +186,7 @@ const server = createServer(async (req, res) => {
         const page = path.split("/").at(-1);
         data = { page, title: legalTitles[page], desc: "Test policy", contact: "Test contact", name: "ClipGrid", site: "http://localhost", law: "Test jurisdiction" };
       }
-      if (path === "/api/live/smoke-live/status") data = { jobId: "smoke-live", state: "recording", isRecording: true, observedAt: new Date().toISOString(), elapsedSeconds: 120, bufferSeconds: 120, analysisEveryMin: 3, pendingClips: 0, level: [], chat: [], checks: 1, skipped: 0, tokens: 0, words: 0, verdicts: [{ t: 1, result: "clip", score: 90, clip_id: "smoke-clip" }], manualRequests: [], limits: { maxClipSeconds: 60, analysisEveryMinOptions: [1, 3, 5, 10] } };
+      if (path === "/api/live/streams/smoke-live/status") data = { jobId: "smoke-live", state: "recording", isRecording: true, observedAt: new Date().toISOString(), elapsedSeconds: 120, bufferSeconds: 120, analysisEveryMin: 3, pendingClips: 0, level: [], chat: [], checks: 1, skipped: 0, tokens: 0, words: 0, verdicts: [{ t: 1, result: "clip", score: 90, clip_id: "smoke-clip" }], manualRequests: [{ requestId: "smoke-req", seconds: 30, state: "completed", clipId: "smoke-clip", error: null }], limits: { maxClipSeconds: 60, analysisEveryMinOptions: [1, 3, 5, 10] } };
       if (data === undefined || (path === "/api/schedule" && scheduleUnavailable)) {
         res.statusCode = 404;
         data = { detail: "Not Found" };
@@ -204,13 +213,17 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const profile = await mkdtemp(join(tmpdir(), "clipgrid-ui-smoke-"));
 let browser;
 let socket;
+let browserOutput = "";
 const pending = new Map();
 let nextId = 0;
 const exceptions = [];
 function send(method, params = {}) {
   const id = ++nextId;
   return new Promise((accept, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 10000);
+    // Page.navigate can take far longer than 10s on a slow or loaded CI
+    // runner; give it (and only it) a generous timeout.
+    const limit = method === "Page.navigate" ? 30000 : 10000;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} (browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`)); }, limit);
     pending.set(id, { accept, reject, timer });
     socket.send(JSON.stringify({ id, method, params }));
   });
@@ -221,7 +234,7 @@ async function evaluate(expression) {
   return result.result.value;
 }
 async function until(expression, label) {
-  for (let attempt = 0; attempt < 70; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     if (await evaluate(expression)) return;
     await pause(100);
   }
@@ -234,7 +247,15 @@ async function waitForPage(path, heading) {
 }
 async function navigate(path, heading) {
   exceptions.length = 0;
-  await send("Page.navigate", { url: origin + path });
+  // A wedged renderer may not answer the first navigate in CI; retrying the
+  // same URL is idempotent for these read-only smoke navigations.
+  for (let attempt = 0; ; attempt++) {
+    try { await send("Page.navigate", { url: origin + path }); break; }
+    catch (error) {
+      if (attempt === 0 && /CDP timeout/.test(error.message)) continue;
+      throw error;
+    }
+  }
   await waitForPage(path, heading);
 }
 async function fill(selector, value) {
@@ -254,12 +275,18 @@ async function screenshot(name) {
   await writeFile(join(process.env.UI_SMOKE_SCREENSHOTS, `${name}.png`), Buffer.from(image.data, "base64"));
 }
 try {
-  browser = spawn(browserPath, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"], { stdio: "ignore" });
+  // Plain --headless works on old and new Chrome (--headless=new was removed
+  // in newer builds); the extra flags keep Chrome alive in CI containers and
+  // runners with a small /dev/shm or no usable sandbox.
+  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  browser.stderr.on("data", (chunk) => { browserOutput = (browserOutput + chunk).slice(-4000); });
+  browser.on("error", (error) => { browserOutput += String(error); });
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
+    if (browser.exitCode !== null) break;
     try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/)[0]; break; } catch { await pause(100); }
   }
-  assert(port, "Browser did not expose a debugging port.");
+  assert(port, `Browser did not expose a debugging port (browser=${browserPath}, exit=${browser.exitCode}). Browser output: ${browserOutput.trim() || "(none)"}`);
   const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((res) => res.json());
   const target = targets.find((item) => item.type === "page");
   assert(target, "Browser did not open a page target.");
@@ -499,10 +526,11 @@ try {
   assert(mutations.some((item) => item.method === "DELETE" && item.path === "/api/schedule/delivery-one"));
   console.log("PASS Scheduler creates, approves, reschedules, and cancels deliveries");
 
-  await navigate("/app/live?job=smoke-live", "Live Console");
-  await until("document.querySelector('a[href=\"/app/studio?job=smoke-live&clip=smoke-clip\"]') !== null", "live editor link");
-  assert(requests.includes("/api/live/smoke-live/status"), "Live route did not use the job query parameter.");
-  console.log("PASS live recording query and editor destination");
+  fixtures["/api/live/streams"] = [{ id: "smoke-live", title: "Smoke Live Stream", creator_name: "Smoke Creator", platform: "youtube", source_url: "https://youtube.com/@smoke/live", hls_url: "", status: "live" }];
+  await navigate("/app/live-console?streamId=smoke-live", "Live Channels");
+  await until("document.querySelector('a[href=\"/app/inbox?clipId=smoke-clip\"]') !== null", "live clip inbox link");
+  assert(requests.includes("/api/live/streams/smoke-live/status"), "Live Console did not use the streamId query parameter.");
+  console.log("PASS live recording query and inbox destination");
 
   scheduleUnavailable = true;
   await navigate("/app/autopilot", "Scheduler");

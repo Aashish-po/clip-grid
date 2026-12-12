@@ -9,7 +9,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { PageHeader } from "../components/PageHeader";
+import { PageHeader } from "../components/ui";
 import { apiFetch, usePoll } from "../lib/api";
 import {
   applyCampaign,
@@ -163,7 +163,11 @@ export default function Campaigns() {
   const openCampaign = async (campaign: Campaign) => {
     setActive(campaign);
     setError("");
+    setNotice("");
     setCreatorId("");
+    if (campaign.mine) {
+      void loadCreators();
+    }
     try {
       const detail = await getCampaign(campaign.key);
       setActive(detail);
@@ -173,6 +177,7 @@ export default function Campaigns() {
           ? reason.message
           : "Couldn't load the campaign details.",
       );
+      setNotice("");
     }
   };
 
@@ -187,6 +192,7 @@ export default function Campaigns() {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       let saved = await saveCampaign(
         {
@@ -209,6 +215,7 @@ export default function Campaigns() {
       });
       setEditor(false);
       setNotice("Campaign saved.");
+      setError("");
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -223,6 +230,7 @@ export default function Campaigns() {
   const importCampaign = async (campaign: Campaign) => {
     setPending(campaign.key);
     setError("");
+    setNotice("");
     try {
       const saved = await saveCampaign({ imported_id: campaign.id });
       setCampaignOverrides({
@@ -251,6 +259,8 @@ export default function Campaigns() {
     if (!window.confirm(`Remove "${campaign.title}" from your campaigns?`))
       return;
     setPending(campaign.key);
+    setError("");
+    setNotice("");
     try {
       await deleteCampaign(campaign.key);
       setCampaignOverrides({
@@ -259,6 +269,7 @@ export default function Campaigns() {
       });
       setActive(null);
       setNotice("Campaign removed.");
+      setError("");
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -288,6 +299,8 @@ export default function Campaigns() {
   const assignCampaign = async (campaign: Campaign) => {
     if (!campaign.mine || !creatorId) return;
     setPending(campaign.key);
+    setError("");
+    setNotice("");
     try {
       await applyCampaign(campaign.key, creatorId);
       setNotice(
@@ -309,6 +322,7 @@ export default function Campaigns() {
     if (!active?.mine) return;
     setDrawerLogoBusy(true);
     setError("");
+    setNotice("");
     try {
       const saved = await uploadCampaignLogo(active.key, file);
       setActive(saved);
@@ -317,6 +331,7 @@ export default function Campaigns() {
         rows: [saved, ...rows.filter((row) => row.key !== saved.key)],
       });
       setNotice("Campaign logo updated.");
+      setError("");
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Couldn't upload that logo.",
@@ -331,7 +346,7 @@ export default function Campaigns() {
       <PageHeader
         title="Campaigns"
         subtitle="Find brand briefs or keep your own campaign details together."
-        optionalAction={
+        actions={
           <button
             type="button"
             className="btn-primary"
@@ -544,7 +559,6 @@ export default function Campaigns() {
                     <select
                       className="input"
                       value={creatorId}
-                      onFocus={() => void loadCreators()}
                       onChange={(event) => setCreatorId(event.target.value)}
                     >
                       <option value="">Choose a streamer</option>

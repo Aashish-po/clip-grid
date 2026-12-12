@@ -13,7 +13,7 @@
 }
 
 .campaigns-page .campaign-card.tone-1 .campaign-progress > span {
-  background: #60a5fa;
+  background: var(--accent-blue);
 }
 
 .campaigns-page .campaign-card.tone-2 .campaign-progress > span {
@@ -21,11 +21,11 @@
 }
 
 .campaigns-page .campaign-card.tone-3 .campaign-progress > span {
-  background: #f472b6;
+  background: var(--accent-pink);
 }
 
 .campaigns-page .campaign-card.tone-4 .campaign-progress > span {
-  background: #a78bfa;
+  background: var(--accent-purple);
 }
 
 .campaigns-page .campaign-card.tone-5 .campaign-progress > span {

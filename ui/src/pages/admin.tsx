@@ -42,6 +42,7 @@ export default function Admin() {
   );
   const [speechModels, setSpeechModels] = useState<SpeechModelRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [deleteConfirmEmail, setDeleteConfirmEmail] = useState<
@@ -50,6 +51,7 @@ export default function Admin() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const loadAdminData = useCallback(async () => {
+    setRefreshing(true);
     setError("");
     try {
       const [ov, st, sp] = await Promise.all([
@@ -67,6 +69,7 @@ export default function Admin() {
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -103,6 +106,10 @@ export default function Admin() {
     const typed = (deleteConfirmEmail[u.id] ?? "").trim();
     if (!typed) {
       setError(`Type ${u.email} to confirm account deletion.`);
+      return;
+    }
+    if (typed.toLowerCase() !== u.email.toLowerCase()) {
+      setError("Email does not match. Account was not deleted.");
       return;
     }
     const key = `delete:${u.id}`;
@@ -172,14 +179,14 @@ export default function Admin() {
           subtitle="Manage accounts, server storage, and local speech models."
           actions={
             <div className="row">
-              <button
-                type="button"
-                onClick={() => void loadAdminData()}
-                disabled={loading}
-                className="btn-secondary"
-              >
-                Refresh
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void loadAdminData()}
+                  disabled={loading || refreshing}
+                  className="btn-secondary"
+                >
+                  Refresh
+                </button>
               <Link to="/app" className="btn-primary">
                 Back to App
               </Link>

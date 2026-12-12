@@ -193,7 +193,14 @@ class ToolsTests(unittest.TestCase):
     @patch("sys.platform", "win32")
     def test_places_windows(self) -> None:
         """_places() includes Windows-specific locations."""
-        places = tools._places()
+        # LOCALAPPDATA/ProgramFiles only exist on a real Windows host, so set
+        # them explicitly or this fails on the Linux/macOS test runners.
+        env = {
+            "LOCALAPPDATA": r"C:\Users\test\AppData\Local",
+            "ProgramFiles": r"C:\Program Files",
+        }
+        with patch.dict(os.environ, env):
+            places = tools._places()
         # Check for Windows paths
         self.assertTrue(any("WinGet" in str(p) for p in places))
         self.assertTrue(any("Program Files" in str(p) for p in places))

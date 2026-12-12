@@ -23,6 +23,15 @@
   --primary-400: #34d399;
   --highlight-lime: #b9e15b;
   --accent-amber: #f0a93b;
+  --accent-blue: #60a5fa;
+  --accent-pink: #f472b6;
+  --accent-purple: #a78bfa;
+  --live-badge: #b4232c;
+
+  /* Media surfaces (theme-invariant: video/poster overlays stay dark) */
+  --media-black: #000000;
+  --media-poster: #111111;
+  --on-media: #ffffff;
   --brand-gradient: linear-gradient(135deg, #10b981, #22c55e);
   --brand-youtube: #ff0033;
   --brand-instagram-purple: #833ab4;

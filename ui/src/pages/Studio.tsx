@@ -274,6 +274,7 @@ export default function Studio() {
         captions: look.captions,
         hook: look.hook,
         template: look.template,
+        aspectRatio: aspectRatio,
       };
       // Template selection also updates the draft look, so preview and rendering agree.
       body.look = look.look;
@@ -593,7 +594,7 @@ export default function Studio() {
               {/* The clip as it will look, drawn with the same geometry the server renders with */}
               <div>
                 <div className="mb-2 flex items-baseline justify-between gap-2">
-                  <span className="font-semibold text-sm">Preview (9:16)</span>
+                  <span className="font-semibold text-sm">Preview ({aspectRatio})</span>
                   {clip && (
                     <span className="truncate text-xs text-fg-muted">
                       {clip.title || clip.hook || clip.id}
@@ -608,6 +609,7 @@ export default function Studio() {
                       : undefined
                   }
                   words={clip?.title || clip?.hook || ""}
+                  aspectRatio={aspectRatio}
                 />
                 {(lookChanged || trimChanged) && (
                   <p className="mt-2 text-center text-xs text-fg-muted">
@@ -683,12 +685,17 @@ export default function Studio() {
                     <button
                       key={ratio}
                       type="button"
+                      disabled={ratio !== "9:16"}
+                      title={ratio !== "9:16" ? "Coming soon" : undefined}
                       onClick={() => {
+                        if (ratio !== "9:16") return;
                         setAspectRatio(ratio);
                         setLook((prev) => ({ ...prev, aspectRatio: ratio }));
                       }}
                       className={`py-1.5 rounded text-xs font-medium border ${
-                        aspectRatio === ratio
+                        ratio !== "9:16"
+                          ? "border-line bg-surface-2 text-fg-muted opacity-50 cursor-not-allowed"
+                          : aspectRatio === ratio
                           ? "border-primary-500 bg-primary-500 text-ink"
                           : "border-line bg-surface-2 text-fg"
                       }`}

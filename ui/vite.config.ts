@@ -9,7 +9,49 @@ const target = process.env.CLIPGRID_DEV_TARGET || "http://127.0.0.1:8090";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: "/",
-  build: { outDir: "dist", emptyOutDir: true },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    // hls.mjs is a single bundled third-party module (578 kB minified) that
+    // cannot be split further; it only loads when live playback starts, so
+    // the limit sits just above it instead of masking smaller chunks.
+    chunkSizeWarningLimit: 600,
+    rolldownOptions: {
+      output: {
+        // Ensures extracted vendor chunks evaluate in the same order as unsplit code
+        strictExecutionOrder: true,
+        codeSplitting: {
+          groups: [
+            {
+              // Primary culprit: isolate hls.js from LiveConsole
+              name: "hls-vendor",
+              test: /node_modules[\\/]hls\.js/,
+              priority: 30,
+            },
+            {
+              // Isolate icon library into its own cacheable chunk
+              name: "ui-icons",
+              test: /node_modules[\\/]lucide-react/,
+              priority: 20,
+            },
+            {
+              // Shared React runtime chunk so route chunks stay lean
+              name: "react-vendor",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 10,
+            },
+            {
+              // Catch-all for remaining heavy shared dependencies
+              name: "vendor-heavy",
+              test: /node_modules[\\/]/,
+              minSize: 100_000,
+              priority: 5,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       "/api": target,

@@ -45,9 +45,28 @@ export const formatDuration = (secs: number): string => {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 };
 
-/** Thumbnail URL — prefers the clip's cover frame, falls back to a per-job default */
+/** Thumbnail URL — prefers the clip's cover frame (clip.jpg), falls back to job-level thumb */
 export const clipThumbUrl = (item: ClipItem): string =>
-  item.clip.thumb || item.clip.cover || `/media/${item.jobId}/thumb.jpg`;
+  item.clip.cover
+    ? `/media/${item.jobId}/${item.clip.cover}`
+    : item.clip.thumb
+      ? `/media/${item.jobId}/${item.clip.thumb}`
+      : `/media/${item.jobId}/clip.jpg`;
+
+/** Resolves clip.jpg reliably even if item.clip.cover is unset */
+export function resolveClipPoster(item: ClipItem): string {
+  if (item.clip?.cover) {
+    return item.clip.cover.startsWith("/") || item.clip.cover.startsWith("http")
+      ? item.clip.cover
+      : `/media/${item.jobId}/${item.clip.cover}`;
+  }
+  if (item.clip?.thumb) {
+    return item.clip.thumb.startsWith("/") || item.clip.thumb.startsWith("http")
+      ? item.clip.thumb
+      : `/media/${item.jobId}/${item.clip.thumb}`;
+  }
+  return `/media/${item.jobId}/clip.jpg`;
+}
 
 /** Download URL for the source media file, or null if unavailable */
 export const clipDownloadUrl = (item: ClipItem): string | null => {
@@ -55,6 +74,15 @@ export const clipDownloadUrl = (item: ClipItem): string | null => {
   const filename = item.clip.file.split("/").pop();
   if (!filename) return null;
   return `/media/${item.jobId}/${filename}?download=1`;
+};
+
+/** Video URL for preview playback */
+export const clipVideoUrl = (item: ClipItem): string | null => {
+  if (!item.clip.file) return null;
+  if (item.clip.file.startsWith("/") || item.clip.file.startsWith("http")) {
+    return item.clip.file;
+  }
+  return `/media/${item.jobId}/${item.clip.file}`;
 };
 
 /** Rounded AI score (default 0) */

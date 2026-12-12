@@ -1,17 +1,17 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, usePoll } from "../lib/api";
 import {
   type ClipItem,
   clipKey,
   formatDuration,
-  clipThumbUrl,
   clipDownloadUrl,
   clipScore,
 } from "../lib/clips";
 import { Badge } from "../components/Badge";
 import PostClipsDialog from "../components/PostClipsDialog";
 import { EmptyState, PageHeader } from "../components/ui";
+import { ClipDetailModal, ClipMediaPreview } from "../components/ClipDetailModal";
 
 interface InboxResponse {
   clips?: ClipItem[];
@@ -23,7 +23,12 @@ export function InboxPage() {
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<ClipItem[] | null>(null);
+  const [previewClip, setPreviewClip] = useState<ClipItem | null>(null);
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const targetClipId = searchParams.get("clipId");
+  const consumedTargetRef = useRef<string | null>(null);
+  const clipCardRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const {
     data: pollData,
@@ -34,7 +39,21 @@ export function InboxPage() {
     (signal) => apiFetch<InboxResponse>("/api/inbox", { signal }),
     5000,
   );
-  const clips = Array.isArray(pollData?.clips) ? pollData.clips : [];
+
+  const displayedClips = useMemo(
+    () => (Array.isArray(pollData?.clips) ? pollData.clips : []),
+    [pollData],
+  );
+
+  const validKeys = useMemo(
+    () => new Set(displayedClips.map((c) => clipKey(c.jobId, c.clipId))),
+    [displayedClips],
+  );
+
+  const effectiveSelectedIds = useMemo(
+    () => selectedIds.filter((id) => validKeys.has(id)),
+    [selectedIds, validKeys],
+  );
 
   const toggleSelect = (key: string) => {
     setSelectedIds((prev) =>
@@ -45,10 +64,13 @@ export function InboxPage() {
   };
 
   const selectAll = () => {
-    if (clips.length > 0 && selectedIds.length === clips.length) {
+    if (
+      displayedClips.length > 0 &&
+      effectiveSelectedIds.length === displayedClips.length
+    ) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(clips.map((c) => clipKey(c.jobId, c.clipId)));
+      setSelectedIds(displayedClips.map((c) => clipKey(c.jobId, c.clipId)));
     }
   };
 
@@ -58,7 +80,7 @@ export function InboxPage() {
     action: "reject" | "post",
   ) => {
     if (action === "post") {
-      const target = clips.find(
+      const target = displayedClips.find(
         (item) => item.jobId === jobId && item.clipId === clipId,
       );
       if (target) setPostTargets([target]);
@@ -84,9 +106,9 @@ export function InboxPage() {
   };
 
   const handleBulkAction = async (action: "reject" | "post") => {
-    if (selectedIds.length === 0) return;
-    const targets = clips.filter((c) =>
-      selectedIds.includes(clipKey(c.jobId, c.clipId)),
+    if (effectiveSelectedIds.length === 0) return;
+    const targets = displayedClips.filter((c) =>
+      effectiveSelectedIds.includes(clipKey(c.jobId, c.clipId)),
     );
     if (action === "post") {
       setPostTargets(targets);
@@ -131,7 +153,7 @@ export function InboxPage() {
         });
         return;
       } catch {
-        // User cancelled or share unavailable; fall back to clipboard.
+        // Fall back to clipboard.
       }
     }
     try {
@@ -142,6 +164,42 @@ export function InboxPage() {
     }
   };
 
+  const matchedTarget = useMemo(() => {
+    if (pollIsLoading || !targetClipId) return null;
+    return displayedClips.find((item) => item.clipId === targetClipId) ?? null;
+  }, [pollIsLoading, targetClipId, displayedClips]);
+
+  useEffect(() => {
+    if (!matchedTarget || !targetClipId) return;
+    const key = clipKey(matchedTarget.jobId, matchedTarget.clipId);
+    if (consumedTargetRef.current === key) return;
+    consumedTargetRef.current = key;
+
+    const frame = requestAnimationFrame(() => {
+      setSelectedIds((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      setStatusMsg(
+        `Highlighted clip "${matchedTarget.title || matchedTarget.clipId}" from Live Console.`,
+      );
+      const el = clipCardRefs.current[key];
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus({ preventScroll: true });
+
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("clipId");
+      setSearchParams(nextParams, { replace: true });
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [matchedTarget, targetClipId, searchParams, setSearchParams]);
+
+  const waitingForDeepLinkedClip =
+    Boolean(targetClipId) && !pollIsLoading && !matchedTarget;
+  const activeStatusMsg =
+    statusMsg ||
+    (waitingForDeepLinkedClip
+      ? `Waiting for clip "${targetClipId}" to finish processing… The inbox refreshes automatically.`
+      : "");
+
   if (pollIsLoading) {
     return (
       <div className="p-10 text-sm text-fg-muted" role="status">
@@ -150,18 +208,16 @@ export function InboxPage() {
     );
   }
 
-  // Use polled data if available, fall back to manual load state
-  const displayedClips = pollData?.clips ?? clips;
-
   return (
     <div className="max-w-6xl mx-auto px-6 py-6 text-left w-full box-border space-y-6">
       <PageHeader
         title="Inbox"
         subtitle="Review ready clips generated from your source videos."
         actions={
-          clips.length > 0 && selectedIds.length > 0 && (
+          displayedClips.length > 0 &&
+          effectiveSelectedIds.length > 0 && (
             <button type="button" onClick={selectAll} className="btn-secondary">
-              {selectedIds.length === clips.length
+              {effectiveSelectedIds.length === displayedClips.length
                 ? "Deselect All"
                 : "Select All"}
             </button>
@@ -175,9 +231,9 @@ export function InboxPage() {
         </div>
       )}
 
-      {statusMsg && !errorMsg && (
+      {activeStatusMsg && !errorMsg && (
         <div className="notice ok" role="status" style={{ maxWidth: "none" }}>
-          {statusMsg}
+          {activeStatusMsg}
         </div>
       )}
 
@@ -188,22 +244,20 @@ export function InboxPage() {
               ? `Could not refresh the inbox: ${loadError}`
               : `Could not load inbox: ${loadError}`}
           </p>
-          {/* Polling-driven auto-retry: usePoll keeps retrying; reload() re-fetches immediately */}
-          {loadError && (
-            <button
-              type="button"
-              className="btn-secondary mt-2"
-              onClick={() => {
-                void reload();
-              }}
-            >
-              Retry inbox
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn-secondary mt-2"
+            onClick={() => {
+              void reload();
+            }}
+          >
+            Retry inbox
+          </button>
         </div>
       )}
 
-      {displayedClips.length === 0 && loadError ? null : displayedClips.length === 0 ? (
+      {displayedClips.length === 0 && loadError ? null : displayedClips.length ===
+        0 ? (
         <EmptyState
           title="Inbox is empty"
           action={
@@ -223,33 +277,28 @@ export function InboxPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-24">
           {displayedClips.map((item) => {
             const key = clipKey(item.jobId, item.clipId);
-            const isSelected = selectedIds.includes(key);
+            const isSelected = effectiveSelectedIds.includes(key);
             const durationSec = Math.round(
               item.duration || (item.end ?? item.start) - item.start,
             );
-            const thumbUrl = clipThumbUrl(item);
             const downloadUrl = clipDownloadUrl(item);
 
             return (
               <article
                 key={key}
+                ref={(el) => {
+                  clipCardRefs.current[key] = el;
+                }}
                 aria-label={item.title || "Clip"}
                 className={`bg-surface-2 border-2 rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:border-primary-500 focus-visible:outline-none ${
                   isSelected ? "border-primary-500" : "border-line"
                 }`}
                 tabIndex={0}
               >
-                <div className="relative h-44 bg-black">
-                  {thumbUrl && (
-                    <img
-                      src={thumbUrl}
-                      alt={item.title || "Clip thumbnail"}
-                      className="w-full h-full object-cover opacity-85"
-                      onError={(e) => {
-                        e.currentTarget.style.display = "none";
-                      }}
-                    />
-                  )}
+                <ClipMediaPreview
+                  item={item}
+                  onOpenModal={(c) => setPreviewClip(c)}
+                >
                   <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
                     <button
                       type="button"
@@ -285,7 +334,7 @@ export function InboxPage() {
                       →
                     </button>
                   </div>
-                </div>
+                </ClipMediaPreview>
 
                 <div className="p-4 flex flex-col flex-1 justify-between">
                   <div>
@@ -307,7 +356,10 @@ export function InboxPage() {
                         {clipScore(item)}
                       </Badge>
                     </div>
-                    <h3 className="text-base font-semibold text-fg leading-snug">
+                    <h3
+                      onClick={() => setPreviewClip(item)}
+                      className="text-base font-semibold text-fg leading-snug cursor-pointer hover:text-primary-400 transition-colors"
+                    >
                       {item.title || "Untitled Clip"}
                     </h3>
                   </div>
@@ -341,11 +393,11 @@ export function InboxPage() {
         </div>
       )}
 
-      {selectedIds.length > 0 && (
+      {effectiveSelectedIds.length > 0 && (
         <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-surface-1 border border-line text-fg px-6 py-3 rounded-full flex items-center gap-6 z-50">
           <span className="text-sm font-medium">
-            {selectedIds.length} clip{selectedIds.length > 1 ? "s" : ""}{" "}
-            selected
+            {effectiveSelectedIds.length} clip
+            {effectiveSelectedIds.length > 1 ? "s" : ""} selected
           </span>
           <div className="flex items-center gap-3">
             <button
@@ -399,6 +451,14 @@ export function InboxPage() {
           }}
         />
       )}
+
+      <ClipDetailModal
+        item={previewClip}
+        onClose={() => setPreviewClip(null)}
+        onPost={(clip) => setPostTargets([clip])}
+        onReject={(clip) => void handleAction(clip.jobId, clip.clipId, "reject")}
+        onCopySaved={() => reload()}
+      />
     </div>
   );
 }

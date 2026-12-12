@@ -4,9 +4,25 @@ interface PreviewProps {
   look: ClipLook;
   cover?: string;
   words: string;
+  aspectRatio?: "9:16" | "1:1" | "16:9" | "4:5";
 }
 
-export function ClipPreview({ look, cover, words }: PreviewProps) {
+function aspectRatioClass(ratio?: "9:16" | "1:1" | "16:9" | "4:5"): string {
+  switch (ratio) {
+    case "9:16":
+      return "aspect-9/16";
+    case "1:1":
+      return "aspect-square";
+    case "16:9":
+      return "aspect-video";
+    case "4:5":
+      return "aspect-[4/5]";
+    default:
+      return "aspect-9/16";
+  }
+}
+
+export function ClipPreview({ look, cover, words, aspectRatio = "9:16" }: PreviewProps) {
   const geo = geometryFor(look.look.layout);
   const shown = previewWords(words, look.look.cap.per, look.look.cap.upper);
   const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
@@ -14,7 +30,7 @@ export function ClipPreview({ look, cover, words }: PreviewProps) {
 
   return (
     <div
-      className="relative mx-auto aspect-9/16 w-full max-w-55 overflow-hidden rounded-lg border border-line bg-black @container-size"
+      className={`relative mx-auto w-full max-w-55 overflow-hidden rounded-lg border border-line bg-black @container-size ${aspectRatioClass(aspectRatio)}`}
       aria-label={`Preview: ${look.template} captions, ${look.look.layout} layout`}
     >
       {cover && !geo.fill && (

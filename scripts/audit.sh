@@ -459,8 +459,10 @@ check_routes() {
     local browser="${CHROMIUM_PATH:-}"
     if [[ -z "$browser" ]]; then
         local candidate found
-        for candidate in chromium chromium-browser google-chrome google-chrome-stable chrome msedge microsoft-edge \
-            /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome \
+        # Prefer a real Chrome/Chromium over Ubuntu's chromium-browser snap
+        # stub, which exits immediately when the snap is unavailable (CI).
+        for candidate in google-chrome-stable google-chrome chromium chrome msedge microsoft-edge chromium-browser \
+            /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser \
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
             "/c/Program Files/Google/Chrome/Application/chrome.exe" \
             "/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \

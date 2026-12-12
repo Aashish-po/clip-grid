@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("../src/", import.meta.url).pathname.replace(/^\//, "");
+const ROOT = fileURLToPath(new URL("../src", import.meta.url));
 const MAP = [
   ["#070a08", "bg"],
   ["#0a0d0b", "surface-1"],
@@ -35,7 +36,7 @@ function walk(dir) {
 }
 
 for (const file of walk(ROOT)) {
-  if (file.includes("/styles/")) continue;
+  if (file.includes(`${sep}styles${sep}`)) continue;
   let src = readFileSync(file, "utf8");
   const orig = src;
   for (const [hex, tok] of MAP) {

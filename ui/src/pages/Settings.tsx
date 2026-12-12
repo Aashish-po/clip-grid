@@ -4,6 +4,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  ExternalLink,
+  RefreshCw,
   Settings as SettingsIcon,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
@@ -15,14 +17,9 @@ import {
 import { AIUsageSummaryCard } from "../components/AIUsageSummaryCard";
 import "../styles/settings.css";
 
-/*------------------------------------------------------------------ types
-   Shapes mirror app/server.py: GET/PUT /api/ai, POST /api/ai/models,
-   POST /api/ai/test, GET/PUT /api/apps.*/
-
 interface AiProviderOption {
   id: string;
   label: string;
-  /** Example/default model for the provider (a string, despite the name). */
   models: string;
 }
 
@@ -61,6 +58,14 @@ interface AppInfo {
 
 type AppsState = Record<string, AppInfo>;
 
+interface UserSettingsState {
+  discord_webhook?: string;
+  custom_webhook?: string;
+  telegram_token?: string;
+  telegram_chat?: string;
+  webhook_events?: string[];
+}
+
 interface TestResult {
   ok: boolean;
   model: string;
@@ -75,7 +80,6 @@ type Load<T> =
 
 type Message = { tone: "ok" | "error"; text: string } | null;
 
-// Mirrors app/ai.py NO_KEY and app/accounts.py PLATFORM_NAMES.
 const NO_KEY = new Set(["ollama", "lmstudio", "custom"]);
 const PLATFORM_LABEL: Record<string, string> = {
   youtube: "YouTube",
@@ -83,52 +87,180 @@ const PLATFORM_LABEL: Record<string, string> = {
   tiktok: "TikTok",
 };
 
+interface PlatformStep {
+  text: string;
+  linkUrl?: string;
+  linkLabel?: string;
+}
+
 const PLATFORM_SETUP: Record<
   string,
   {
     description: string;
     consoleUrl: string;
     consoleName: string;
-    steps: string[];
-    guide?: string;
-    accessNote?: string;
+    consoleLinkLabel: string;
+    docsUrl: string;
+    docsLinkLabel: string;
+    steps: PlatformStep[];
+    notes: string[];
   }
 > = {
   youtube: {
-    description: "Post clips to your channel as Shorts.",
+    description: "Publish rendered 9:16 clips directly to YouTube Shorts.",
     consoleUrl: "https://console.cloud.google.com/apis/credentials",
-    consoleName: "Google Cloud",
+    consoleName: "Google Cloud Console",
+    consoleLinkLabel: "Open Google Cloud Console",
+    docsUrl: "https://developers.google.com/youtube/v3/guides/authentication",
+    docsLinkLabel: "YouTube authorisation guide",
     steps: [
-      "Create a project and enable YouTube Data API v3.",
-      "Create an OAuth client ID for a Web application.",
-      "Add the redirect address below under Authorised redirect URIs.",
-      "Paste the client ID and client secret here.",
+      {
+        text: "Open Google Cloud Console, then create a project just for ClipGrid (project picker at the top → New Project, name it ClipGrid). A project only holds ClipGrid's sign-in app — it is not your YouTube channel.",
+        linkUrl: "https://console.cloud.google.com/",
+        linkLabel: "Google Cloud Console",
+      },
+      {
+        text: "In APIs & Services → Library, search for YouTube Data API v3, open it, and click Enable.",
+        linkUrl:
+          "https://console.cloud.google.com/apis/library/youtube.googleapis.com",
+        linkLabel: "Enable YouTube Data API v3",
+      },
+      {
+        text: "Go to APIs & Services → OAuth consent screen. Choose External (unless this is a Google Workspace account), then enter the app name ClipGrid, your support email, and a developer contact email, and save.",
+        linkUrl: "https://console.cloud.google.com/apis/credentials/consent",
+        linkLabel: "OAuth consent screen",
+      },
+      {
+        text: "On the consent screen's Scopes (Data Access) step, add both permissions ClipGrid requests — https://www.googleapis.com/auth/youtube.upload and https://www.googleapis.com/auth/youtube.readonly — then save.",
+      },
+      {
+        text: "Still on the consent screen, under Audience → Test users, add the Google account(s) that will connect a channel while the app is in Testing, then save.",
+        linkUrl: "https://console.cloud.google.com/apis/credentials/consent",
+        linkLabel: "Add test users",
+      },
+      {
+        text: "Go to APIs & Services → Credentials → Create Credentials → OAuth client ID. Choose Web application and name it ClipGrid.",
+        linkUrl: "https://console.cloud.google.com/apis/credentials",
+        linkLabel: "Credentials",
+      },
+      {
+        text: "Under Authorised redirect URIs, click Add URI, paste the exact redirect URI shown below (use the Copy button — scheme, host, port and path must match, with no trailing slash), then click Create.",
+      },
+      {
+        text: "Copy the Client ID and Client Secret Google shows, paste them into the fields below, and click Save credentials. The card should change to “Configured”.",
+      },
+      {
+        text: "Click Connect YouTube, sign in with the Google account that owns the YouTube channel you want to post to, review the upload and view permissions, and click Allow.",
+      },
+      {
+        text: "You are returned to ClipGrid with the channel connected. Assign the channel to a creator (or choose it when posting a clip) and ClipGrid can publish Shorts to it.",
+      },
+    ],
+    notes: [
+      "The Google account you connect must already have a YouTube channel — ClipGrid cannot connect an account with no channel.",
+      "While Google still lists the app as Testing, only the test users from step 5 can connect, and their access can expire after 7 days. Reconnect then, or publish/verify the app with Google for permanent access.",
+      "Until Google verifies the app, the sign-in screen may show an “unverified app” warning. Continue only for your own ClipGrid app (Advanced → Go to ClipGrid).",
     ],
   },
   instagram: {
-    description:
-      "Post clips as Reels. Needs a Creator or Business account linked to a Facebook Page.",
+    description: "Publish clips as Instagram Reels via Facebook Login for Business.",
     consoleUrl: "https://developers.facebook.com/apps",
     consoleName: "Meta for Developers",
-    guide: "To let people connect Instagram, register this server once with",
+    consoleLinkLabel: "Open Meta for Developers",
+    docsUrl:
+      "https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business",
+    docsLinkLabel: "Facebook Login for Business guide",
     steps: [
-      "Create a Business app with the Manage messaging & content on Instagram use case.",
-      "Under Facebook Login for Business → Configurations, create a User access token configuration with instagram_basic, instagram_content_publish, pages_read_engagement, and pages_show_list (needed to find linked Pages).",
-      "Under Facebook Login for Business → Settings, add the redirect address below as a valid OAuth redirect URI.",
-      "Paste your app ID, app secret, and configuration ID here.",
+      {
+        text: "Before you start: turn your Instagram account into a Creator or Business (professional) account, and link it to exactly one Facebook Page. ClipGrid connects the Instagram account linked to the Page you select.",
+        linkUrl: "https://business.facebook.com/",
+        linkLabel: "Meta Business Suite",
+      },
+      {
+        text: "Open Meta for Developers, sign in with the Facebook account that manages your Page, then go to My Apps → Create App.",
+        linkUrl: "https://developers.facebook.com/apps",
+        linkLabel: "Meta for Developers",
+      },
+      {
+        text: "Choose a Business-type app (or a use case that supports Facebook Login for Business), name it ClipGrid, add your contact email, and create the app.",
+      },
+      {
+        text: "In the app dashboard, add the Facebook Login for Business product if it is not already there, so you can create a login configuration.",
+      },
+      {
+        text: "Open Facebook Login for Business → Configurations → Create configuration. Choose User access token, select the Instagram account and Facebook Page from step 1 as the assets, add the permissions instagram_basic, instagram_content_publish and pages_show_list, then click Create.",
+      },
+      {
+        text: "In that configuration / Facebook Login settings, add the exact HTTPS redirect URI shown below under Redirect URL / Valid OAuth Redirect URIs, then save. It must begin with https:// — sign-in will not work on an http://127.0.0.1 address.",
+      },
+      {
+        text: "Copy the three values ClipGrid needs: the App ID and App Secret (App settings → Basic), and the numeric Configuration ID from step 5.",
+      },
+      {
+        text: "Paste them below — Instagram app ID, Instagram app secret, and Login Configuration ID — and click Save credentials. The card should change to “Configured”.",
+      },
+      {
+        text: "Click Connect Instagram, sign in with Facebook, choose the business portfolio, Page and Instagram account from step 1, grant the requested permissions, and continue.",
+      },
+      {
+        text: "You are returned to ClipGrid with the Instagram account connected. Assign it to a creator (or choose it when posting a clip) — ClipGrid publishes Reels for the Page-linked account.",
+      },
     ],
-    accessNote:
-      "Leave the Meta app in Development mode until Meta approves it. While it is in Development mode, only people with a role on the app can connect. Switch the app to Live in Meta for Developers after approval.",
+    notes: [
+      "ClipGrid needs a public HTTPS address (CLIPGRID_PUBLIC_URL=https://your-domain) because Meta fetches each clip from ClipGrid over HTTPS. A localhost address cannot publish Reels.",
+      "If more than one Instagram account is linked to your Pages, limit the configuration to the one Page/account you want to connect, then try again.",
+      "In Development mode only people with a role on the Meta app can connect. For other people's accounts to connect, Meta App Review (Advanced Access) and Live mode are required.",
+    ],
   },
   tiktok: {
-    description: "Publish clips to your TikTok account.",
+    description: "Publish vertical clips directly to your TikTok profile.",
     consoleUrl: "https://developers.tiktok.com/apps",
     consoleName: "TikTok for Developers",
+    consoleLinkLabel: "Open TikTok for Developers",
+    docsUrl:
+      "https://developers.tiktok.com/docs/en/getting-started-create-an-app",
+    docsLinkLabel: "Register your app guide",
     steps: [
-      "Create an app in TikTok for Developers.",
-      "Add Login Kit and Content Posting API to your app.",
-      "Register the redirect address below in your app settings.",
-      "Paste your client key and client secret here.",
+      {
+        text: "Open TikTok for Developers, sign up or log in with a developer account, then go to Manage apps.",
+        linkUrl: "https://developers.tiktok.com/apps",
+        linkLabel: "Manage apps",
+      },
+      {
+        text: "Click Connect an app. Choose your organisation as the app owner if asked, name the app ClipGrid, and save.",
+      },
+      {
+        text: "In App details, select Web as an intended platform and enter ClipGrid's public website URL (the https:// origin of this site). TikTok may ask you to verify URL ownership before review.",
+      },
+      {
+        text: "Fill in Basic information: an app icon (1024 × 1024), a category, and a description. Users see the name, icon and description on TikTok's authorisation screen.",
+      },
+      {
+        text: "In Products, click Add products and add both Login Kit and Content Posting API, then open each product's settings to configure them.",
+        linkUrl:
+          "https://developers.tiktok.com/docs/en/getting-started-create-an-app",
+        linkLabel: "Add products guide",
+      },
+      {
+        text: "In the Login Kit settings, add the exact redirect URI shown below as the Web redirect URI (a static https:// address with no query string), and save.",
+      },
+      {
+        text: "In the Content Posting API settings, enable Direct Post, and in the app's Scopes section add user.info.basic and video.publish — the two permissions ClipGrid requests.",
+      },
+      {
+        text: "Complete App review: explain that ClipGrid posts clips its owner rendered and approved, upload a demo video showing connecting and posting, click Save, then Submit for review.",
+      },
+      {
+        text: "Copy the Client Key and Client Secret from App details → Credentials, paste them below, and click Save credentials. The card should change to “Configured”.",
+      },
+      {
+        text: "Click Connect TikTok, log in with the TikTok account you want to post to, review the profile and posting permissions, and allow them. You are returned to ClipGrid connected.",
+      },
+    ],
+    notes: [
+      "Until TikTok approves your app, unaudited apps can only post privately — ClipGrid will post as “Only me” in the meantime and tell you.",
+      "The redirect URI must match character-for-character, including https:// and any port. If you change ClipGrid's public address later, update it in TikTok too and save.",
+      "TikTok may require URL verification and app review before production (public) posting is allowed.",
     ],
   },
 };
@@ -145,18 +277,6 @@ const errText = (err: unknown, fallback: string) =>
 
 function aiProviderErrorText(err: unknown, fallback: string): string {
   const detail = errText(err, "unknown error");
-  const normalized = detail.toLowerCase();
-  if (
-    normalized.includes("client_not_allowed") ||
-    normalized.includes("third-party chat") ||
-    normalized.includes("third-party clients") ||
-    normalized.includes("第三方聊天客户端")
-  ) {
-    return "This provider blocks direct API requests from third-party apps like ClipGrid. Use an endpoint that allows direct API access; changing the protocol cannot override the provider’s access rules.";
-  }
-  if (normalized.includes("chat_completions_disabled")) {
-    return "This endpoint has disabled Chat Completions. Choose OpenAI Responses only if this endpoint supports it, then try again.";
-  }
   return `${fallback}: ${detail}`;
 }
 
@@ -225,6 +345,79 @@ function LoadError({
   );
 }
 
+/*------------------------------------------------------------ System Update*/
+
+function SystemUpdateCard() {
+  const [version, setVersion] = useState<{ commit: string; branch: string } | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [message, setMessage] = useState<Message>(null);
+
+  useEffect(() => {
+    void apiFetch<{ commit: string; branch: string }>("/api/system/version")
+      .then(setVersion)
+      .catch(() => {});
+  }, []);
+
+  const handleUpdate = async () => {
+    if (updating) return;
+    setUpdating(true);
+    setMessage(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; updated: boolean; message: string }>(
+        "/api/system/update",
+        { method: "POST" },
+      );
+      setMessage({
+        tone: "ok",
+        text: res.updated
+          ? `${res.message} Restart ClipGrid to load backend updates.`
+          : "ClipGrid is already on the latest version.",
+      });
+      const nextVer = await apiFetch<{ commit: string; branch: string }>("/api/system/version");
+      setVersion(nextVer);
+    } catch (err: unknown) {
+      setMessage({
+        tone: "error",
+        text: errText(err, "Could not update ClipGrid."),
+      });
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  return (
+    <section className="card stack" aria-labelledby="update-title">
+      <div className="row-between-wrap gap-3">
+        <div>
+          <h2 id="update-title" className="card-title">
+            ClipGrid Updates
+          </h2>
+          <p className="muted small">
+            Pull the latest ClipGrid release from Git and install updated dependencies.
+          </p>
+        </div>
+        <div className="row-wrap gap-3">
+          {version && (
+            <span className="chip mono">
+              {version.branch} @ {version.commit}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={updating}
+            onClick={() => void handleUpdate()}
+          >
+            <RefreshCw size={14} className={updating ? "animate-spin" : ""} />
+            {updating ? "Updating…" : "Update ClipGrid"}
+          </button>
+        </div>
+      </div>
+      <Notice message={message} />
+    </section>
+  );
+}
+
 /*------------------------------------------------------------ AI provider*/
 
 function AiProviderCard({
@@ -258,25 +451,18 @@ function AiProviderCard({
   const [message, setMessage] = useState<Message>(null);
   const [connectionVerified, setConnectionVerified] = useState(false);
 
-  // Per-task model routing + fallback models
   const [taskRouting, setTaskRouting] = useState<TaskRoutingMap>(
     state.task_routing ?? {},
   );
   const [fallbackModels, setFallbackModels] = useState<TaskRoutingMap>(
     state.fallback_models ?? {},
   );
-  // Refresh key for AIUsageSummaryCard
   const [usageRefreshKey, setUsageRefreshKey] = useState<number>(0);
 
   const savedForThis = provider === state.provider;
   const keyOnFile = savedForThis && state.has_key;
   const needsKey = !NO_KEY.has(provider);
   const protocolOption = state.protocols?.find((p) => p.id === protocol);
-  const keyHelp = keyOnFile
-    ? "Leave blank to keep the saved key."
-    : needsKey
-      ? "Required to connect. Stored locally in data/ai.json."
-      : "Only needed if your custom endpoint requires authentication. Stored locally in data/ai.json.";
   const modelList = parseModels(models);
 
   const keyMissing = needsKey && !key.trim() && !keyOnFile;
@@ -288,9 +474,6 @@ function AiProviderCard({
   const baseError = baseTouched && baseInvalid;
   const keyError = keyTouched && keyMissing;
   const modelsError = modelsTouched && modelsMissing;
-  const baseErrorText = baseMissing
-    ? "Enter a base URL for this provider."
-    : "Use HTTPS for remote endpoints. HTTP is allowed only for localhost or a loopback IP.";
   const canAttemptSubmit = !!provider && busy === null;
   const canAttemptFetch = !!provider && !keyMissing && busy === null;
 
@@ -367,15 +550,11 @@ function AiProviderCard({
       return false;
     }
     if (baseInvalid) {
-      focusBaseUrlError();
+      setBaseTouched(true);
+      setTimeout(() => baseUrlRef.current?.focus(), 0);
       return false;
     }
     return true;
-  };
-
-  const focusBaseUrlError = () => {
-    setBaseTouched(true);
-    setTimeout(() => document.getElementById("ai-base-url")?.focus(), 0);
   };
 
   const preserveBaseUrlFocus = (event: MouseEvent<HTMLButtonElement>) => {
@@ -389,12 +568,10 @@ function AiProviderCard({
     if (!canAttemptSubmit || !validateConfiguration()) return;
     setBusy("save");
     setMessage(null);
-    if (await save()) setMessage({ tone: "ok", text: "Provider saved." });
+    if (await save()) setMessage({ tone: "ok", text: "AI provider settings saved." });
     setBusy(null);
   };
 
-  // Save first, then test the saved config. POST /api/ai/test with an empty
-  // body tests what is actually stored.
   const handleTest = async () => {
     if (!canAttemptSubmit || !validateConfiguration()) return;
     setBusy("test");
@@ -410,18 +587,14 @@ function AiProviderCard({
           result.ok && result.ok_result
             ? {
                 tone: "ok",
-                text: `Connection works. Model: ${result.model || "default"}.`,
+                text: `Connected successfully using ${result.model || "default"}.`,
               }
             : {
                 tone: "error",
-                text:
-                  result.error ||
-                  "Saved, but the provider didn't confirm the connection.",
+                text: result.error || "Saved, but the test probe failed.",
               },
         );
         setConnectionVerified(result.ok && result.ok_result);
-
-        // Re-fetch /api/ai/usage so the probe call's tokens & latency appear immediately
         setUsageRefreshKey((prev) => prev + 1);
       } catch (err: unknown) {
         setMessage({
@@ -437,7 +610,8 @@ function AiProviderCard({
   const handleFetchModels = async () => {
     if (!canAttemptFetch) return;
     if (baseInvalid) {
-      focusBaseUrlError();
+      setBaseTouched(true);
+      baseUrlRef.current?.focus();
       return;
     }
     setBusy("fetch");
@@ -456,13 +630,13 @@ function AiProviderCard({
       setFetched(list);
       setMessage(
         list.length
-          ? { tone: "ok", text: `Found ${list.length} models.` }
-          : { tone: "error", text: "The provider returned no models." },
+          ? { tone: "ok", text: `Loaded ${list.length} models from endpoint.` }
+          : { tone: "error", text: "Endpoint returned an empty model list." },
       );
     } catch (err: unknown) {
       setMessage({
         tone: "error",
-        text: aiProviderErrorText(err, "Couldn’t fetch models"),
+        text: aiProviderErrorText(err, "Could not fetch models"),
       });
     } finally {
       setBusy(null);
@@ -475,31 +649,18 @@ function AiProviderCard({
 
   return (
     <section className="card stack ai-provider-card" aria-labelledby="ai-title">
-      <div className="row between wrap">
+      <div className="row-between-wrap gap-3">
         <div>
           <h2 id="ai-title" className="card-title">
-            AI provider
+            AI Provider &amp; Models
           </h2>
           <p className="muted small">
-            Connect the service ClipGrid uses for clip scoring and captions.
+            Configure the LLM used to score viral moments, generate titles, descriptions, hooks, and hashtags.
           </p>
         </div>
         <div className="status-line">
-          <span
-            className={`chip${connectionVerified ? " ok" : ""}`}
-            aria-label={
-              connectionVerified
-                ? "Connection verified"
-                : state.ready
-                  ? "Settings saved, not tested"
-                  : "Not configured"
-            }
-          >
-            {connectionVerified
-              ? "Verified"
-              : state.ready
-                ? "Saved"
-                : "Not configured"}
+          <span className={`chip${connectionVerified ? " ok" : ""}`}>
+            {connectionVerified ? "Verified" : state.ready ? "Saved" : "Not configured"}
           </span>
           {state.ready && state.model && (
             <span className="muted small mono">{state.model}</span>
@@ -512,13 +673,6 @@ function AiProviderCard({
         onSubmit={(e) => void handleSave(e)}
         noValidate
       >
-        <div className="ai-section-heading">
-          <h3>Connection</h3>
-          <p>
-            Choose a built-in provider or enter a custom endpoint. For custom
-            endpoints, confirm the provider allows third-party API access.
-          </p>
-        </div>
         <div className="form-grid ai-connection-fields">
           <div className="field">
             <label htmlFor="ai-provider">Provider</label>
@@ -535,18 +689,17 @@ function AiProviderCard({
               ))}
             </select>
             <span className="field-hint">
-              Select a built-in service or choose Custom API endpoint.
+              Built-in cloud/local provider or Custom API endpoint for any OpenAI/Anthropic-compatible gateway.
             </span>
           </div>
 
           {provider === "custom" && supportsApiProtocols && (
             <div className="field">
-              <label htmlFor="ai-protocol">API protocol</label>
+              <label htmlFor="ai-protocol">API Protocol</label>
               <select
                 id="ai-protocol"
                 className="input"
                 value={protocol}
-                aria-describedby="ai-protocol-help"
                 onChange={(e) => {
                   setProtocol(e.target.value);
                   setConnectionVerified(false);
@@ -558,8 +711,8 @@ function AiProviderCard({
                   </option>
                 ))}
               </select>
-              <span id="ai-protocol-help" className="field-hint">
-                Choose the API format supported by your endpoint.
+              <span className="field-hint">
+                Wire format expected by your custom endpoint (/chat/completions, /responses, /messages, or Gemini).
               </span>
             </div>
           )}
@@ -567,7 +720,7 @@ function AiProviderCard({
           {(needsKey || provider === "custom") && (
             <div className="field">
               <label htmlFor="ai-key">
-                API key{needsKey ? "" : " (optional)"}
+                API Key{needsKey ? "" : " (optional)"}
               </label>
               <input
                 id="ai-key"
@@ -579,9 +732,6 @@ function AiProviderCard({
                 value={key}
                 required={needsKey && !keyOnFile}
                 aria-invalid={keyError}
-                aria-describedby={
-                  keyError ? "ai-key-help ai-key-error" : "ai-key-help"
-                }
                 onChange={(e) => {
                   setKey(e.target.value);
                   setConnectionVerified(false);
@@ -589,16 +739,16 @@ function AiProviderCard({
                 onBlur={() => setKeyTouched(true)}
                 placeholder={
                   keyOnFile
-                    ? `Saved (ends in ${state.key_hint})`
+                    ? `Saved (ends in ${state.key_hint}) — paste new key to replace`
                     : "Paste your API key"
                 }
               />
-              <span id="ai-key-help" className="field-hint">
-                {keyHelp}
+              <span className="field-hint">
+                Stored encrypted in your local OS credential store. Leave blank to keep the existing key.
               </span>
               {keyError && (
-                <span id="ai-key-error" className="field-hint error">
-                  Enter an API key before saving this provider.
+                <span className="field-hint error">
+                  Enter an API key for this provider.
                 </span>
               )}
             </div>
@@ -616,68 +766,35 @@ function AiProviderCard({
                 value={baseUrl}
                 required={baseRequired}
                 aria-invalid={baseError}
-                aria-describedby={
-                  baseError
-                    ? "ai-base-url-help ai-base-url-error"
-                    : "ai-base-url-help"
-                }
                 onChange={(e) => {
                   setBaseUrl(e.target.value);
                   setConnectionVerified(false);
                 }}
                 onBlur={() => setBaseTouched(true)}
                 placeholder={
-                  provider === "custom"
-                    ? (protocolOption?.base_url_example ??
-                      "https://api.example.com/v1")
-                    : "https://your-host/openai/deployments/your-model"
+                  protocolOption?.base_url_example ?? "https://api.example.com/v1"
                 }
               />
-              <span
-                id="ai-base-url-help"
-                className="field-hint"
-                aria-live="polite"
-              >
-                {provider === "custom"
-                  ? (protocolOption?.base_url_hint ??
-                    "Use the API base URL. ClipGrid adds /models when fetching models and /chat/completions when using the model.")
-                  : "OpenAI-compatible endpoint."}
+              <span className="field-hint">
+                Root API URL (usually ending in /v1). ClipGrid appends /models and /chat/completions automatically.
               </span>
               {baseError && (
-                <span
-                  id="ai-base-url-error"
-                  className="field-hint error"
-                  role="alert"
-                >
-                  {baseErrorText}
+                <span className="field-hint error" role="alert">
+                  {baseMissing
+                    ? "Enter a base URL."
+                    : "Use HTTPS for remote endpoints (HTTP is allowed on localhost/127.0.0.1)."}
                 </span>
               )}
             </div>
           )}
         </div>
 
-        {provider === "custom" && (
-          <aside className="ai-endpoint-note">
-            <strong>Data sent to this endpoint</strong>
-            <p>
-              ClipGrid’s server sends prompts and clip data to this service;
-              your browser does not contact the provider directly. Use HTTPS for
-              remote endpoints. Some services also restrict API access to
-              approved clients, which changing the protocol cannot bypass.
-            </p>
-          </aside>
-        )}
-
         <div className="ai-models-section">
-          <div className="ai-section-heading">
-            <h3>Models</h3>
-            <p>Choose which model ClipGrid should use.</p>
-          </div>
           <div className="field">
             <label htmlFor="ai-models">
               Model IDs{provider === "ollama" ? " (optional)" : ""}
             </label>
-            <div className="row ai-model-input">
+            <div className="row ai-model-input gap-2">
               <input
                 id="ai-models"
                 ref={modelInputRef}
@@ -687,17 +804,12 @@ function AiProviderCard({
                 value={models}
                 required={provider !== "ollama"}
                 aria-invalid={modelsError}
-                aria-describedby={
-                  modelsError
-                    ? "ai-models-help ai-models-error"
-                    : "ai-models-help"
-                }
                 onChange={(e) => {
                   setModels(e.target.value);
                   setConnectionVerified(false);
                 }}
                 onBlur={() => setModelsTouched(true)}
-                placeholder="model-a, model-b"
+                placeholder="gpt-4o-mini, gemini-2.5-flash"
               />
               <button
                 type="button"
@@ -709,22 +821,20 @@ function AiProviderCard({
                 {busy === "fetch" ? "Fetching…" : "Fetch models"}
               </button>
             </div>
-            <span id="ai-models-help" className="field-hint">
-              {modelsMissing
-                ? "Enter at least one model ID, or fetch the list from your provider."
-                : "Enter comma-separated model IDs, or fetch the list from your provider. The first model is used by default."}
+            <span className="field-hint">
+              Comma-separated fallback chain tried left-to-right. Click Fetch models to inspect available IDs from your provider.
             </span>
             {modelsError && (
-              <span id="ai-models-error" className="field-hint error">
-                Add a model before saving this provider.
+              <span className="field-hint error">
+                Add at least one model ID.
               </span>
             )}
           </div>
 
           {fetched.length > 0 && (
             <div className="subcard">
-              <div className="row between wrap">
-                <span className="field-label">Available models</span>
+              <div className="row-between-wrap gap-3">
+                <span className="field-label">Available models (click to toggle)</span>
                 <input
                   className="input"
                   style={{ maxWidth: 220 }}
@@ -748,19 +858,13 @@ function AiProviderCard({
                   </button>
                 ))}
               </div>
-              {matches.length > visible.length && (
-                <span className="field-hint">
-                  Showing {visible.length} of {matches.length}. Type to narrow
-                  the list.
-                </span>
-              )}
             </div>
           )}
         </div>
 
         <Notice message={message} />
 
-        <div className="row end wrap">
+        <div className="row flex-wrap justify-end gap-3">
           <button
             type="button"
             className="btn-secondary"
@@ -862,152 +966,104 @@ function PlatformCard({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      setMessage({
-        tone: "error",
-        text: "Couldn’t copy. Select the address and copy it manually.",
-      });
+      setMessage({ tone: "error", text: "Could not copy redirect URI." });
     }
   };
 
   return (
     <article className={`subcard platform-card${expanded ? " expanded" : ""}`}>
       <header className="platform-header">
-        <div
-          className={`platform-logo ${platform}`}
-          aria-label={`${label} logo`}
-          role="img"
-        >
-          {platform === "youtube" && (
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="var(--brand-youtube)"
-                d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8Z"
-              />
-              <path
-                fill="var(--text-primary)"
-                d="m9.6 15.6 6.2-3.6-6.2-3.6v7.2Z"
-              />
-            </svg>
-          )}
-          {platform === "instagram" && (
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect
-                x="3"
-                y="3"
-                width="18"
-                height="18"
-                rx="5"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              />
-              <circle
-                cx="12"
-                cy="12"
-                r="4"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              />
-              <circle cx="18" cy="6" r="1.2" fill="currentColor" />
-            </svg>
-          )}
-          {platform === "tiktok" && (
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="var(--brand-tiktok-cyan)"
-                transform="translate(-.55 .3)"
-                d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.73 4.17 1.1 1.1 2.65 1.59 4.17 1.75v4.03c-1.42-.05-2.9-.35-4.2-.96-.57-.26-1.1-.6-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.8-1.36 3.94-1.32 1.93-3.63 3.18-5.97 3.22-1.44.08-2.88-.31-4.11-1.04-2.04-1.22-3.47-3.46-3.69-5.84-.02-.5-.03-1-.01-1.5.19-2.04 1.2-4.01 2.84-5.24 1.86-1.39 4.35-2.01 6.63-1.61.02 1.48-.04 2.96-.04 4.44-.99-.32-2.09-.23-3.01.25-.67.35-1.18.96-1.46 1.66-.24.59-.17 1.25-.16 1.87.25 1.72 1.91 3.16 3.66 3.02 1.16-.01 2.27-.7 2.87-1.69.19-.33.4-.68.41-1.07.1-1.78.06-3.56.07-5.34.01-4.02-.01-8.05.01-12.07z"
-              />
-              <path
-                fill="var(--brand-tiktok-red)"
-                transform="translate(.55 -.2)"
-                d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.73 4.17 1.1 1.1 2.65 1.59 4.17 1.75v4.03c-1.42-.05-2.9-.35-4.2-.96-.57-.26-1.1-.6-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.8-1.36 3.94-1.32 1.93-3.63 3.18-5.97 3.22-1.44.08-2.88-.31-4.11-1.04-2.04-1.22-3.47-3.46-3.69-5.84-.02-.5-.03-1-.01-1.5.19-2.04 1.2-4.01 2.84-5.24 1.86-1.39 4.35-2.01 6.63-1.61.02 1.48-.04 2.96-.04 4.44-.99-.32-2.09-.23-3.01.25-.67.35-1.18.96-1.46 1.66-.24.59-.17 1.25-.16 1.87.25 1.72 1.91 3.16 3.66 3.02 1.16-.01 2.27-.7 2.87-1.69.19-.33.4-.68.41-1.07.1-1.78.06-3.56.07-5.34.01-4.02-.01-8.05.01-12.07z"
-              />
-              <path
-                fill="var(--text-primary)"
-                d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.73 4.17 1.1 1.1 2.65 1.59 4.17 1.75v4.03c-1.42-.05-2.9-.35-4.2-.96-.57-.26-1.1-.6-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.8-1.36 3.94-1.32 1.93-3.63 3.18-5.97 3.22-1.44.08-2.88-.31-4.11-1.04-2.04-1.22-3.47-3.46-3.69-5.84-.02-.5-.03-1-.01-1.5.19-2.04 1.2-4.01 2.84-5.24 1.86-1.39 4.35-2.01 6.63-1.61.02 1.48-.04 2.96-.04 4.44-.99-.32-2.09-.23-3.01.25-.67.35-1.18.96-1.46 1.66-.24.59-.17 1.25-.16 1.87.25 1.72 1.91 3.16 3.66 3.02 1.16-.01 2.27-.7 2.87-1.69.19-.33.4-.68.41-1.07.1-1.78.06-3.56.07-5.34.01-4.02-.01-8.05.01-12.07z"
-              />
-            </svg>
-          )}
-        </div>
         <div className="platform-heading">
           <div className="platform-title-row">
             <h3 className="card-title">{label}</h3>
             <span className={`chip${info.ready ? " ok" : ""}`}>
-              {info.ready ? "Credentials saved" : "Not set up"}
+              {info.ready ? "Configured" : "Not set up"}
             </span>
           </div>
           <p className="muted small">
             {setup?.description ?? `Connect your ${label} account.`}
           </p>
+          {setup && (
+            <p className="platform-console-link">
+              <a href={setup.consoleUrl} target="_blank" rel="noreferrer">
+                {setup.consoleLinkLabel}
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            </p>
+          )}
         </div>
         <button
           type="button"
           className="platform-toggle"
           aria-expanded={expanded}
-          aria-controls={`${platform}-setup`}
           onClick={() => setExpanded((open) => !open)}
         >
           <SettingsIcon size={16} aria-hidden="true" />
           {expanded ? "Close" : info.ready ? "Manage" : "Set up"}
-          <ChevronDown
-            size={16}
-            aria-hidden="true"
-            className="platform-chevron"
-          />
+          <ChevronDown size={16} aria-hidden="true" className="platform-chevron" />
         </button>
       </header>
 
-      <div
-        className="platform-setup"
-        id={`${platform}-setup`}
-        hidden={!expanded}
-      >
-        <p className="platform-guide">
-          {setup?.guide ??
-            `To let people connect ${label}, register this server once with `}
-          {setup && (
-            <a href={setup.consoleUrl} target="_blank" rel="noreferrer">
-              {setup.consoleName}
+      <div className="platform-setup" hidden={!expanded}>
+        {setup && (
+          <p className="platform-guide">
+            Follow these steps in order: create the app on {setup.consoleName},
+            register the redirect URI below, then paste the credentials it
+            shows you into ClipGrid and click Connect {label}. Official guide:{" "}
+            <a href={setup.docsUrl} target="_blank" rel="noreferrer">
+              {setup.docsLinkLabel}
+              <ExternalLink size={12} aria-hidden="true" />
             </a>
-          )}
-          . It takes about five minutes.
-        </p>
-        <ol className="platform-steps">
-          {(
-            setup?.steps ?? [
-              `Create an app in the ${label} developer portal.`,
-              "Configure OAuth for your app.",
-              "Add the redirect address below.",
-              "Enter your app credentials here.",
-            ]
-          ).map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
+            .
+          </p>
+        )}
 
         {platform === "instagram" && !info.https && (
-          <div className="platform-https-warning" role="note">
-            Instagram requires an HTTPS redirect address. Put ClipGrid on an
-            HTTPS domain or tunnel, then set <code>CLIPGRID_PUBLIC_URL</code>{" "}
-            before connecting.
+          <div className="platform-https-warning" role="alert">
+            <strong>Instagram needs a public HTTPS address</strong>
+            <p>
+              ClipGrid is currently reached at an http:// address, so
+              Instagram cannot connect or fetch clips. Set CLIPGRID_PUBLIC_URL
+              to your https:// domain (or tunnel), restart ClipGrid, then use
+              the redirect URI below.
+            </p>
           </div>
         )}
 
-        {setup?.accessNote && (
-          <div className="platform-access-note">
-            <strong>Open to all users</strong>
-            <p>{setup.accessNote}</p>
-            <span className="field-hint">
-              This access setting is managed in Meta for Developers, not in
-              ClipGrid.
-            </span>
-          </div>
+        {setup && (
+          <ol className="platform-steps">
+            {setup.steps.map((step) => (
+              <li key={step.text}>
+                {step.text}
+                {step.linkUrl && step.linkLabel && (
+                  <>
+                    {" "}
+                    <a
+                      className="platform-step-link"
+                      href={step.linkUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {step.linkLabel}
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+
+        {setup && (
+          <ul className="platform-notes">
+            {setup.notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
         )}
 
         <div className="field">
-          <span className="field-label">Authorised redirect URI</span>
+          <span className="field-label">Authorised Redirect URI</span>
           <div className="code-line">
             <code title={info.redirect}>{info.redirect}</code>
             <button
@@ -1015,24 +1071,17 @@ function PlatformCard({
               className="btn-secondary btn-sm"
               onClick={() => void copyRedirect()}
             >
-              {copied ? (
-                <Check size={15} aria-hidden="true" />
-              ) : (
-                <Copy size={15} aria-hidden="true" />
-              )}
+              {copied ? <Check size={15} /> : <Copy size={15} />}
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
           <span className="field-hint">
-            Add this exact address in the developer console. 127.0.0.1 and
-            localhost are different.
+            Register this exact callback URL in your {setup?.consoleName ?? label} app settings.
           </span>
         </div>
 
         <form className="stack" onSubmit={(e) => void handleSave(e)} noValidate>
-          <div
-            className={`platform-fields${platform === "instagram" ? " instagram" : ""}`}
-          >
+          <div className={`platform-fields${platform === "instagram" ? " instagram" : ""}`}>
             <div className="field">
               <label htmlFor={`${platform}-id`}>{info.id_label}</label>
               <input
@@ -1040,16 +1089,10 @@ function PlatformCard({
                 className="input"
                 type="text"
                 autoComplete="off"
-                spellCheck={false}
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
-                placeholder={
-                  info.ready ? "Saved. Enter a new value to replace." : ""
-                }
+                placeholder={info.ready ? "Saved — enter new value to replace" : ""}
               />
-              {info.id_hint && (
-                <span className="field-hint">{info.id_hint}</span>
-              )}
             </div>
             <div className="field">
               <label htmlFor={`${platform}-secret`}>{info.secret_label}</label>
@@ -1058,61 +1101,35 @@ function PlatformCard({
                 className="input"
                 type="password"
                 autoComplete="off"
-                spellCheck={false}
                 value={secret}
                 onChange={(e) => setSecret(e.target.value)}
-                placeholder={
-                  info.ready ? "Saved. Enter a new value to replace." : ""
-                }
+                placeholder={info.ready ? "Saved — enter new value to replace" : ""}
               />
             </div>
             {platform === "instagram" && (
               <div className="field">
                 <label htmlFor={`${platform}-login-config-id`}>
-                  Login configuration ID (Facebook Login for Business)
+                  Login Configuration ID
                 </label>
                 <input
                   id={`${platform}-login-config-id`}
                   className="input"
                   type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  spellCheck={false}
                   value={loginConfigId}
                   onChange={(e) => setLoginConfigId(e.target.value)}
-                  placeholder={
-                    info.login_config_id_hint
-                      ? "Saved. Enter a new value to replace."
-                      : ""
-                  }
+                  placeholder="Facebook Login for Business config ID"
                 />
-                <span className="field-hint">
-                  Facebook Login for Business → Configurations
-                  {info.login_config_id_hint
-                    ? ` · Saved ID: ${info.login_config_id_hint}`
-                    : ""}
-                </span>
               </div>
             )}
           </div>
 
           <Notice message={message} />
 
-          <div className="row end wrap">
-            {info.ready ? (
-              platform === "instagram" && !info.https ? (
-                <button type="button" className="btn-secondary" disabled>
-                  HTTPS required to connect
-                </button>
-              ) : (
-                <a className="btn-secondary" href={`/oauth/${platform}/start`}>
-                  Connect {label}
-                </a>
-              )
-            ) : (
-              <button type="button" className="btn-secondary" disabled>
-                Save credentials to connect
-              </button>
+          <div className="row flex-wrap justify-end gap-3">
+            {info.ready && (
+              <a className="btn-secondary" href={`/oauth/${platform}/start`}>
+                Connect {label}
+              </a>
             )}
             <button type="submit" className="btn-primary" disabled={!canSave}>
               {busy ? "Saving…" : "Save credentials"}
@@ -1124,39 +1141,87 @@ function PlatformCard({
   );
 }
 
-/*---------------------------------------------------------------- webhook*/
+/*---------------------------------------------------------------- webhooks & alerts*/
 
 function WebhookCard() {
-  // NOTE: no backend route saves webhook config yet (only /api/webhooks/test),
-  // so this is local state until a save endpoint exists.
-  const [url, setUrl] = useState("");
-  const [events, setEvents] = useState<string[]>(["clip.created"]);
-  const [busy, setBusy] = useState(false);
+  const [discordUrl, setDiscordUrl] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [telegramToken, setTelegramToken] = useState("");
+  const [telegramChat, setTelegramChat] = useState("");
+  const [events, setEvents] = useState<string[]>(["clip.created", "job.completed"]);
+  const [busy, setBusy] = useState<"save" | "discord" | "custom" | "telegram" | null>(null);
   const [message, setMessage] = useState<Message>(null);
 
-  const valid = isHttpUrl(url);
-  const showInvalid = url.trim() !== "" && !valid;
-  const canTest = valid && events.length > 0 && !busy;
+  useEffect(() => {
+    void apiFetch<UserSettingsState>("/api/settings")
+      .then((s) => {
+        if (s.discord_webhook) setDiscordUrl(s.discord_webhook);
+        if (s.custom_webhook) setCustomUrl(s.custom_webhook);
+        if (s.telegram_token) setTelegramToken(s.telegram_token);
+        if (s.telegram_chat) setTelegramChat(s.telegram_chat);
+        if (Array.isArray(s.webhook_events) && s.webhook_events.length > 0) {
+          setEvents(s.webhook_events);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
-  const toggle = (ev: string) =>
+  const toggleEvent = (ev: string) =>
     setEvents((prev) =>
       prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev],
     );
 
-  const handleTest = async () => {
-    if (!canTest) return;
-    setBusy(true);
+  const handleSave = async () => {
+    setBusy("save");
     setMessage(null);
     try {
-      await apiFetch("/api/webhooks/test", {
-        method: "POST",
-        body: JSON.stringify({ url: url.trim(), events }),
+      await apiFetch("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          discord_webhook: discordUrl.trim(),
+          custom_webhook: customUrl.trim(),
+          telegram_token: telegramToken.trim(),
+          telegram_chat: telegramChat.trim(),
+          webhook_events: events,
+        }),
       });
-      setMessage({ tone: "ok", text: `Test payload sent to ${url.trim()}.` });
+      setMessage({ tone: "ok", text: "Webhook and alert channels saved." });
+    } catch (err: unknown) {
+      setMessage({ tone: "error", text: errText(err, "Failed to save webhooks") });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testTarget = async (
+    kind: "discord" | "custom" | "telegram",
+    payload: Record<string, unknown>,
+  ) => {
+    setBusy(kind);
+    setMessage(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; status_code?: number; body?: string }>(
+        "/api/webhooks/test",
+        {
+          method: "POST",
+          body: JSON.stringify({ ...payload, events }),
+        },
+      );
+      if (res.ok) {
+        setMessage({
+          tone: "ok",
+          text: `Test notification delivered (HTTP ${res.status_code ?? 200}).`,
+        });
+      } else {
+        setMessage({
+          tone: "error",
+          text: `Endpoint returned HTTP ${res.status_code}: ${res.body || "Rejected payload"}`,
+        });
+      }
     } catch (err: unknown) {
       setMessage({ tone: "error", text: errText(err, "Webhook test failed") });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -1164,74 +1229,140 @@ function WebhookCard() {
     <section className="card stack" aria-labelledby="webhook-title">
       <div>
         <h2 id="webhook-title" className="card-title">
-          Webhook triggers
+          Webhooks &amp; Notifications
         </h2>
         <p className="muted small">
-          Get notified at your own endpoint when clips are created or jobs
-          finish.
+          Send instant alerts to Discord, Telegram, or any local/remote HTTP webhook (including http://localhost) when clips are created or published.
         </p>
       </div>
 
       <div className="form-grid">
         <div className="field">
-          <label htmlFor="webhook-url">Webhook URL</label>
-          <input
-            id="webhook-url"
-            className="input"
-            type="url"
-            inputMode="url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://example.com/webhook"
-            aria-invalid={showInvalid}
-          />
-          {showInvalid && (
-            <span className="field-error">Enter a full http(s) address.</span>
-          )}
+          <label htmlFor="discord-webhook-url">Discord Webhook URL</label>
+          <div className="row gap-2">
+            <input
+              id="discord-webhook-url"
+              className="input"
+              type="url"
+              value={discordUrl}
+              onChange={(e) => setDiscordUrl(e.target.value)}
+              placeholder="https://discord.com/api/webhooks/..."
+            />
+            <button
+              type="button"
+              className="btn-secondary nowrap"
+              disabled={!isHttpUrl(discordUrl) || busy !== null}
+              onClick={() => void testTarget("discord", { url: discordUrl.trim() })}
+            >
+              {busy === "discord" ? "Sending…" : "Test"}
+            </button>
+          </div>
+          <span className="field-hint">
+            Posts formatted clip alerts directly into your Discord channel.
+          </span>
         </div>
 
         <div className="field">
-          <span className="field-label">Events</span>
-          <div className="chip-list">
-            {WEBHOOK_EVENTS.map((ev) => {
-              const selected = events.includes(ev);
-              return (
-                <button
-                  key={ev}
-                  type="button"
-                  className={`chip${selected ? " selected" : ""}`}
-                  aria-pressed={selected}
-                  onClick={() => toggle(ev)}
-                >
-                  {ev}
-                </button>
-              );
-            })}
+          <label htmlFor="custom-webhook-url">Custom / Localhost Webhook URL</label>
+          <div className="row gap-2">
+            <input
+              id="custom-webhook-url"
+              className="input"
+              type="url"
+              value={customUrl}
+              onChange={(e) => setCustomUrl(e.target.value)}
+              placeholder="http://127.0.0.1:5678/webhook/clipgrid"
+            />
+            <button
+              type="button"
+              className="btn-secondary nowrap"
+              disabled={!isHttpUrl(customUrl) || busy !== null}
+              onClick={() => void testTarget("custom", { url: customUrl.trim() })}
+            >
+              {busy === "custom" ? "Sending…" : "Test"}
+            </button>
           </div>
+          <span className="field-hint">
+            Supports n8n, Zapier, Slack, or local http://127.0.0.1 receivers with JSON event payloads.
+          </span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="telegram-token">Telegram Bot Token</label>
+          <input
+            id="telegram-token"
+            className="input"
+            type="password"
+            value={telegramToken}
+            onChange={(e) => setTelegramToken(e.target.value)}
+            placeholder="123456789:AAH..."
+          />
+          <span className="field-hint">
+            Bot token created via @BotFather on Telegram.
+          </span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="telegram-chat">Telegram Chat ID</label>
+          <div className="row gap-2">
+            <input
+              id="telegram-chat"
+              className="input"
+              type="text"
+              value={telegramChat}
+              onChange={(e) => setTelegramChat(e.target.value)}
+              placeholder="-1001234567890"
+            />
+            <button
+              type="button"
+              className="btn-secondary nowrap"
+              disabled={!telegramToken.trim() || !telegramChat.trim() || busy !== null}
+              onClick={() =>
+                void testTarget("telegram", {
+                  telegram_token: telegramToken.trim(),
+                  telegram_chat: telegramChat.trim(),
+                })
+              }
+            >
+              {busy === "telegram" ? "Sending…" : "Test"}
+            </button>
+          </div>
+          <span className="field-hint">
+            Your user or group chat ID where notifications are delivered.
+          </span>
+        </div>
+      </div>
+
+      <div className="field">
+        <span className="field-label">Trigger Events</span>
+        <div className="chip-list">
+          {WEBHOOK_EVENTS.map((ev) => {
+            const selected = events.includes(ev);
+            return (
+              <button
+                key={ev}
+                type="button"
+                className={`chip${selected ? " selected" : ""}`}
+                aria-pressed={selected}
+                onClick={() => toggleEvent(ev)}
+              >
+                {ev}
+              </button>
+            );
+          })}
         </div>
       </div>
 
       <Notice message={message} />
 
-      <div className="row end wrap">
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => {
-            setUrl("");
-            setEvents(["clip.created"]);
-            setMessage(null);
-          }}
-        >
-          Reset
-        </button>
+      <div className="row flex-wrap justify-end gap-3">
         <button
           type="button"
           className="btn-primary"
-          disabled={!canTest}
-          onClick={() => void handleTest()}
+          disabled={busy !== null}
+          onClick={() => void handleSave()}
         >
-          {busy ? "Testing…" : "Test webhook"}
+          {busy === "save" ? "Saving…" : "Save Webhooks"}
         </button>
       </div>
     </section>
@@ -1256,7 +1387,7 @@ function LocalAppCard() {
     } catch (err: unknown) {
       setMessage({
         tone: "error",
-        text: errText(err, "Couldn’t create the shortcut"),
+        text: errText(err, "Could not create shortcut"),
       });
     } finally {
       setBusy(null);
@@ -1264,13 +1395,7 @@ function LocalAppCard() {
   };
 
   const closeApp = async () => {
-    if (
-      !window.confirm(
-        "Close ClipGrid on this computer? Active recordings and jobs must finish first.",
-      )
-    ) {
-      return;
-    }
+    if (!window.confirm("Close ClipGrid on this computer?")) return;
     setBusy("quit");
     setMessage(null);
     try {
@@ -1279,7 +1404,7 @@ function LocalAppCard() {
     } catch (err: unknown) {
       setMessage({
         tone: "error",
-        text: errText(err, "Couldn’t close ClipGrid"),
+        text: errText(err, "Could not close ClipGrid") ,
       });
     } finally {
       setBusy(null);
@@ -1290,18 +1415,16 @@ function LocalAppCard() {
     <section className="card stack" aria-labelledby="local-app-title">
       <div>
         <h2 id="local-app-title" className="card-title">
-          This computer
+          Local Desktop Controls
         </h2>
         <p className="muted small">
-          Create a shortcut to open ClipGrid like an app, or close it when
-          recordings and jobs are idle. These actions are available only on a
-          local, single-user install.
+          Create a desktop app launcher shortcut or safely shut down the local ClipGrid server.
         </p>
       </div>
 
       <Notice message={message} />
 
-      <div className="row end wrap">
+      <div className="row flex-wrap justify-end gap-3">
         <button
           type="button"
           className="btn-secondary"
@@ -1329,15 +1452,14 @@ export default function SettingsPage() {
   const [ai, setAi] = useState<Load<AiState>>({ status: "loading" });
   const [apps, setApps] = useState<Load<AppsState>>({ status: "loading" });
 
-  // One load per mount, one per Retry. No polling: the old 30s interval kept
-  // hammering missing endpoints and flickering the page.
-  const load = useCallback(async () => {
+  const load = useCallback(async (isCancelled?: () => boolean) => {
     setAi({ status: "loading" });
     setApps({ status: "loading" });
     const [aiRes, appsRes] = await Promise.allSettled([
       apiFetch<AiState>("/api/ai"),
       apiFetch<AppsState>("/api/apps"),
     ]);
+    if (isCancelled?.()) return;
     setAi(
       aiRes.status === "fulfilled"
         ? { status: "ready", data: aiRes.value }
@@ -1357,9 +1479,13 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      await load();
+      await load(() => cancelled);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   const connectError = new URLSearchParams(window.location.search).get(
@@ -1370,25 +1496,16 @@ export default function SettingsPage() {
     <div className="page">
       <PageHeader
         title="Settings"
-        subtitle="Manage your AI provider, connected accounts, and webhooks."
+        subtitle="Configure AI providers, social publishing credentials, webhooks, and updates."
       />
-
-      <div role="status">
-        {ai.status === "ready" &&
-          ai.data.provider === "custom" &&
-          !ai.data.protocols?.length && (
-            <p className="muted small">
-              API protocol options aren’t available from the running server.
-              Restart ClipGrid to enable custom protocol selection.
-            </p>
-          )}
-      </div>
 
       {connectError && (
         <Notice
-          message={{ tone: "error", text: `Couldn’t connect: ${connectError}` }}
+          message={{ tone: "error", text: `Connection error: ${connectError}` }}
         />
       )}
+
+      <SystemUpdateCard />
 
       {ai.status === "loading" && (
         <div className="card muted small">Loading AI settings…</div>
@@ -1406,11 +1523,12 @@ export default function SettingsPage() {
       <section className="card stack" aria-labelledby="apps-title">
         <div>
           <h2 id="apps-title" className="card-title">
-            Connected accounts
+            Connected Social Accounts
           </h2>
           <p className="muted small">
-            Add each platform’s developer credentials once, then connect your
-            account to post clips.
+            Configure OAuth credentials to publish clips directly to YouTube
+            Shorts, Instagram Reels, and TikTok. Expand a platform for detailed
+            step-by-step instructions with links to its developer site.
           </p>
         </div>
 

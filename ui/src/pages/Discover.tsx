@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, RefObject } from "react";
-import { Plus, RefreshCw, Search, Users } from "lucide-react";
-import { PageHeader } from "../components/PageHeader";
+import { Plus, RefreshCw, Search, Users, PlayCircle } from "lucide-react";
+import { PageHeader } from "../components/ui";
 import { apiFetch, usePoll } from "../lib/api";
+import { useNavigate } from "react-router-dom";
 import {
   getFamous,
   getLive,
@@ -164,6 +165,50 @@ function StreamPlayer({
   );
 }
 
+interface Creator {
+  id: string | number;
+  name: string;
+  channels?: Record<string, string>;
+}
+
+async function ensureCreator(stream: Stream): Promise<{
+  id: string;
+  channels: Record<string, string>;
+}> {
+  const raw = await apiFetch<unknown>("/api/creators");
+  if (!Array.isArray(raw)) {
+    throw new Error("Unexpected creators response");
+  }
+  const creators = raw as Creator[];
+  const existing = creators.find(
+    (c) => c.name?.toLowerCase() === stream.name.toLowerCase(),
+  );
+  let creatorId: string;
+  if (existing?.id) {
+    creatorId = String(existing.id);
+  } else {
+    const created = await apiFetch<{ id: string }>("/api/creators", {
+      method: "POST",
+      body: JSON.stringify({ name: stream.name }),
+    });
+    creatorId = created.id;
+  }
+  const channel = stream.channels[stream.platform];
+  const mergedChannels = {
+    ...(existing?.channels ?? {}),
+    ...stream.channels,
+  };
+  await apiFetch(`/api/creators/${encodeURIComponent(creatorId)}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      channel,
+      channels: mergedChannels,
+      lang: stream.lang || "en",
+    }),
+  });
+  return { id: creatorId, channels: mergedChannels };
+}
+
 export default function Discover() {
   const [kind, setKind] = useState("gaming");
   const [lang, setLang] = useState("en");
@@ -174,9 +219,44 @@ export default function Discover() {
   const [searchError, setSearchError] = useState("");
   const [famousGroup, setFamousGroup] = useState("all");
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
   const [adding, setAdding] = useState("");
+  const [startingLive, setStartingLive] = useState<string | null>(null);
+  const navigate = useNavigate();
   const live = usePoll((signal) => getLive(lang, kind, signal), 120_000);
   const famous = usePoll(getFamous, 120_000);
+
+  const startLiveRecording = async (stream: Stream) => {
+    setStartingLive(stream.key);
+    setNotice("");
+    setError("");
+      try {
+        const { id: creatorId } = await ensureCreator(stream);
+        const result = await apiFetch<{ jobId?: string; streamId?: string; alreadyRecording?: boolean }>(
+          `/api/creators/${encodeURIComponent(creatorId)}/clip-live`,
+          {
+            method: "POST",
+            body: JSON.stringify({ url: stream.channels[stream.platform] }),
+          },
+        );
+
+      if (result.alreadyRecording) {
+        setNotice(`${stream.name} is already being recorded.`);
+      } else {
+        setNotice(`Started recording ${stream.name}.`);
+      }
+      const id = result.streamId || result.jobId;
+      if (id) {
+        navigate(`/app/live?streamId=${encodeURIComponent(id)}`);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Couldn't start live recording.",
+      );
+    } finally {
+      setStartingLive(null);
+    }
+  };
 
   const rows = live.data?.streams ?? EMPTY_STREAMS;
   const selected = useMemo(() => {
@@ -226,24 +306,13 @@ export default function Discover() {
   const addCreator = async (stream: Stream) => {
     setAdding(stream.key);
     setNotice("");
+    setError("");
     try {
-      const created = await apiFetch<{ id: string }>("/api/creators", {
-        method: "POST",
-        body: JSON.stringify({ name: stream.name }),
-      });
-      const channel = stream.channels[stream.platform];
-      await apiFetch(`/api/creators/${encodeURIComponent(created.id)}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          channel,
-          channels: stream.channels,
-          lang: stream.lang || "en",
-        }),
-      });
+      await ensureCreator(stream);
       setNotice(`${stream.name} was added to your creators.`);
-    } catch (error) {
-      setNotice(
-        error instanceof Error ? error.message : "Couldn't add that streamer.",
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Couldn't add that streamer.",
       );
     } finally {
       setAdding("");
@@ -270,7 +339,7 @@ export default function Discover() {
       <PageHeader
         title="Live now"
         subtitle="Find a stream and add its channel to your creators."
-        optionalAction={
+        actions={
           <button
             type="button"
             className="btn-secondary"
@@ -341,6 +410,11 @@ export default function Discover() {
         </form>
       </div>
 
+      {error && (
+        <div className="discover-notice notice error" role="alert">
+          {error}
+        </div>
+      )}
       {(live.error || famous.error || searchError || notice || quiet) && (
         <div
           className={`discover-notice${notice ? " success" : ""}`}
@@ -377,19 +451,21 @@ export default function Discover() {
               Clear
             </button>
           </div>
-          {visibleSearch.length ? (
-            <div className="discover-grid">
-              {visibleSearch.map((stream) => (
-                <StreamCard
-                  key={stream.key}
-                  stream={stream}
-                  onSelect={() => selectStream(stream)}
-                  onAdd={() => void addCreator(stream)}
-                  adding={adding === stream.key}
-                />
-              ))}
-            </div>
-          ) : (
+              {visibleSearch.length ? (
+                <div className="discover-grid">
+                  {visibleSearch.map((stream) => (
+                    <StreamCard
+                      key={stream.key}
+                      stream={stream}
+                      onSelect={() => selectStream(stream)}
+                      onAdd={() => void addCreator(stream)}
+                      onStartLive={() => void startLiveRecording(stream)}
+                      adding={adding === stream.key}
+                      startingLive={startingLive === stream.key}
+                    />
+                  ))}
+                </div>
+              ) : (
             <p className="discover-empty">
               No matching streams. Try a channel name or game.
             </p>
@@ -414,10 +490,26 @@ export default function Discover() {
                     <h2>{selected.name}</h2>
                     {selected.title && <p>{selected.title}</p>}
                   </div>
-                  <span className="discover-viewers">
-                    {formatViewers(selected.viewers)} watching on{" "}
-                    {platformName(selected.platform)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="discover-viewers">
+                      {formatViewers(selected.viewers)} watching on{" "}
+                      {platformName(selected.platform)}
+                    </span>
+                    {(() => {
+                      const stream = rows.find((row) => row.key === selected.key);
+                      if (!stream) return null;
+                      return (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => void startLiveRecording(stream)}
+                          disabled={startingLive === stream.key}
+                        >
+                          <PlayCircle size={16} aria-hidden="true" /> {startingLive === stream.key ? "Starting…" : "Record Live"}
+                        </button>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
               <div
@@ -492,7 +584,9 @@ export default function Discover() {
                     stream={stream}
                     onSelect={() => selectStream(stream)}
                     onAdd={() => void addCreator(stream)}
+                    onStartLive={() => void startLiveRecording(stream)}
                     adding={adding === stream.key}
+                    startingLive={startingLive === stream.key}
                   />
                 ))}
               </div>
@@ -536,13 +630,42 @@ export default function Discover() {
                         {person.live?.platform}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => selectFamous(person)}
-                    >
-                      Watch
-                    </button>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => selectFamous(person)}
+                      >
+                        Watch
+                      </button>
+                      {person.live && (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => {
+                            const live = person.live!;
+                            const stream: Stream = {
+                              key: person.key,
+                              name: person.name,
+                              platform: live.platform.toLowerCase() as "kick" | "twitch" | "youtube",
+                              channels: person.channels,
+                              viewers: live.viewers,
+                              title: "",
+                              game: "",
+                              lang: "",
+                              thumb: live.thumb || person.cover,
+                              pic: person.cover,
+                              followers: person.followers ?? 0,
+                              gated: live.gated,
+                            };
+                            void startLiveRecording(stream);
+                          }}
+                          disabled={startingLive === person.key}
+                        >
+                          <PlayCircle size={16} aria-hidden="true" /> {startingLive === person.key ? "Starting…" : "Record Live"}
+                        </button>
+                      )}
+                    </div>
                   </article>
                 ))}
               </div>
@@ -630,12 +753,16 @@ function StreamCard({
   stream,
   onSelect,
   onAdd,
+  onStartLive,
   adding,
+  startingLive,
 }: {
   stream: Stream;
   onSelect: () => void;
   onAdd: () => void;
+  onStartLive: () => void;
   adding: boolean;
+  startingLive: boolean;
 }) {
   return (
     <article className="discover-card">
@@ -663,15 +790,26 @@ function StreamCard({
           </span>
         </span>
       </button>
-      <button
-        type="button"
-        className="discover-add"
-        onClick={onAdd}
-        disabled={adding}
-        aria-label={`Add ${stream.name} to your creators`}
-      >
-        <Plus size={16} aria-hidden="true" /> {adding ? "Adding…" : "Add"}
-      </button>
+      <div className="discover-actions">
+        <button
+          type="button"
+          className="discover-add"
+          onClick={onAdd}
+          disabled={adding}
+          aria-label={`Add ${stream.name} to your creators`}
+        >
+          <Plus size={16} aria-hidden="true" /> {adding ? "Adding…" : "Add"}
+        </button>
+        <button
+          type="button"
+          className="discover-add btn-primary"
+          onClick={onStartLive}
+          disabled={startingLive}
+          aria-label={`Start live recording for ${stream.name}`}
+        >
+          <PlayCircle size={16} aria-hidden="true" /> {startingLive ? "Starting…" : "Record Live"}
+        </button>
+      </div>
     </article>
   );
 }

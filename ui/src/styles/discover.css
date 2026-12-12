@@ -121,7 +121,7 @@
   width: 100%;
   aspect-ratio: 16 / 9;
   border-radius: var(--r-lg) var(--r-lg) 0 0;
-  background: #000;
+  background: var(--media-black);
 }
 
 .discover-player iframe,
@@ -133,7 +133,7 @@
 }
 
 .discover-player-poster {
-  background-color: #111;
+  background-color: var(--media-poster);
   background-position: center;
   background-size: cover;
 }
@@ -143,8 +143,8 @@
   width: 100%;
   height: 100%;
   place-items: center;
-  background: color-mix(in srgb, #000 48%, transparent);
-  color: #fff;
+  background: color-mix(in srgb, var(--media-black) 48%, transparent);
+  color: var(--on-media);
 }
 
 .discover-stage-caption {
@@ -183,8 +183,8 @@
   align-items: center;
   padding: 3px 7px;
   border-radius: var(--r-sm);
-  background: #b4232c;
-  color: white;
+  background: var(--live-badge);
+  color: var(--on-media);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.06em;
@@ -332,8 +332,8 @@
   bottom: 8px;
   padding: 3px 6px;
   border-radius: var(--r-sm);
-  background: rgb(0 0 0 / 72%);
-  color: white;
+  background: color-mix(in srgb, var(--media-black) 72%, transparent);
+  color: var(--on-media);
   font-size: var(--text-xs);
 }
 
@@ -660,7 +660,7 @@
   inset: 0;
   display: flex;
   justify-content: flex-end;
-  background: rgb(0 0 0 / 55%);
+  background: color-mix(in srgb, var(--media-black) 55%, transparent);
 }
 
 .campaign-drawer,
@@ -852,7 +852,7 @@
   margin-top: 4px;
 }
 
-.btn-danger {
+.campaign-drawer-actions .btn-danger {
   border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
   border-radius: var(--r-md);
   background: transparent;
@@ -860,11 +860,11 @@
   cursor: pointer;
 }
 
-.btn-danger:hover {
+.campaign-drawer-actions .btn-danger:hover {
   border-color: var(--danger);
 }
 
-.btn-danger:disabled {
+.campaign-drawer-actions .btn-danger:disabled {
   opacity: 0.6;
   cursor: wait;
 }

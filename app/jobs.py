@@ -344,7 +344,10 @@ def _pid_dead(pid: int) -> bool:
     if os.name == "nt":
         import ctypes
 
-        kernel32 = ctypes.windll.kernel32
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return False
+        kernel32 = windll.kernel32
         handle = kernel32.OpenProcess(
             0x1000, False, pid
         )  # PROCESS_QUERY_LIMITED_INFORMATION
