@@ -11,6 +11,7 @@ import os
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
 
 from . import (
     brain,
@@ -39,6 +41,9 @@ from . import (
     templates,
     transcribe,
     usage,
+)
+from . import (
+    db as _db,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,10 +79,15 @@ class _FairQueue:
             and not load.busy()
         )
 
-    def done(self) -> None:
+    def done(self, job_id: str | None = None) -> None:
         with self.cv:
             self.running = max(0, self.running - 1)
             self.cv.notify_all()
+        if job_id is not None:
+            try:
+                release_job_slot(job_id)
+            except Exception as exc:  # noqa: BLE001 - never crash a worker over a slot release
+                logger.debug("Ignored exception releasing job slot %s: %r", job_id, exc)
 
     def put(self, item: Any, user: Any = None) -> None:
         with self.cv:
@@ -100,9 +110,37 @@ class _FairQueue:
                     self.epoch += 1
                     return self.quick.popleft()
                 if not quick_only and self.turn:
-                    if self._room():
-                        break
-                    if not self.held:
+                    if not self._room():
+                        if not self.held:
+                            self.held = True
+                            self.epoch += 1
+                        self.cv.wait(1.0)
+                        continue
+                    admitted = False
+                    for _ in range(len(self.turn)):
+                        user = self.turn[0]
+                        item = self.lines[user][0]
+                        job_id = item[1]
+                        try:
+                            slot_ok = acquire_job_slot(user, job_id)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Ignored exception checking job slot: %r", exc)
+                            slot_ok = False
+                        if slot_ok:
+                            self.turn.popleft()
+                            self.lines[user].popleft()
+                            if self.lines[user]:
+                                self.turn.append(user)
+                            else:
+                                del self.lines[user]
+                            self.epoch += 1
+                            self.held = False
+                            self.running += 1
+                            self.last_start = time.time()
+                            return item
+                        # Rotate capped user to the back so other users are not blocked
+                        self.turn.append(self.turn.popleft())
+                    if not admitted and not self.held:
                         self.held = True
                         self.epoch += 1
                 elif self.held:
@@ -111,17 +149,6 @@ class _FairQueue:
                 self.cv.wait(
                     1.0
                 )  # looked at again every second: the line moves the moment there is room
-            self.epoch += 1
-            self.held = False
-            self.running += 1
-            self.last_start = time.time()
-            user = self.turn.popleft()
-            item = self.lines[user].popleft()
-            if self.lines[user]:
-                self.turn.append(user)
-            else:
-                del self.lines[user]
-            return item
 
     def ahead(self) -> dict[Any, Any]:
         """job id -> how many videos will start before it. Worked out at most once a second."""
@@ -146,6 +173,196 @@ class _FairQueue:
                 order, depth = nxt, depth + 1
             self._pos = (time.time(), out)
             return out
+
+
+# One opaque id per worker process, so leases held by a different (or crashed)
+# worker are never confused with this one.
+_WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+
+
+import random
+
+
+def _run_locked_tx(fn: Callable[[sa.Connection], Any], max_attempts: int = 6) -> Any:
+    """Execute fn(conn) inside an immediate write transaction with busy-retry."""
+    for attempt in range(max_attempts):
+        try:
+            with _db.engine.connect() as conn:
+                if _db._SQLITE:
+                    # Commit any implicit SQLAlchemy autobegin before issuing BEGIN IMMEDIATE
+                    if conn.in_transaction():
+                        conn.commit()
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                else:
+                    conn.begin()
+                try:
+                    result = fn(conn)
+                    conn.commit()
+                    return result
+                except Exception:
+                    conn.rollback()
+                    raise
+        except sa_exc.OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt == max_attempts - 1:
+                raise
+            time.sleep(min(0.05 * (2**attempt) + random.uniform(0, 0.03), 1.0))
+
+
+def _begin_locked(conn: Any) -> None:
+    """Start a transaction that blocks concurrent writers immediately.
+
+    SQLite uses BEGIN IMMEDIATE (a write lock is taken up front, serializing
+    all workers on this one machine). PostgreSQL uses a plain BEGIN; the count
+    checks plus INSERT inside the transaction are the serialization point.
+    """
+    if _db._SQLITE:
+        conn.execute(sa.text("BEGIN IMMEDIATE"))
+    else:
+        conn.execute(sa.text("BEGIN"))
+
+
+def acquire_job_slot(user_id: str | None, job_id: str | None) -> bool:
+    if job_id is None:
+        return True
+    now = time.time()
+    expires_at = now + config.JOB_LEASE_SECONDS
+
+    def _tx(conn: sa.Connection) -> bool:
+        conn.execute(_db.job_leases.delete().where(_db.job_leases.c.expires_at <= now))
+        if user_id is not None:
+            user_count = conn.execute(
+                sa.select(sa.func.count())
+                .select_from(_db.job_leases)
+                .where(
+                    _db.job_leases.c.user_id == user_id,
+                    _db.job_leases.c.expires_at > now,
+                )
+            ).scalar()
+            if (user_count or 0) >= config.MAX_ACTIVE_JOBS_PER_USER:
+                return False
+        global_count = conn.execute(
+            sa.select(sa.func.count())
+            .select_from(_db.job_leases)
+            .where(_db.job_leases.c.expires_at > now)
+        ).scalar()
+        if (global_count or 0) >= config.JOB_WORKERS:
+            return False
+        try:
+            conn.execute(
+                _db.job_leases.insert().values(
+                    id=job_id,
+                    user_id=user_id or "",
+                    worker_id=_WORKER_ID,
+                    acquired_at=now,
+                    expires_at=expires_at,
+                )
+            )
+        except sa_exc.IntegrityError:
+            return False
+        return True
+
+    return bool(_run_locked_tx(_tx))
+
+
+def renew_job_slot(job_id: str | None) -> None:
+    """Extend lease TTL while a long job is actively making progress."""
+    if job_id is None:
+        return
+    now = time.time()
+
+    def _tx(conn: sa.Connection) -> None:
+        conn.execute(
+            _db.job_leases.update()
+            .where(
+                _db.job_leases.c.id == job_id,
+                _db.job_leases.c.worker_id == _WORKER_ID,
+            )
+            .values(expires_at=now + config.JOB_LEASE_SECONDS)
+        )
+
+    try:
+        _run_locked_tx(_tx)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Ignored exception renewing job slot %s: %r", job_id, exc)
+
+
+def release_job_slot(job_id: str | None) -> None:
+    if job_id is None:
+        return
+
+    def _tx(conn: sa.Connection) -> None:
+        conn.execute(_db.job_leases.delete().where(_db.job_leases.c.id == job_id))
+
+    _run_locked_tx(_tx)
+
+
+def reclaim_stale_leases() -> list[str]:
+    """Remove leases that are expired or whose owning worker process is gone.
+
+    Called at startup. A crashed worker's unexpired lease would otherwise block
+    its job slot (and the global/per-user caps) until JOB_LEASE_SECONDS passes.
+    Leases from other hosts are left to their expiry: we cannot tell whether
+    that process is alive from here.
+    """
+    now = time.time()
+
+    def _tx(conn: sa.Connection) -> list[str]:
+        rows = conn.execute(
+            sa.select(
+                _db.job_leases.c.id,
+                _db.job_leases.c.worker_id,
+                _db.job_leases.c.expires_at,
+            )
+        ).fetchall()
+        dead = [
+            str(row[0])
+            for row in rows
+            if float(row[2]) <= now or _worker_gone(str(row[1]))
+        ]
+        if dead:
+            conn.execute(_db.job_leases.delete().where(_db.job_leases.c.id.in_(dead)))
+        return dead
+
+    return list(_run_locked_tx(_tx))
+
+
+def _worker_gone(worker_id: str) -> bool:
+    """True if `worker_id` (host:pid:nonce) names a dead process on this host."""
+    parts = worker_id.rsplit(":", 2)
+    if len(parts) != 3 or parts[0] != socket.gethostname():
+        return False
+    try:
+        pid = int(parts[1])
+    except ValueError:
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    return _pid_dead(pid)
+
+
+def _pid_dead(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(
+            0x1000, False, pid
+        )  # PROCESS_QUERY_LIMITED_INFORMATION
+        if handle:
+            kernel32.CloseHandle(handle)
+            return False
+        # ERROR_INVALID_PARAMETER: no such process. Anything else (e.g. access
+        # denied) means we cannot prove it is gone, so treat it as alive.
+        return bool(kernel32.GetLastError() == 87)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+    return False
 
 
 _q = _FairQueue()
@@ -231,6 +448,8 @@ def clean_options(options: Any) -> dict[str, Any]:
             v = v if v in render.LAYOUTS else DEFAULTS["layout"]
         elif k == "lang":
             v = v if fetch_model.known(v) else DEFAULTS["lang"]
+        elif k == "aspectRatio":
+            v = v if v in ("9:16", "1:1", "16:9") else "9:16"
         else:  # range_start, range_end: seconds into the video
             if isinstance(v, bool):
                 raise ValueError("That part of the video isn't valid.")
@@ -536,6 +755,17 @@ def create(
             dict(DEFAULTS),
             None,
         )
+
+    # Normalize source for creator-triggered jobs (mode: "page" or "live")
+    if "type" not in source and source.get("url"):
+        resolved_url, is_live_src = _resolve_creator_source(source)
+        source = {
+            **source,
+            "type": "url",
+            "url": resolved_url,
+            "is_live": is_live_src,
+        }
+
     opts = {**base, **clean_options(options)}
     opts["template"] = str(opts.get("template") or "bounce")
     opts["look"] = copy.deepcopy(
@@ -644,12 +874,24 @@ def request_render(jid: str, cid: str, changes: dict[str, Any]) -> None:
         raise ValueError("Those times aren't valid.")
     if not 3 <= new["end"] - new["start"] <= 180:
         raise ValueError("A clip can be 3 to 180 seconds long.")
-    for k in ("hook", "title", "description", "style", "layout", "template"):
+    for k in (
+        "hook",
+        "title",
+        "description",
+        "style",
+        "layout",
+        "template",
+        "aspectRatio",
+    ):
         if k in changes:
             new[k] = str(changes[k])[
-                : {"hook": 60, "title": 100, "description": 2000, "template": 40}.get(
-                    k, 20
-                )
+                : {
+                    "hook": 60,
+                    "title": 100,
+                    "description": 2000,
+                    "template": 40,
+                    "aspectRatio": 10,
+                }.get(k, 20)
             ]
     if "look" in changes:
         new["look"] = templates.clean_look(changes["look"])
@@ -670,25 +912,27 @@ def request_render(jid: str, cid: str, changes: dict[str, Any]) -> None:
 
 
 def clean_hashtags(v: Any) -> list[Any]:
-    """Hashtags typed by a person ("#funny gaming") or sent by the page as a list: plain words, at most 8."""
+    """Hashtags typed by a person ("#funny gaming") or sent by the page as a list: plain words, at most 12."""
     if isinstance(v, str):
         v = v.split()
     if not isinstance(v, list):
         # ValueError (not TypeError) is intentional: callers map it to an HTTP 400.
         raise ValueError("Hashtags must be words separated by spaces.")  # noqa: TRY004
     tags = [re.sub(r"\W", "", str(h))[:30] for h in v[:50] if isinstance(h, (str, int))]
-    return [t for t in tags if t][:8]
+    return [t for t in tags if t][:12]
 
 
 def save_post_text(
     job: dict[str, Any], clip: dict[str, Any], changes: dict[str, Any]
 ) -> None:
-    """Change a clip's title, description and hashtags without making the clip again. Posting reads them
+    """Change a clip's title, description, hook, transcript and hashtags without making the clip again. Posting reads them
     from the clip when it uploads, so the next post (or one still waiting in the queue) uses the new text."""
     text: dict[str, Any] = {
-        k: str(changes[k] or "")[: {"title": 100, "description": 2000}[k]]
-        for k in ("title", "description")
-        if k in changes
+        k: str(changes[k] or "")[
+            : {"title": 100, "description": 2000, "hook": 80, "transcript": 8000}[k]
+        ]
+        for k in ("title", "description", "hook", "transcript")
+        if k in changes and changes[k] is not None
     }
     if "hashtags" in changes:
         text["hashtags"] = clean_hashtags(changes["hashtags"])
@@ -725,19 +969,23 @@ def save_post_text(
 
 
 def spoken_in(job: dict[str, Any], clip: dict[str, Any]) -> str:
-    """What is said during a clip, from the video's transcript."""
+    """What is said during a clip: words.json first, then the words held on the
+    job or clip itself (live recordings keep them in memory until finalized)."""
     try:
         words = json.loads(
             (Path(job["dir"]) / "words.json").read_text(encoding="utf-8")
         )
     except (OSError, ValueError):
-        return ""
+        words = list(job.get("words") or clip.get("words") or [])
+    if not isinstance(words, list):
+        words = []
+    start = _f(clip.get("start"))
+    end = _f(clip.get("end"))
     return " ".join(
         str(w.get("w", ""))
         for w in words
-        if isinstance(w, dict)
-        and clip["start"] - 0.5 <= _f(w.get("s")) <= clip["end"] + 0.5
-    )
+        if isinstance(w, dict) and start - 0.5 <= _f(w.get("s")) <= end + 0.5
+    ).strip()
 
 
 def _f(v: Any) -> float:
@@ -1021,6 +1269,43 @@ def _facecam(job: dict[str, Any]) -> list[Any] | None:
     return cast("list[Any]", job["facecam"])
 
 
+def _sync_creator_after_job(
+    creator_id: str | None,
+    clips_added: int = 0,
+    failed: bool = False,
+    user_id: str | None = None,
+) -> None:
+    if not creator_id:
+        return
+    from sqlalchemy import select, update
+
+    from . import db as _db
+
+    own = [_db.creators_table.c.id == creator_id]
+    if user_id:
+        own.append(_db.creators_table.c.user_id == user_id)
+    with _db.engine.begin() as conn:
+        row = conn.execute(
+            select(_db.creators_table.c.auto_clip_live).where(*own)
+        ).first()
+        auto_clip = row[0] if row else False
+
+        values: dict[str, Any] = {
+            "workflow_stage": "monitoring"
+            if failed and auto_clip
+            else "ready"
+            if not failed
+            else "idle",
+            "active_job_id": None,
+        }
+        if not failed and clips_added > 0:
+            values["clips_generated"] = (
+                _db.creators_table.c.clips_generated + clips_added
+            )
+
+        conn.execute(update(_db.creators_table).where(*own).values(**values))
+
+
 def _run_job(job: dict[str, Any]) -> None:
     import math
     from concurrent.futures import ThreadPoolExecutor
@@ -1129,34 +1414,45 @@ def _run_job(job: dict[str, Any]) -> None:
             raise RuntimeError(
                 f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options."
             )
-        if meta["is_live"]:
+        if src.get("is_live"):
+            # Creator-triggered live clip: capture a bounded window
+            _set(job, stage="Capturing live stream window")
+            win_path = d / "live_window.mp4"
+            _capture_live_window(
+                src["url"], win_path, int(src.get("live_window_sec", 300))
+            )
+            src = {"type": "file", "path": str(win_path)}
+            pieces, audio_file = False, win_path
+            info = media.probe(audio_file)
+        elif meta["is_live"]:
             raise RuntimeError(
                 "This link is a live stream, so it would never finish downloading. Open the creator, "
                 "put this link under Setup, and press Start recording instead."
             )
-        _set(
-            job,
-            title=meta["title"],
-            uploader=meta["uploader"],
-            duration=meta["duration"],
-        )
-        if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
-            _set(job, thumb=True)
-        usage.set_context(job["creator"], meta["title"])
-        span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-        pieces = span > LONG_VIDEO or meta["duration"] <= 0
-        if not pieces:  # shorter video: fetch all of it in the background while the audio is worked on
-            video = fetch.submit(media.download, src["url"], d, int(o["quality"]))
-        seen = [-1.0]
+        else:
+            _set(
+                job,
+                title=meta["title"],
+                uploader=meta["uploader"],
+                duration=meta["duration"],
+            )
+            if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
+                _set(job, thumb=True)
+            usage.set_context(job["creator"], meta["title"])
+            span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
+            pieces = span > LONG_VIDEO or meta["duration"] <= 0
+            if not pieces:  # shorter video: fetch all of it in the background while the audio is worked on
+                video = fetch.submit(media.download, src["url"], d, int(o["quality"]))
+            seen = [-1.0]
 
-        def got(
-            p: Any,
-        ) -> None:  # the bar moves in whole percents: no need to save the file a hundred times a second
-            if p - seen[0] >= 0.01 or p >= 1:
-                seen[0] = p
-                _set(job, progress=0.03 + 0.1 * p)
+            def got(
+                p: Any,
+            ) -> None:  # the bar moves in whole percents: no need to save the file a hundred times a second
+                if p - seen[0] >= 0.01 or p >= 1:
+                    seen[0] = p
+                    _set(job, progress=0.03 + 0.1 * p)
 
-        audio_file = media.download_audio(src["url"], d, got)
+            audio_file = media.download_audio(src["url"], d, got)
     else:
         pieces, audio_file = False, Path(src["path"])
         info = media.probe(audio_file)
@@ -1383,6 +1679,7 @@ def _run_job(job: dict[str, Any]) -> None:
         if left <= 0 or len(bw) < 8:
             job["done_blocks"] = bi + 1
             save(job)
+            renew_job_slot(job["id"])
             continue
         quota = max(1, math.ceil(left / (len(blocks) - bi)))
         s0 = int((a - lo) / 16000)
@@ -1467,6 +1764,7 @@ def _run_job(job: dict[str, Any]) -> None:
             bi + 1
         )  # a restart from here on carries on with the next part
         save(job)
+        renew_job_slot(job["id"])
     if futures:
         _set(job, stage="Finishing the clips", progress=max(job["progress"], 0.92))
     _wait_for_clips(job, futures, began, renders._max_workers)
@@ -1528,7 +1826,7 @@ def _worker(quick_only: bool = False) -> None:
         job = _jobs.get(a)
         if not job:
             if kind == "job":
-                _q.done()
+                _q.done(a)
             continue
         token = ctx._uid.set(job["user"])  # everything this job does runs as its owner
         try:
@@ -1566,7 +1864,18 @@ def _worker(quick_only: bool = False) -> None:
         finally:
             ctx._uid.reset(token)
             if kind == "job":
-                _q.done()
+                _q.done(a)
+                cid_db = (job.get("source") or {}).get("creator_id")
+                if cid_db is not None:
+                    done_clips = sum(
+                        1 for c in job.get("clips", []) if c.get("status") == "done"
+                    )
+                    _sync_creator_after_job(
+                        cid_db,
+                        clips_added=done_clips,
+                        failed=(job.get("status") == "error"),
+                        user_id=str(job.get("user") or "") or None,
+                    )
 
 
 def _pick_up_after_restart() -> None:
@@ -1686,10 +1995,90 @@ def shutdown() -> None:
 def start() -> None:
     load.start()
     load_all()
+    # 1. Reclaim expired cross-process leases first
+    for jid in reclaim_stale_leases():
+        job = _jobs.get(jid)
+        if job is not None and job.get("status") == "running":
+            _set(
+                job,
+                status="error",
+                error="The worker stopped mid-job; its slot was reclaimed.",
+                stage="Stopped",
+            )
+    # 2. Release any orphaned lease for jobs that are locally marked 'resume'
+    for job in all_jobs():
+        if job.get("resume"):
+            try:
+                release_job_slot(job["id"])
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "Ignored exception releasing job slot %s: %s", job["id"], exc
+                )
+    # 3. Now re-enqueue interrupted jobs cleanly
     _pick_up_after_restart()
     for _ in range(max(1, config.JOB_WORKERS)):
         threading.Thread(target=_worker, daemon=True).start()
-    threading.Thread(
-        target=_worker, args=(True,), daemon=True
-    ).start()  # re-making a single clip never waits behind whole videos
+    threading.Thread(target=_worker, args=(True,), daemon=True).start()
     threading.Thread(target=_live_worker, daemon=True).start()
+
+
+import subprocess as _subprocess
+
+from .config import DATA_DIR
+
+CLIPS_DIR = DATA_DIR / "clips"
+CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_creator_source(src: dict[str, Any]) -> tuple[str, bool]:
+    url = str(src.get("url") or src.get("src") or "").strip()
+    mode = src.get("mode", "video")
+    if mode == "live":
+        if ("youtube.com/" in url or "youtu.be/" in url) and not url.endswith("/live"):
+            url = url.rstrip("/") + "/live"
+        return url, True
+    if mode == "page":
+        latest_url = media.latest_channel_video(url)
+        return latest_url, False
+    return url, bool(src.get("is_live", False))
+
+
+def _capture_live_window(
+    stream_url: str, out_path: Path, duration_sec: int = 300
+) -> Path:
+    meta: dict[str, Any] = media.info(stream_url)
+    manifest_url = str(meta.get("url") or meta.get("manifest_url") or stream_url)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        manifest_url,
+        "-t",
+        str(duration_sec),
+        "-c",
+        "copy",
+        str(out_path),
+    ]
+    _subprocess.run(cmd, check=True)
+    return out_path
+
+
+def build_even_segments(
+    total_duration: float, clip_len: float = 45.0, max_clips: int = 5
+) -> list[dict[str, Any]]:
+    segments: list[dict[str, Any]] = []
+    cursor = 0.0
+    idx = 1
+    while cursor + 15.0 <= total_duration and idx <= max_clips:
+        end = min(cursor + clip_len, total_duration)
+        segments.append(
+            {
+                "start": round(cursor, 2),
+                "end": round(end, 2),
+                "title": f"Highlight Part {idx}",
+                "hook": "",
+            }
+        )
+        cursor = end
+        idx += 1
+    return segments

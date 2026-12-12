@@ -3,7 +3,13 @@
 import os
 import subprocess
 import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import config
 
@@ -41,7 +47,7 @@ def _target() -> str:
 def _arguments(port: int) -> list[str]:
     """What the icon runs. A data or models folder given only to this run (not written in .env or storage.json) is
     written into the icon, or it would open an empty Clipgrid with none of the videos or keys."""
-    args = ["-m", "app.server", "--port", str(int(port))]
+    args = ["-m", "app.server", "--port", str(int(port)), "--open-browser"]
     try:
         written = (config.ROOT / ".env").read_text(encoding="utf-8")
     except OSError:
@@ -57,6 +63,49 @@ def _arguments(port: int) -> list[str]:
         if value and value != configured.get(name):
             args += [flag, str(Path(value).resolve())]
     return args
+
+
+def site_answering(port: int) -> bool:
+    """True when something answers HTTP on the ClipGrid port (the app is already running)."""
+    port_int = int(port)
+    if port_int < 1 or port_int > 65535:
+        raise ValueError(f"Invalid port: {port}")
+
+    url = f"http://127.0.0.1:{port_int}/"
+    parsed = urlparse(url)
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1":
+        raise ValueError(f"Unsupported local probe URL: {url}")
+
+    # Fixed local http://127.0.0.1 probe after scheme, host, and port validation
+    try:
+        with urllib.request.urlopen(url, timeout=2):  # nosec B310
+            return True
+    except urllib.error.HTTPError:
+        return True  # a server answered; its root page just is not a bare 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def open_clipgrid_when_ready(port: int, url: str) -> bool:
+    """Icon-click behaviour: open the app in the browser, starting nothing twice.
+
+    Returns True when the app is already running (browser opened here, the
+    caller must not start a second server). Otherwise returns False and a
+    background thread opens the browser once this process starts serving.
+    """
+    if site_answering(port):
+        webbrowser.open(url)
+        return True
+
+    def _wait_and_open() -> None:
+        for _ in range(120):
+            if site_answering(port):
+                webbrowser.open(url)
+                return
+            time.sleep(0.5)
+
+    threading.Thread(target=_wait_and_open, daemon=True).start()
+    return False
 
 
 def create(port: int, folder: str = "") -> list[str]:

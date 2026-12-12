@@ -86,4 +86,8 @@ def bump(u: str | None = None) -> None:
 
 
 def version(u: str | None = None) -> int:
-    return _ver[u or uid()]
+    u = u or _uid.get()
+    if u is None:
+        raise NoUser("No signed-in user in this context")
+    with _ver_lock:
+        return _ver[u]

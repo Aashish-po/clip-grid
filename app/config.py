@@ -248,6 +248,9 @@ JOB_WORKERS = int(env("CLIPGRID_JOB_WORKERS") or max(2, os.cpu_count() or 4))
 MAX_ACTIVE_JOBS_PER_USER = int(
     _limit("CLIPGRID_MAX_JOBS_PER_USER", "5")
 )  # videos sent and worked on at once
+# How long a cross-process job lease survives before a crashed worker's slot is
+# reclaimed. FFmpeg/sherpa-onnx runs should finish well within this on one box.
+JOB_LEASE_SECONDS = int(_limit("CLIPGRID_JOB_LEASE_SECONDS", "1800"))
 MAX_LIVE_TOTAL = int(
     env("CLIPGRID_MAX_LIVE") or max(4, 2 * (os.cpu_count() or 4))
 )  # ceiling; real load decides below it

@@ -334,7 +334,7 @@ def _words(
 
 
 def decode_pieces(
-    pieces: Sequence[NDArray[Any]],
+    pieces: Sequence[NDArray[np.float32]],
     rec: Any = None,
     lang: str = fetch_model.DEFAULT,
 ) -> list[tuple[list[str], list[float]]]:
@@ -370,12 +370,17 @@ def _remote_ok(lang: str = fetch_model.DEFAULT) -> bool:
 
 
 def _decode_remote(
-    pieces: Sequence[NDArray[Any]], lang: str = fetch_model.DEFAULT
+    pieces: Sequence[NDArray[np.float32]], lang: str = fetch_model.DEFAULT
 ) -> list[tuple[list[str], list[float]]]:
     """The same, on the machine with the graphics card. Audio goes as 16-bit sound, the answer comes back as text."""
     import httpx
 
-    raw = [np.clip(seg * 32768.0, -32768, 32767).astype("<i2") for seg in pieces]
+    raw = [
+        np.clip(np.asarray(seg, dtype=np.float32) * 32768.0, -32768, 32767).astype(
+            "<i2"
+        )
+        for seg in pieces
+    ]
     r = httpx.post(
         REMOTE + "/decode",
         content=b"".join(x.tobytes() for x in raw),
@@ -447,8 +452,9 @@ def transcribe(
                 step = max(1, BATCH)
                 try:
                     for i in range(0, len(segs), step):
-                        local_got += decode_pieces(segs[i : i + step], rec, lang)
-                        rec = None if i + step >= len(segs) else _take(lang)
+                        local_got += decode_pieces(
+                            segs[i : i + step], rec if i == 0 else None, lang
+                        )
                     got = local_got
                 except Exception:
                     got = None
@@ -483,4 +489,5 @@ def transcribe(
     for i, w in enumerate(words):
         nxt = words[i + 1]["s"] if i + 1 < len(words) else w["e"] + 0.4
         w["e"] = round(max(w["s"] + 0.08, min(nxt, max(w["e"], w["s"] + 0.6))), 2)
+
     return words

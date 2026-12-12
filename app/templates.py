@@ -25,6 +25,10 @@ FONTS: dict[str, str] = {
     "Archivo Black": "ArchivoBlack-Regular.ttf",
 }
 ANIMS: tuple[str, ...] = ("pop", "box", "fill", "none")
+# Nominal sizes the UI scales font metrics from: captions render at 100
+# (render.BUILTIN "Clean"), hooks at 96 (render.HOOK).
+CAPTION_EM = 100
+HOOK_EM = 96
 LAYOUTS: dict[str, str] = {
     "blur": "Full frame with a soft background",
     "zoom": "Closer shot with a soft background",
@@ -254,8 +258,8 @@ def all_templates() -> dict[str, Any]:
 
         for name in FONTS:
             font = render._Font.get(name)
-            em[name] = font.em(100) / 100.0
-            hk[name] = font.em(100) / 100.0
+            em[name] = font.em(CAPTION_EM) / 100.0
+            hk[name] = font.em(HOOK_EM) / 100.0
     except (OSError, AttributeError):
         em = {name: 1.0 for name in FONTS}
         hk = {name: 1.0 for name in FONTS}

@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -77,7 +78,16 @@ SENSITIVE_HEADER_NAMES = frozenset(
 )
 
 SENSITIVE_QUERY_KEYS = frozenset(
-    {"key", "api_key", "apikey", "token", "access_token", "secret"}
+    {
+        "key",
+        "api_key",
+        "apikey",
+        "token",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "secret",
+    }
 )
 
 
@@ -188,9 +198,14 @@ class SecretRedactingFilter(logging.Filter):
         record.msg = redact_text(rendered_message)
         record.args = None
 
-        # Scrub cached exception text if present
+        # Scrub cached exception text if present; otherwise pre-format a
+        # fresh exc_info so a later Formatter cannot emit it unredacted.
         if record.exc_text:
             record.exc_text = redact_text(record.exc_text)
+        elif record.exc_info and record.exc_info[0] is not None:
+            record.exc_text = redact_text(
+                "".join(traceback.format_exception(*record.exc_info))
+            )
 
         # Scrub structured extra attributes attached to the record
         for attr_name in list(record.__dict__.keys()):

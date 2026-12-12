@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import math
 import re
 import threading
@@ -27,7 +28,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from asyncio.log import logger
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -37,6 +37,8 @@ from urllib.parse import urlparse
 import httpx
 
 from . import cache, config, creators, ctx, profiles
+
+logger = logging.getLogger(__name__)
 
 
 class BadImage(ValueError):

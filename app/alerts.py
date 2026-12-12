@@ -18,6 +18,7 @@ def configured() -> bool:
     s = accounts.settings()
     return bool(
         s.get("discord_webhook")
+        or s.get("custom_webhook")
         or (s.get("telegram_token") and s.get("telegram_chat"))
         or (
             s.get("whatsapp_token")
@@ -37,18 +38,40 @@ def send(text: str) -> list[str]:
     """Returns a list of problems (empty when every configured channel accepted the message)."""
     s = accounts.settings()
     problems = []
-    discord_webhook = s.get("discord_webhook")
-    if discord_webhook:
+    # One multi-format payload serves Discord ("content"), Slack/Mattermost
+    # ("text"), and custom endpoints ("message"); extra keys are ignored by
+    # each receiver.
+    for key_name, label in (
+        ("discord_webhook", "Discord"),
+        ("custom_webhook", "Webhook"),
+    ):
+        url = str(s.get(key_name) or "").strip()
+        if not url:
+            continue
+        if accounts.webhook_url_is_internal(url):
+            # Literal internal destinations are never posted to, even if one
+            # was persisted before save_settings started rejecting them.
+            problems.append(f"{label}: blocked internal webhook destination")
+            continue
         try:
             r = httpx.post(
-                discord_webhook,
-                json={"content": text[:1900], "allowed_mentions": {"parse": []}},
+                url,
+                json={
+                    "content": text[:1900],
+                    "text": text[:1900],
+                    "message": text[:1900],
+                    "allowed_mentions": {"parse": []},
+                },
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "ClipGrid-Webhook/1.0",
+                },
                 timeout=15,
             )
             if r.status_code >= 400:
-                problems.append(f"Discord said {r.status_code}")
-        except Exception as e:  # noqa: BLE001
-            problems.append(f"Discord: {str(e)[:80]}")
+                problems.append(f"{label} said {r.status_code}")
+        except Exception as e:  # noqa: BLE001 - never echo the webhook URL (it carries a secret) back in an error
+            problems.append(f"{label}: {str(e).replace(url, '<webhook>')[:80]}")
     telegram_token = s.get("telegram_token")
     telegram_chat = s.get("telegram_chat")
     if telegram_token and telegram_chat:
