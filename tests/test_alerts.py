@@ -297,12 +297,16 @@ class AlertsTests(unittest.TestCase):
         # Should have been called for each user
         self.assertEqual(mock_as_user.call_count, 2)
 
-    @patch("app.alerts.time.sleep", side_effect=KeyboardInterrupt)
-    def test_keep_awake_loop_exits_on_keyboard_interrupt(
-        self, mock_sleep: MagicMock
-    ) -> None:
+    def test_keep_awake_loop_exits_on_keyboard_interrupt(self) -> None:
         """keep_awake_loop() exits on KeyboardInterrupt."""
-        with self.assertRaises(KeyboardInterrupt):
+        # The loop is Windows-only and needs ctypes.windll, neither of which
+        # exists on the Linux/macOS test runners, so fake both.
+        with (
+            patch("sys.platform", "win32"),
+            patch("ctypes.windll", MagicMock(), create=True),
+            patch("app.alerts.time.sleep", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
             alerts.keep_awake_loop(lambda: True)
 
 
