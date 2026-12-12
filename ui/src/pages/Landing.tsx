@@ -13,7 +13,7 @@ export default function Landing() {
           </Link>
           <Link
             to="/signup"
-            className="px-4 py-2 rounded-lg bg-primary text-black text-sm font-medium"
+            className="px-4 py-2 rounded-lg bg-primary-400 hover:bg-primary-hover text-ink text-sm font-medium transition-colors"
           >
             Get started
           </Link>
@@ -30,13 +30,13 @@ export default function Landing() {
         <div className="mt-10 flex items-center justify-center gap-4">
           <Link
             to="/signup"
-            className="px-6 py-3 rounded-lg bg-primary text-black font-medium"
+            className="px-6 py-3 rounded-lg bg-primary-400 hover:bg-primary-hover text-ink font-medium transition-colors"
           >
             Start clipping
           </Link>
           <Link
             to="/app"
-            className="px-6 py-3 rounded-lg border border-line text-fg-secondary hover:text-fg"
+            className="px-6 py-3 rounded-lg border border-line text-fg-secondary hover:text-fg transition-colors"
           >
             Open dashboard
           </Link>

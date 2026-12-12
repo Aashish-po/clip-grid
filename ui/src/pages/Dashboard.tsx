@@ -5,29 +5,28 @@ import { Check, Film, Link2, Upload } from "lucide-react";
 import { apiFetch, useSync } from "../lib/api";
 import { EmptyState, PageHeader } from "../components/ui";
 import { parseSource, SOURCE_LABEL } from "../lib/parseSource";
-
-interface ClipSummary {
-  thumb?: string;
-  title?: string;
-  status?: string;
-  score?: number;
-}
-
-interface InboxEntry {
-  jobId: string;
-  clip: ClipSummary;
-  title?: string;
-  start?: number;
-}
+import {
+  ClipDetailModal,
+  ClipMediaPreview,
+} from "../components/ClipDetailModal";
+import { clipKey, type ClipItem } from "../lib/clips";
 
 interface InboxResponse {
-  clips?: InboxEntry[];
+  clips?: ClipItem[];
 }
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
 type Busy = "url" | "upload" | null;
 
-const VIDEO_EXTENSIONS = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".flv"];
+const VIDEO_EXTENSIONS = [
+  ".mp4",
+  ".mov",
+  ".mkv",
+  ".webm",
+  ".m4v",
+  ".ts",
+  ".flv",
+];
 const ACCEPT = `video/*,${VIDEO_EXTENSIONS.join(",")}`;
 
 function isVideoFile(file: File): boolean {
@@ -57,10 +56,10 @@ export default function Dashboard() {
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [touched, setTouched] = useState(false);
-  const [jobs, setJobs] = useState<any[]>([]);
   const [aiSetup, setAiSetup] = useState({ has_key: false, provider: "" });
   const [speechSetup, setSpeechSetup] = useState({ defaultInstalled: false });
-  const [recentClips, setRecentClips] = useState<InboxEntry[]>([]);
+  const [recentClips, setRecentClips] = useState<ClipItem[]>([]);
+  const [previewClip, setPreviewClip] = useState<ClipItem | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -73,20 +72,20 @@ export default function Dashboard() {
 
   const loadData = useCallback(async () => {
     try {
-      const [jobList, inbox, status] = await Promise.all([
-        apiFetch<any[]>("/api/jobs"),
+      const [inbox, status] = await Promise.all([
         apiFetch<InboxResponse>("/api/inbox"),
         apiFetch<any>("/api/status"),
       ]);
-      setJobs(Array.isArray(jobList) ? jobList : []);
       setRecentClips((inbox?.clips ?? []).slice(0, 4));
 
       setAiSetup({
         has_key: status?.ai?.has_key ?? false,
-        provider: status?.ai?.provider ?? ""
+        provider: status?.ai?.provider ?? "",
       });
       setSpeechSetup({
-        defaultInstalled: status?.speech?.en?.state === "ready"
+        defaultInstalled:
+          status?.speech?.en?.state === "ready" ||
+          status?.speech?.en?.state === "installed",
       });
     } catch {
       // Dashboard degrades gracefully when offline or unauthenticated.
@@ -109,7 +108,10 @@ export default function Dashboard() {
         formData.append("options", "{}");
         formData.append("creator", "");
         await apiFetch("/api/upload", { method: "POST", body: formData });
-        setNotice({ tone: "ok", text: `Uploaded “${file.name}”. Clipping has started.` });
+        setNotice({
+          tone: "ok",
+          text: `Uploaded "${file.name}". Clipping has started.`,
+        });
         await loadData();
       } catch (err: unknown) {
         setNotice({
@@ -136,7 +138,10 @@ export default function Dashboard() {
       });
       setUrl("");
       setTouched(false);
-      setNotice({ tone: "ok", text: "Job started. Clips will appear in your Inbox." });
+      setNotice({
+        tone: "ok",
+        text: "Job started. Clips will appear in your Inbox.",
+      });
       await loadData();
     } catch (err: unknown) {
       setNotice({
@@ -155,7 +160,7 @@ export default function Dashboard() {
       if (!video) {
         setNotice({
           tone: "error",
-          text: "That file type isn’t supported. Use mp4, mov, mkv, webm, m4v or flv.",
+          text: "That file type isn't supported. Use mp4, mov, mkv, webm, m4v or flv.",
         });
         return;
       }
@@ -191,22 +196,10 @@ export default function Dashboard() {
     await acceptFiles(files);
   };
 
-  const recentEntries = recentClips.map((c, idx) => {
-    const status = c.clip.status || "Processing";
-    return {
-      id: `${c.jobId}-${c.start ?? idx}`,
-      thumb: c.clip.thumb || `/media/${c.jobId}/thumb.jpg`,
-      title: c.clip.title || c.title || "Clip",
-      status,
-      isReady: status === "Ready" || status === "done",
-      score: Math.round(c.clip.score || 0),
-    };
-  });
-
   const steps = [
     !aiSetup.has_key,
     !speechSetup.defaultInstalled,
-    jobs.length === 0
+    recentClips.length === 0,
   ];
   const isFirstRun = steps.some(Boolean);
 
@@ -241,15 +234,24 @@ export default function Dashboard() {
 
       <section className="card hero" aria-labelledby="ingest-title">
         <div>
-          <h1 id="ingest-title" className="page-title" style={{ fontSize: "var(--text-3xl)" }}>
+          <h1
+            id="ingest-title"
+            className="page-title"
+            style={{ fontSize: "var(--text-3xl)" }}
+          >
             Create AI-powered clips in minutes
           </h1>
           <p className="hero-sub">
-            Paste a YouTube, Twitch or Kick link, or drop a video file, to extract vertical clips.
+            Paste a YouTube, Twitch or Kick link, or drop a video file, to
+            extract vertical clips.
           </p>
         </div>
 
-        <form className="ingest" onSubmit={(e) => void handleIngest(e)} noValidate>
+        <form
+          className="ingest"
+          onSubmit={(e) => void handleIngest(e)}
+          noValidate
+        >
           <label htmlFor="source-url" className="sr-only">
             Video link
           </label>
@@ -268,7 +270,11 @@ export default function Dashboard() {
             aria-invalid={showInvalid}
             aria-describedby="source-hint"
           />
-          <button type="submit" className="btn-primary lg" disabled={!canSubmit}>
+          <button
+            type="submit"
+            className="btn-primary lg"
+            disabled={!canSubmit}
+          >
             <Link2 size={18} aria-hidden="true" />
             {busy === "url" ? "Starting…" : "Ingest & clip"}
           </button>
@@ -276,14 +282,18 @@ export default function Dashboard() {
 
         <div className="ingest-meta" id="source-hint">
           {showInvalid ? (
-            <span className="field-error">Enter a valid link, for example https://youtu.be/…</span>
+            <span className="field-error">
+              Enter a valid link, for example https://youtu.be/…
+            </span>
           ) : source ? (
             <span className="chip ok">
               <Check size={12} aria-hidden="true" />
               {SOURCE_LABEL[source.kind]} detected
             </span>
           ) : (
-            <span className="muted small">YouTube, Twitch, Kick, or a direct video link</span>
+            <span className="muted small">
+              YouTube, Twitch, Kick, or a direct video link
+            </span>
           )}
         </div>
 
@@ -295,7 +305,9 @@ export default function Dashboard() {
         >
           <Upload size={20} aria-hidden="true" />
           <span className="strong">
-            {busy === "upload" ? "Uploading…" : "Drop a video here or click to browse"}
+            {busy === "upload"
+              ? "Uploading…"
+              : "Drop a video here or click to browse"}
           </span>
           <span className="muted small">mp4, mov, mkv, webm, m4v, flv</span>
         </button>
@@ -307,7 +319,11 @@ export default function Dashboard() {
           >
             <span>{notice.text}</span>
             {notice.tone === "ok" && (
-              <Link to="/app/inbox" className="nowrap" style={{ marginLeft: "auto" }}>
+              <Link
+                to="/app/inbox"
+                className="nowrap"
+                style={{ marginLeft: "auto" }}
+              >
                 Open Inbox →
               </Link>
             )}
@@ -324,7 +340,7 @@ export default function Dashboard() {
             {SETUP_STEPS.map((step, i) => (
               <li key={step.label}>
                 <span className="check-dot" aria-hidden="true">
-                  {i + 1}
+                  {steps[i] ? String(i + 1) : <Check size={12} />}
                 </span>
                 <div>
                   {step.external ? (
@@ -342,11 +358,13 @@ export default function Dashboard() {
             ))}
             <li>
               <span className="check-dot" aria-hidden="true">
-                3
+                {steps[2] ? "3" : <Check size={12} />}
               </span>
               <div>
                 <span className="strong">Create your first clip</span>
-                <p className="muted small">Paste a link or drop a file above.</p>
+                <p className="muted small">
+                  Paste a link or drop a file above.
+                </p>
               </div>
             </li>
           </ol>
@@ -361,29 +379,42 @@ export default function Dashboard() {
           {!isFirstRun && <Link to="/app/library">View library →</Link>}
         </div>
 
-        {recentEntries.length > 0 ? (
-          <div className="clip-grid">
-            {recentEntries.map((item) => (
-              <Link key={item.id} to="/app/inbox" className="clip-card">
-                <img
-                  src={item.thumb}
-                  alt=""
-                  loading="lazy"
-                  onError={(e) => {
-                    e.currentTarget.style.visibility = "hidden";
-                  }}
-                />
-                <div className="clip-card-shade" />
-                <div className="clip-card-top">
-                  <span className="badge-solid">
-                    <span className={`dot${item.isReady ? " ready" : ""}`} />
-                    {item.status}
-                  </span>
-                  {item.score > 0 && <span className="badge-solid mono">{item.score}</span>}
+        {recentClips.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {recentClips.map((item) => {
+              const key = clipKey(item.jobId, item.clipId);
+              const status = item.clip?.status || "done";
+              const isReady = status === "Ready" || status === "done";
+              const score = Math.round(item.clip?.score ?? item.score ?? 0);
+
+              return (
+                <div
+                  key={key}
+                  className="bg-surface-2 border border-line rounded-xl overflow-hidden flex flex-col hover:border-primary-500 transition-colors"
+                >
+                  <ClipMediaPreview
+                    item={item}
+                    heightClass="h-48"
+                    onOpenModal={(c) => setPreviewClip(c)}
+                  >
+                    <div className="absolute inset-x-0 top-0 z-10 p-2.5 flex items-center justify-between pointer-events-none">
+                      <span className="badge-solid">
+                        <span className={`dot${isReady ? " ready" : ""}`} />
+                        {status}
+                      </span>
+                      {score > 0 && (
+                        <span className="badge-solid mono">{score}</span>
+                      )}
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 z-10 p-3 bg-linear-to-t from-black/90 via-black/50 to-transparent pointer-events-none">
+                      <div className="text-sm font-semibold text-white truncate">
+                        {item.title || item.clip?.title || "Clip"}
+                      </div>
+                    </div>
+                  </ClipMediaPreview>
                 </div>
-                <div className="clip-card-title truncate">{item.title}</div>
-              </Link>
-            ))}
+              );
+            })}
           </div>
         ) : isFirstRun ? (
           <EmptyState
@@ -399,7 +430,8 @@ export default function Dashboard() {
               </button>
             }
           >
-            Clips from your videos and streams show up here once they’re generated.
+            Clips from your videos and streams show up here once they're
+            generated.
           </EmptyState>
         ) : (
           <EmptyState
@@ -411,10 +443,15 @@ export default function Dashboard() {
               </Link>
             }
           >
-            New clips appear in the Inbox as soon as they’re ready for review.
+            New clips appear in the Inbox as soon as they're ready for review.
           </EmptyState>
         )}
       </section>
+
+      <ClipDetailModal
+        item={previewClip}
+        onClose={() => setPreviewClip(null)}
+      />
     </div>
   );
 }

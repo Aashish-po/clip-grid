@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Library,
   Menu,
+  MonitorPlay,
   Moon,
   Radio,
   Scissors,
@@ -14,6 +15,7 @@ import {
   Sun,
   Telescope,
   HandCoins,
+  Users,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useTheme } from "../lib/use-theme";
@@ -39,7 +41,8 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/app/inbox", label: "Inbox", icon: Inbox },
-      { to: "/app/live", label: "Live Console", icon: Radio },
+      { to: "/app/live", label: "Live", icon: Radio },
+      { to: "/app/live-console", label: "Live Console", icon: MonitorPlay },
       { to: "/app/discover", label: "Live now", icon: Telescope },
       { to: "/app/library", label: "Library", icon: Library },
     ],
@@ -53,6 +56,7 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/app/studio", label: "Editor & Styles", icon: Scissors },
       { to: "/app/scheduler", label: "Scheduler", icon: CalendarClock },
+      { to: "/app/creators", label: "Creators", icon: Users },
     ],
   },
   {

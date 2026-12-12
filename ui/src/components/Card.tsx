@@ -5,9 +5,13 @@ interface CardProps {
   children: React.ReactNode;
 }
 
-export function Card({ className, children }: CardProps) {
+export function Card({ className = "", children }: CardProps) {
   return (
-    <div className={`bg-(--surface) border border-line rounded-xl p-6 ${className}`}>
+    <div
+      className={["bg-(--surface) border border-line rounded-xl p-6", className]
+        .filter(Boolean)
+        .join(" ")}
+    >
       {children}
     </div>
   );

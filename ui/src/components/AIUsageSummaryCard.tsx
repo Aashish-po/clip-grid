@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { apiFetch } from "../lib/api";
 import { estimateRowCostUsd, formatUsd } from "../lib/ai-pricing";
 
 export type UsageTaskFilter = "all" | "scoring" | "captions" | "chat";
@@ -67,49 +68,26 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
 }) => {
   const [selectedTask, setSelectedTask] = useState<UsageTaskFilter>("all");
   const [manualRefreshCount, setManualRefreshCount] = useState<number>(0);
-  const [prevRefreshKey, setPrevRefreshKey] = useState<number>(refreshKey);
-  const [rows, setRows] = useState<ModelUsageSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const requestSignature = `${selectedTask}:${refreshKey}:${manualRefreshCount}`;
 
-  if (refreshKey !== prevRefreshKey) {
-    setPrevRefreshKey(refreshKey);
-    setLoading(true);
-    setError(null);
-  }
-
-  const handleSelectTask = (task: UsageTaskFilter) => {
-    if (task === selectedTask) return;
-    setSelectedTask(task);
-    setLoading(true);
-    setError(null);
-  };
-
-  const handleManualRefresh = () => {
-    setLoading(true);
-    setError(null);
-    setManualRefreshCount((c) => c + 1);
-  };
+  const [fetchState, setFetchState] = useState<{
+    resolvedSignature: string;
+    rows: ModelUsageSummary[];
+    error: string | null;
+  }>({
+    resolvedSignature: "",
+    rows: [],
+    error: null,
+  });
 
   useEffect(() => {
     const controller = new AbortController();
-
     const query =
       selectedTask === "all" ? "" : `?task=${encodeURIComponent(selectedTask)}`;
 
-    fetch(`/api/ai/usage${query}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
+    apiFetch<UsageApiResponse>(`/api/ai/usage${query}`, {
       signal: controller.signal,
     })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(
-            `Failed to load usage telemetry (HTTP ${res.status})`,
-          );
-        }
-        return (await res.json()) as UsageApiResponse;
-      })
       .then((data) => {
         const sorted = [...(data.usage ?? [])].sort(
           (a, b) =>
@@ -117,21 +95,29 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
             b.output_tokens -
             (a.input_tokens + a.output_tokens),
         );
-        setRows(sorted);
-        setLoading(false);
+        setFetchState({
+          resolvedSignature: requestSignature,
+          rows: sorted,
+          error: null,
+        });
       })
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === "AbortError") return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to load AI usage metrics",
-        );
-        setLoading(false);
+        setFetchState({
+          resolvedSignature: requestSignature,
+          rows: [],
+          error:
+            err instanceof Error
+              ? err.message
+              : "Unable to load AI usage metrics",
+        });
       });
 
     return () => controller.abort();
-  }, [selectedTask, refreshKey, manualRefreshCount]);
+  }, [selectedTask, requestSignature]);
+
+  const loading = fetchState.resolvedSignature !== requestSignature;
+  const { rows, error } = fetchState;
 
   const totals = useMemo(() => {
     let requests = 0;
@@ -212,7 +198,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
           <div
             role="group"
             aria-label="Filter AI usage by task"
-            className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+            className="inline-flex h-8 items-stretch rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
           >
             {TASK_FILTER_OPTIONS.map((option) => {
               const active = selectedTask === option.value;
@@ -221,8 +207,8 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                   key={option.value}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => handleSelectTask(option.value)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  onClick={() => setSelectedTask(option.value)}
+                  className={`flex h-full items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium leading-none transition ${
                     active
                       ? "bg-indigo-600 text-white shadow-sm"
                       : "text-zinc-400 hover:text-zinc-200"
@@ -236,9 +222,9 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
 
           <button
             type="button"
-            onClick={handleManualRefresh}
+            onClick={() => setManualRefreshCount((c) => c + 1)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className={loading ? "animate-spin" : ""}>↻</span>
             {loading ? "Refreshing..." : "Refresh"}

@@ -3,11 +3,15 @@ import { apiFetch } from "./api";
 export type ManualRequestState = "queued" | "processing" | "completed" | "failed";
 
 export interface LiveVerdict {
+  /** Stream time (seconds) the check judged. */
   t: number;
+  /** e.g. "Clipped: both judges agreed", "Skipped: nobody talking". */
   result: string;
-  score?: number;
-  reason?: string;
-  clip_id?: string;
+  /** Words-judge score (0-100), when the check got that far. */
+  transcript?: number | null;
+  /** Reaction-judge score (0-100), when the check got that far. */
+  reaction?: number | null;
+  trigger?: string | null;
 }
 
 export interface LiveManualRequest {
@@ -26,6 +30,7 @@ export interface LiveStatus {
   elapsedSeconds: number;
   bufferSeconds: number;
   analysisEveryMin: number;
+  autoClip?: boolean;
   pendingClips: number;
   level: number[];
   chat: number[];
@@ -42,10 +47,12 @@ export interface LiveStatus {
 }
 
 export function fetchLiveStatus(
-  jobId: string,
+  streamId: string,
   signal?: AbortSignal,
 ): Promise<LiveStatus> {
-  return apiFetch(`/api/live/${encodeURIComponent(jobId)}/status`, { signal });
+  return apiFetch(`/api/live/streams/${encodeURIComponent(streamId)}/status`, {
+    signal,
+  });
 }
 
 export function requestLiveClip(
@@ -59,10 +66,16 @@ export function requestLiveClip(
   clipId: string | null;
   replayed: boolean;
 }> {
-  return apiFetch(`/api/live/${encodeURIComponent(jobId)}/clip`, {
+  return apiFetch(`/api/live/streams/${encodeURIComponent(jobId)}/clip`, {
     method: "POST",
-    body: JSON.stringify({ seconds, requestId }),
-  });
+    body: JSON.stringify({ duration_sec: seconds, request_id: requestId }),
+  }).then((data: any) => ({
+    jobId: data?.job_id ?? data?.jobId ?? jobId,
+    requestId,
+    state: data?.status ?? data?.state ?? "queued",
+    clipId: data?.clip_id ?? data?.clipId ?? null,
+    replayed: Boolean(data?.replayed),
+  }));
 }
 
 export function updateLiveSettings(
@@ -72,5 +85,21 @@ export function updateLiveSettings(
   return apiFetch(`/api/live/${encodeURIComponent(jobId)}/settings`, {
     method: "PATCH",
     body: JSON.stringify({ analysisEveryMin }),
+  });
+}
+
+export interface LiveAiSettings {
+  ai_every_min: number;
+  auto_clip: boolean;
+  min_score: number;
+}
+
+export function updateLiveAiSettings(
+  streamId: string,
+  patch: Partial<LiveAiSettings>,
+): Promise<{ ok: boolean; settings: LiveAiSettings }> {
+  return apiFetch(`/api/live/streams/${encodeURIComponent(streamId)}/ai-settings`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
   });
 }

@@ -54,12 +54,13 @@ export function Dialog(props: DialogProps) {
     closeOnOverlayClick = true,
   } = props;
   const dismiss = onClose ?? onCancel;
-  if (!dismiss) {
-    throw new Error("Dialog requires an onClose or onCancel handler.");
-  }
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousActiveElement = useRef<HTMLElement | null>(null);
-  const focusableElementsRef = useRef<HTMLElement[]>([]);
+  const latestRef = useRef({ dismiss, closeOnEscape, busy });
+
+  useEffect(() => {
+    latestRef.current = { dismiss, closeOnEscape, busy };
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -67,16 +68,18 @@ export function Dialog(props: DialogProps) {
     previousActiveElement.current = document.activeElement as HTMLElement;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && closeOnEscape) {
+      const state = latestRef.current;
+      if (e.key === "Escape" && state.closeOnEscape) {
         e.preventDefault();
-        if (!busy) dismiss();
+        if (!state.busy) state.dismiss?.();
         return;
       }
 
-      if (e.key === "Tab" && focusableElementsRef.current.length > 0) {
-        const first = focusableElementsRef.current[0];
-        const last =
-          focusableElementsRef.current[focusableElementsRef.current.length - 1];
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusable = getFocusableElements(dialogRef.current);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
 
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault();
@@ -91,22 +94,24 @@ export function Dialog(props: DialogProps) {
     document.addEventListener("keydown", handleKeyDown);
     document.body.style.overflow = "hidden";
 
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if (dialogRef.current) {
-        focusableElementsRef.current = getFocusableElements(dialogRef.current);
-        const firstFocusable = focusableElementsRef.current[0];
+        const firstFocusable = getFocusableElements(dialogRef.current)[0];
         firstFocusable?.focus();
       }
     });
 
     return () => {
+      cancelAnimationFrame(frame);
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
-      if (previousActiveElement.current) {
-        previousActiveElement.current.focus();
-      }
+      previousActiveElement.current?.focus();
     };
-  }, [isOpen, dismiss, closeOnEscape, busy]);
+  }, [isOpen]);
+
+  if (!dismiss) {
+    throw new Error("Dialog requires an onClose or onCancel handler.");
+  }
 
   if (!isOpen) return null;
 
@@ -118,20 +123,20 @@ export function Dialog(props: DialogProps) {
 
   const dialogContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-60 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby={title ? "dialog-title" : undefined}
       aria-describedby={description ? "dialog-description" : undefined}
     >
       <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
+        className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity z-50"
         aria-hidden="true"
         onClick={closeOnOverlayClick && !busy ? dismiss : undefined}
       />
       <div
         ref={dialogRef}
-        className={`w-full ${sizeClasses[size]} bg-surface-1 border border-line ring-1 ring-white/5 rounded-xl shadow-2xl overflow-hidden`}
+        className={`w-full ${sizeClasses[size]} bg-surface-1 border border-line ring-1 ring-white/5 rounded-xl shadow-2xl overflow-hidden z-70`}
       >
         <div className="flex items-start justify-between p-4 border-b border-line">
           <div className="flex-1 pr-4">

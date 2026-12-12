@@ -14,6 +14,7 @@ import PageBoundary from "./components/PageBoundary";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Inbox = lazy(() => import("./pages/Inbox"));
 const LiveConsole = lazy(() => import("./pages/LiveConsole"));
+const LiveSection = lazy(() => import("./pages/LiveSection"));
 const Studio = lazy(() => import("./pages/Studio"));
 const Library = lazy(() => import("./pages/Library"));
 const Scheduler = lazy(() => import("./pages/Scheduler"));
@@ -29,6 +30,7 @@ const Logout = lazy(() => import("./pages/Logout"));
 const Discover = lazy(() => import("./pages/Discover"));
 const Campaigns = lazy(() => import("./pages/Campaigns"));
 const Styles = lazy(() => import("./pages/Styles"));
+const Creators = lazy(() => import("./pages/Creators"));
 
 function PageRedirect({ to, hash }: { to: string; hash?: string }) {
   const location = useLocation();
@@ -72,12 +74,14 @@ const router = createBrowserRouter(
         <Route index element={<Dashboard />} />
         <Route path="dashboard" element={<PageRedirect to="/app" />} />
         <Route path="inbox" element={<Inbox />} />
-        <Route path="live" element={<LiveConsole />} />
+        <Route path="live" element={<LiveSection />} />
+        <Route path="live-console" element={<LiveConsole />} />
         <Route path="discover" element={<Discover />} />
         <Route path="campaigns" element={<Campaigns />} />
         <Route path="studio" element={<Studio />} />
         <Route path="styles" element={<Styles />} />
         <Route path="library" element={<Library />} />
+        <Route path="creators" element={<Creators />} />
         <Route path="autopilot" element={<Scheduler />} />
         <Route path="scheduler" element={<Scheduler />} />
         <Route path="settings" element={<Settings />} />

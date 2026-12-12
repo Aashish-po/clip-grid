@@ -8,10 +8,15 @@
     "typecheck": "tsc -b --noEmit",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "vitest run",
     "test:routes": "node scripts/smoke-routes.mjs",
     "preview": "vite preview"
   },
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
+  },
   "dependencies": {
+    "hls.js": "^1.7.4",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -20,10 +25,13 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "jsdom": "^29.1.1",
     "oxlint": "^1.90.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~7.0.2",

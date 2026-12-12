@@ -5,12 +5,12 @@ import { apiFetch, usePoll } from "../lib/api";
 import {
   type ClipItem,
   clipKey,
-  clipThumbUrl,
   formatDuration,
   clipDownloadUrl,
 } from "../lib/clips";
 import { EmptyState, PageHeader } from "../components/ui";
 import PostClipsDialog from "../components/PostClipsDialog";
+import { ClipDetailModal, ClipMediaPreview } from "../components/ClipDetailModal";
 
 type StatusFilter = "all" | "draft" | "ready" | "scheduled" | "published";
 type SourceFilter = "all" | "youtube" | "twitch" | "kick";
@@ -110,6 +110,7 @@ export default function LibraryPage() {
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<LibraryClip[] | null>(null);
+  const [previewClip, setPreviewClip] = useState<LibraryClip | null>(null);
   const filters: FilterState = {
     status: parseFilter(searchParams.get("status"), STATUS_FILTERS, "all"),
     source: parseFilter(searchParams.get("source"), SOURCE_FILTERS, "all"),
@@ -446,6 +447,14 @@ export default function LibraryPage() {
         />
       )}
 
+      <ClipDetailModal
+        item={previewClip}
+        onClose={() => setPreviewClip(null)}
+        onPost={(clip) => setPostTargets([clip as LibraryClip])}
+        onReject={(clip) => void handleAction(clip.jobId, clip.clipId, "reject")}
+        onCopySaved={() => reload()}
+      />
+
       <section className="card">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <div>
@@ -611,124 +620,131 @@ export default function LibraryPage() {
             const durationSec = Math.round(
               item.duration || item.end - item.start,
             );
-            const thumbUrl = clipThumbUrl(item);
             const downloadUrl = clipDownloadUrl(item);
 
             return (
               <article
                 key={key}
                 aria-label={item.title || "Clip"}
-                className={`bg-bg border-2 rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:border-primary-500 focus-visible:outline-none ${
+                className={`bg-surface-2 border-2 rounded-xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:border-primary-500 focus-visible:outline-none ${
                   isSelected ? "border-primary-500" : "border-line"
                 }`}
                 tabIndex={0}
               >
-                <div className="relative h-44 bg-black">
-                  <img
-                    src={thumbUrl}
-                    alt={item.title}
-                    className="w-full h-full object-cover opacity-85"
-                    onError={(e: React.SyntheticEvent<HTMLImageElement>) => {
-                      e.currentTarget.style.display = "none";
-                    }}
-                  />
-                  <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={(e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        navigate(
-                          `/app/studio?job=${encodeURIComponent(item.jobId)}&clip=${encodeURIComponent(item.clipId)}`,
-                        );
-                      }}
-                      className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-primary-400 text-xs font-medium hover:bg-primary-500 hover:text-ink transition-colors"
+                <div>
+                  <ClipMediaPreview
+                    item={item}
+                    onOpenModal={(clipItem) => setPreviewClip(clipItem)}
+                  >
+                    <div
+                      className="absolute bottom-2 left-2 z-10 flex items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      Edit
-                    </button>
-                    {downloadUrl && (
-                      <a
-                        href={downloadUrl}
-                        download
-                        onClick={(e) => e.stopPropagation()}
-                        title="Download"
-                        aria-label={`Download ${item.title || "clip"}`}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(
+                            `/app/studio?job=${encodeURIComponent(item.jobId)}&clip=${encodeURIComponent(item.clipId)}`,
+                          )
+                        }
+                        className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-primary-400 text-xs font-medium hover:bg-primary-500 hover:text-ink transition-colors"
+                      >
+                        Edit
+                      </button>
+                      {downloadUrl && (
+                        <a
+                          href={downloadUrl}
+                          download
+                          title="Download"
+                          aria-label={`Download ${item.title || "clip"}`}
+                          className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                        >
+                          ↓
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => void handleShare(e, item)}
+                        title="Share"
+                        aria-label={`Share ${item.title || "clip"}`}
                         className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
                       >
-                        ↓
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => void handleShare(e, item)}
-                      title="Share"
-                      aria-label={`Share ${item.title || "clip"}`}
-                      className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
-                    >
-                      →
-                    </button>
-                  </div>
-                </div>
+                        →
+                      </button>
+                    </div>
+                  </ClipMediaPreview>
 
-                <div className="p-4 flex flex-col flex-1 justify-between">
-                  <div>
-                    <label className="mb-2 inline-flex items-center gap-2 text-xs text-fg-secondary">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${item.title || "clip"}`}
-                        checked={isSelected}
-                        onChange={() => toggleSelect(key)}
-                      />
-                      Select clip
-                    </label>
-                    <div className="flex items-center justify-between text-xs text-fg-muted mb-1">
-                      <span className="uppercase tracking-wider">
-                        {item.creator ? `Creator: ${item.creator}` : "General"}
-                      </span>
-                      {isFallback && (
-                        <span className="text-xs font-medium text-danger">
-                          ⚠ Picked by loudness
-                        </span>
-                      )}
-                      <span>
+                  <div className="p-4 pb-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-fg-secondary cursor-pointer">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${item.title || "clip"}`}
+                          checked={isSelected}
+                          onChange={() => toggleSelect(key)}
+                        />
+                        Select clip
+                      </label>
+                      <span className="text-xs font-medium text-primary-400">
                         {formatDuration(Math.max(0, durationSec))} • Score{" "}
                         {Math.round(item.clip.score ?? item.score ?? 0)}
                       </span>
                     </div>
-                    <h3 className="text-base font-semibold text-fg leading-snug">
+
+                    <div className="flex items-center justify-between text-[11px] text-fg-muted uppercase tracking-wider">
+                      <span className="truncate">
+                        {item.creator ? `Creator: ${item.creator}` : "General"}
+                      </span>
+                      {isFallback && (
+                        <span className="text-danger font-medium shrink-0">
+                          ⚠ Loudness
+                        </span>
+                      )}
+                      {isRejected && (
+                        <span className="text-fg-muted font-medium shrink-0">
+                          ⊘ Rejected
+                        </span>
+                      )}
+                    </div>
+
+                    <h3
+                      onClick={() => setPreviewClip(item)}
+                      className="text-base font-semibold text-fg leading-snug line-clamp-2 min-h-11 cursor-pointer hover:text-primary-400 transition-colors"
+                    >
                       {item.title}
                     </h3>
                   </div>
+                </div>
 
-                  <div className="flex gap-2 mt-4">
-                    <button
-                      type="button"
-                      disabled={isRejected || actionLoading === `${key}-reject`}
-                      onClick={() =>
-                        void handleAction(item.jobId, item.clipId, "reject")
-                      }
-                      className={`btn-secondary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
-                      style={{
-                        padding: "var(--s2) var(--s3)",
-                        fontSize: "var(--text-xs)",
-                      }}
-                    >
-                      Reject
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRejected || actionLoading === `${key}-post`}
-                      onClick={() =>
-                        void handleAction(item.jobId, item.clipId, "post")
-                      }
-                      className={`btn-primary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
-                      style={{
-                        padding: "var(--s2) var(--s3)",
-                        fontSize: "var(--text-xs)",
-                      }}
-                    >
-                      Post
-                    </button>
-                  </div>
+                <div className="p-4 pt-2 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={isRejected || actionLoading === `${key}-reject`}
+                    onClick={() =>
+                      void handleAction(item.jobId, item.clipId, "reject")
+                    }
+                    className={`btn-secondary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
+                    style={{
+                      padding: "var(--s2) var(--s3)",
+                      fontSize: "var(--text-xs)",
+                    }}
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRejected || actionLoading === `${key}-post`}
+                    onClick={() =>
+                      void handleAction(item.jobId, item.clipId, "post")
+                    }
+                    className={`btn-primary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
+                    style={{
+                      padding: "var(--s2) var(--s3)",
+                      fontSize: "var(--text-xs)",
+                    }}
+                  >
+                    Post
+                  </button>
                 </div>
               </article>
             );

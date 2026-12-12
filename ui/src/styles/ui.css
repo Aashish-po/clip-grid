@@ -14,7 +14,7 @@
   --text-primary: #0f1713;
   --text-secondary: #3d4a44;
   --text-muted: #6b7b73;
-  --ink: #f6f8f7;
+  --ink: #07110c;
 
   /* Brand - slightly adjusted for light mode */
   --primary-500: #059669;
@@ -23,6 +23,10 @@
   --primary-400: #10b981;
   --highlight-lime: #84a927;
   --accent-amber: #d97706;
+  --accent-blue: #2563eb;
+  --accent-pink: #db2777;
+  --accent-purple: #9333ea;
+  --live-badge: #b4232c;
   --brand-gradient: linear-gradient(135deg, #059669, #10b981);
 
   /* Semantic */
@@ -606,6 +610,11 @@
 }
 .menu-item.danger {
   color: var(--danger-text-small);
+}
+.divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: var(--s2) 0;
 }
 
 /* ---------- Sidebar brand logo ---------- */

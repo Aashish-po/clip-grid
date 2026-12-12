@@ -1,5 +1,13 @@
 /* Settings page primitives. Tokens only. */
 
+/* Vertical stack for card/form children. :where() keeps specificity at
+   (0,1,0) so .ai-provider-card/.ai-provider-form gap overrides below win. */
+:where(.page) .stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -14,6 +22,7 @@
 }
 .field-hint {
   font-size: var(--text-xs);
+  line-height: 1.5;
   color: var(--text-muted);
 }
 .field-hint.error {
@@ -73,7 +82,7 @@
   border-top: 1px solid var(--border);
 }
 .ai-model-input {
-  align-items: stretch;
+  align-items: center;
 }
 
 .chip-list {
@@ -102,6 +111,41 @@ button.chip:hover {
   padding: var(--s1) var(--s3);
   font-size: var(--text-xs);
   border-radius: var(--r-md);
+}
+
+/* Button text alignment on this page.
+   .btn-primary has no border while .btn-secondary/.btn-danger do, so paired
+   buttons (Save & test/Save, Connect/Save credentials) differed by 2px in
+   height and their labels sat on different baselines. Match the border. */
+.page .btn-primary {
+  border: 1px solid transparent;
+  line-height: 1.5;
+}
+.page .btn-secondary,
+.page .btn-danger {
+  line-height: 1.5;
+}
+
+/* Buttons next to a text field must match the field's height: same vertical
+   padding as .input (--s2) and no wrapping, so the button label and the
+   field text share one baseline and the hint below starts at the same
+   offset in every column. */
+.page .field .row > .btn-primary,
+.page .field .row > .btn-secondary,
+.page .field .row > .btn-danger {
+  padding-top: var(--s2);
+  padding-bottom: var(--s2);
+  white-space: nowrap;
+}
+.page .nowrap {
+  white-space: nowrap;
+}
+
+/* Selects keep their own line-height in the UA stylesheet, which made them
+   ~1px shorter than text inputs and shifted the hint row below them.
+   Pin the height to the text-input box: padding + one 1.5 line + borders. */
+.page select.input {
+  min-height: calc(var(--s2) * 2 + 1.5em + 2px);
 }
 
 .subcard {
@@ -192,6 +236,8 @@ button.chip:hover {
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
   transition:
     background-color var(--ease),
     border-color var(--ease),
@@ -232,6 +278,41 @@ button.chip:hover {
 .platform-guide a:hover {
   color: var(--primary-hover);
 }
+.platform-console-link {
+  margin-top: var(--s1);
+  font-size: var(--text-sm);
+}
+.platform-console-link a,
+.platform-step-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--primary-400);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.platform-console-link a:hover,
+.platform-step-link:hover {
+  color: var(--primary-hover);
+}
+.platform-step-link {
+  white-space: nowrap;
+}
+.platform-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding-left: 22px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.platform-notes li {
+  padding-left: var(--s1);
+  overflow-wrap: anywhere;
+}
 .platform-steps {
   display: flex;
   flex-direction: column;
@@ -241,6 +322,7 @@ button.chip:hover {
 }
 .platform-steps li {
   padding-left: var(--s1);
+  overflow-wrap: anywhere;
 }
 .platform-fields {
   display: grid;
@@ -269,6 +351,7 @@ button.chip:hover {
 }
 .platform-https-warning {
   border-color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 10%, var(--surface-1));
   color: var(--text-secondary);
 }
 .platform-https-warning code {

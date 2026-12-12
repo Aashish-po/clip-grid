@@ -4,6 +4,8 @@
   "ignorePatterns": ["dist", "assets"],
   "rules": {
     "react/rules-of-hooks": "error",
+    "react/refs": "error",
+    "react/set-state-in-effect": "error",
     "react/only-export-components": ["warn", { "allowConstantExport": true }]
   }
 }

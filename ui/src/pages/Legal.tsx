@@ -17,32 +17,43 @@ interface LegalProps {
 }
 
 export default function Legal({ page }: LegalProps) {
-  const [meta, setMeta] = useState<LegalMeta | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [state, setState] = useState<{
+    resolvedPage: string;
+    meta: LegalMeta | null;
+    error: string;
+  }>({
+    resolvedPage: "",
+    meta: null,
+    error: "",
+  });
 
   useEffect(() => {
     let active = true;
 
     apiFetch<LegalMeta>(`/api/legal/${encodeURIComponent(page)}`)
       .then((data) => {
-        if (active) setMeta(data);
+        if (active) {
+          setState({ resolvedPage: page, meta: data, error: "" });
+        }
       })
       .catch((err: unknown) => {
         if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load legal page",
-          );
+          setState({
+            resolvedPage: page,
+            meta: null,
+            error:
+              err instanceof Error ? err.message : "Failed to load legal page",
+          });
         }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
       });
 
     return () => {
       active = false;
     };
   }, [page]);
+
+  const loading = state.resolvedPage !== page;
+  const { meta, error } = state;
 
   if (loading) {
     return (
@@ -100,31 +111,22 @@ export default function Legal({ page }: LegalProps) {
             <p>This agreement is governed by {governingLaw}.</p>
           </div>
 
-            <footer className="mt-10 pt-8 border-t border-line text-sm text-fg-secondary flex flex-wrap items-center justify-between gap-4">
-              <Link to="/" className="text-primary-400 hover:underline">
-                ← Back to ClipGrid
+          <footer className="mt-10 pt-8 border-t border-line text-sm text-fg-secondary flex flex-wrap items-center justify-between gap-4">
+            <Link to="/" className="text-primary-400 hover:underline">
+              ← Back to ClipGrid
+            </Link>
+            <div className="flex items-center gap-4">
+              <Link to="/privacy" className="hover:text-fg">
+                Privacy
               </Link>
-              <div className="flex items-center gap-4">
-                <Link to="/privacy" className="hover:text-fg-secondary">
-                  Privacy
-                </Link>
-                <Link to="/terms" className="hover:text-fg-secondary">
-                  Terms
-                </Link>
-                <Link to="/acceptable-use" className="hover:text-fg-secondary">
-                  Acceptable Use
-                </Link>
-                <Link to="/cookie" className="hover:text-fg-secondary">
-                  Cookie Policy
-                </Link>
-                <Link to="/dmca" className="hover:text-fg-secondary">
-                  DMCA
-                </Link>
-                <Link to="/data-deletion" className="hover:text-fg-secondary">
-                  Data Deletion
-                </Link>
-              </div>
-            </footer>
+              <Link to="/terms" className="hover:text-fg">
+                Terms
+              </Link>
+              <Link to="/acceptable-use" className="hover:text-fg">
+                Acceptable Use
+              </Link>
+            </div>
+          </footer>
         </article>
       </div>
     </div>
