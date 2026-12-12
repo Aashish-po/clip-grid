@@ -1050,7 +1050,7 @@ async def proxy_hls_manifest(
     _validate_public_http_url(target_url)
 
     try:
-        upstream = await _proxy_client.get(target_url)
+        upstream = await _proxy_client.get(target_url, follow_redirects=False)
         upstream.raise_for_status()
     except HTTPException:
         raise
