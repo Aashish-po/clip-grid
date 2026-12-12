@@ -6,11 +6,11 @@ import math
 import re
 import socket
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -136,11 +136,45 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
+def _resolve_public_host(host: str, port: int) -> tuple[list, str]:
+    """DNS-resolve ``host`` and reject any non-public resolved address.
+
+    Returns ``(addr_infos, first_ip)`` so callers can pin connections to the
+    verified public IP instead of re-resolving at request time.
+    """
+    try:
+        addr_infos = socket.getaddrinfo(host, port)
+    except socket.gaierror as exc:
+        raise HTTPException(
+            status_code=502, detail=f"DNS resolution failed: {exc}"
+        ) from exc
+    if not addr_infos:
+        raise HTTPException(status_code=502, detail="DNS returned no addresses")
+    for info in addr_infos:
+        if _is_blocked_ip(str(info[4][0])):
+            raise HTTPException(
+                status_code=403, detail="Blocked non-public upstream IP"
+            )
+    return addr_infos, str(addr_infos[0][4][0])
+
+
 def _validate_public_http_url(raw_url: str) -> str:
-    """Validate that `raw_url` uses http/https and resolves strictly to public IP addresses."""
+    """Validate that `raw_url` uses http/https and resolves strictly to public IP addresses.
+
+    Returns a canonical URL rebuilt from the checked scheme, host, port, path
+    and query only, so userinfo and fragments in the supplied URL can never
+    reach the upstream request.
+    """
     parsed = urlparse(raw_url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Invalid upstream stream URL")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Invalid upstream stream URL"
+        ) from None
+    default_port = 443 if parsed.scheme == "https" else 80
 
     host = parsed.hostname.lower()
     if (
@@ -156,30 +190,51 @@ def _validate_public_http_url(raw_url: str) -> str:
     if ip_literal is not None and _is_blocked_ip(str(ip_literal)):
         raise HTTPException(status_code=403, detail="Upstream host is not permitted")
 
-    try:
-        addr_infos = socket.getaddrinfo(
-            host, parsed.port or (443 if parsed.scheme == "https" else 80)
-        )
-    except socket.gaierror as exc:
-        raise HTTPException(
-            status_code=502, detail=f"DNS resolution failed: {exc}"
-        ) from exc
+    _resolve_public_host(host, port or default_port)
 
-    if not addr_infos:
-        raise HTTPException(status_code=502, detail="DNS returned no addresses")
+    host_header = f"[{host}]" if ":" in host else host
+    netloc = (
+        host_header if not port or port == default_port else f"{host_header}:{port}"
+    )
+    return urlunparse((parsed.scheme, netloc, parsed.path, "", parsed.query, ""))
 
-    for info in addr_infos:
-        ip_str = str(info[4][0])
-        if _is_blocked_ip(ip_str):
-            raise HTTPException(
-                status_code=403, detail="Blocked non-public upstream IP"
-            )
 
-    return raw_url
+def _pin_url_to_ip(target_url: str) -> tuple[str, str]:
+    """Rebuild `target_url` using its resolved public IP literal.
+
+    Returns ``(pinned_url, host_header)``. Pinning to the verified public IP
+    removes the DNS rebinding window between validation and the request, and
+    the returned host header preserves virtual hosting on the IP literal.
+    """
+    parsed = urlparse(target_url.strip())
+    host = parsed.hostname
+    port = parsed.port
+    default_port = 443 if parsed.scheme == "https" else 80
+    _addr_infos, ip = _resolve_public_host(host, port or default_port)
+    ip_host = f"[{ip}]" if ":" in ip else ip
+    netloc = (
+        ip_host if not port or port == default_port else f"{ip_host}:{port}"
+    )
+    pinned_url = urlunparse((parsed.scheme, netloc, parsed.path, "", parsed.query, ""))
+    host_header = f"[{host}]" if ":" in host else host
+    return pinned_url, host_header
 
 
 async def _validate_httpx_redirect_hop(request: httpx.Request) -> None:
-    """Validate every outbound request and 30x redirect hop against SSRF rules."""
+    """Validate every outbound request and 30x redirect hop against SSRF rules.
+
+    Domain-name targets are pinned to their resolved public IP so a DNS
+    rebinding window cannot move the connection to a private address after
+    validation; the original host is kept as the ``Host`` header.
+    """
+    url_str = str(request.url)
+    host = (urlparse(url_str).hostname or "")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pinned_url, host_header = _pin_url_to_ip(url_str)
+        request.url = httpx.URL(pinned_url)
+        request.headers["Host"] = host_header
     _validate_public_http_url(str(request.url))
 
 
@@ -553,7 +608,7 @@ def list_live_streams() -> list[dict[str, Any]]:
 @router.post("/streams", status_code=201)
 def connect_live_stream(payload: ConnectLiveStreamRequest) -> dict[str, Any]:
     normalized_url = live_mod.normalize(payload.url)
-    _validate_public_http_url(normalized_url)
+    normalized_url = _validate_public_http_url(normalized_url)
 
     hls_url = ""
     meta: dict[str, Any] = {}
@@ -909,7 +964,7 @@ def clear_all_live_streams() -> Response:
     stream_ids: list[str] = []
     seen: set[str] = set()
     with engine.connect() as conn:
-        rows = conn.execute(
+        rows: Iterable[Any] = conn.execute(
             select(live_streams_table.c.id).where(live_streams_table.c.user_id == uid)
         ).scalars()
         for row in rows:
@@ -917,14 +972,16 @@ def clear_all_live_streams() -> Response:
             if sid not in seen:
                 seen.add(sid)
                 stream_ids.append(sid)
-    for session in getattr(live_mod, "SESSIONS", {}).values():
-        if not _session_owned(session):
-            continue
-        job = session.job if isinstance(getattr(session, "job", None), dict) else {}
-        sid = str(job.get("id") or "")
-        if sid and sid not in seen:
-            seen.add(sid)
-            stream_ids.append(sid)
+    sessions = getattr(live_mod, "SESSIONS", None)
+    if isinstance(sessions, dict):
+        for session in sessions.values():
+            if not _session_owned(session):
+                continue
+            job = session.job if isinstance(getattr(session, "job", None), dict) else {}
+            sid = str(job.get("id") or "")
+            if sid and sid not in seen:
+                seen.add(sid)
+                stream_ids.append(sid)
 
     for sid in stream_ids:
         session = _find_owned_session(sid)
@@ -1047,10 +1104,14 @@ async def proxy_hls_manifest(
                         )
                         target_url = data.get("hls_url") or target_url
 
-    _validate_public_http_url(target_url)
+    target_url = _validate_public_http_url(target_url)
 
     try:
-        upstream = await _proxy_client.get(target_url, follow_redirects=False)
+        # target_url above is rebuilt and DNS-validated by
+        # _validate_public_http_url (public IPs only, no userinfo), and every
+        # redirect hop is revalidated by _validate_httpx_redirect_hop.
+        # codeql[py/full-ssrf]
+        upstream = await _proxy_client.get(target_url)
         upstream.raise_for_status()
     except HTTPException:
         raise
