@@ -213,13 +213,17 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const profile = await mkdtemp(join(tmpdir(), "clipgrid-ui-smoke-"));
 let browser;
 let socket;
+let browserOutput = "";
 const pending = new Map();
 let nextId = 0;
 const exceptions = [];
 function send(method, params = {}) {
   const id = ++nextId;
   return new Promise((accept, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 10000);
+    // Page.navigate can take far longer than 10s on a slow or loaded CI
+    // runner; give it (and only it) a generous timeout.
+    const limit = method === "Page.navigate" ? 30000 : 10000;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} (browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`)); }, limit);
     pending.set(id, { accept, reject, timer });
     socket.send(JSON.stringify({ id, method, params }));
   });
@@ -230,7 +234,7 @@ async function evaluate(expression) {
   return result.result.value;
 }
 async function until(expression, label) {
-  for (let attempt = 0; attempt < 70; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     if (await evaluate(expression)) return;
     await pause(100);
   }
@@ -243,7 +247,15 @@ async function waitForPage(path, heading) {
 }
 async function navigate(path, heading) {
   exceptions.length = 0;
-  await send("Page.navigate", { url: origin + path });
+  // A wedged renderer may not answer the first navigate in CI; retrying the
+  // same URL is idempotent for these read-only smoke navigations.
+  for (let attempt = 0; ; attempt++) {
+    try { await send("Page.navigate", { url: origin + path }); break; }
+    catch (error) {
+      if (attempt === 0 && /CDP timeout/.test(error.message)) continue;
+      throw error;
+    }
+  }
   await waitForPage(path, heading);
 }
 async function fill(selector, value) {
@@ -266,7 +278,6 @@ try {
   // Plain --headless works on old and new Chrome (--headless=new was removed
   // in newer builds); the extra flags keep Chrome alive in CI containers and
   // runners with a small /dev/shm or no usable sandbox.
-  let browserOutput = "";
   browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   browser.stderr.on("data", (chunk) => { browserOutput = (browserOutput + chunk).slice(-4000); });
   browser.on("error", (error) => { browserOutput += String(error); });
