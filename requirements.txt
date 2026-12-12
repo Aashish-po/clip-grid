@@ -11,7 +11,7 @@ pyjwt==2.15.1
 python-multipart==0.0.32
 sherpa-onnx==2.0.1
 soundfile==0.14.0
-SQLAlchemy==2.1.9
+SQLAlchemy==2.1.10
 uvicorn==0.56.0
 websockets==13.1
 yt-dlp==2026.12.6
