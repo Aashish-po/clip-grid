@@ -86,7 +86,7 @@ Options:
   -q, --quiet           Minimal output
   -j, --jobs N          Parallel workers
   --fix                 Apply Ruff & ESLint auto-fixes
-  --fast                Run fast static checks only (ruff,format,mypy,typecheck,lint)
+  --fast                Run fast static checks only (ruff,format,mypy,typecheck,lint,test)
   --strict              Fail if optional tools (bandit, pip-audit, shellcheck) are missing
   --only LIST           Comma-separated checks to run (e.g. ruff,mypy,bandit)
   --skip LIST           Comma-separated checks to skip (e.g. backend,build)
@@ -102,8 +102,10 @@ Checks:
   backend       Backend test suite (tests/run.py)
   typecheck     Frontend TypeScript type check (npm run typecheck)
   lint          Frontend ESLint check (npm run lint)
+  test          Frontend unit tests (npm run test — vitest, ui/src/**/*.test.*)
   npm-audit     Frontend dependency vulnerability audit
   build         Frontend production build (npm run build)
+  routes        Frontend route smoke test (npm run test:routes; needs Chromium, builds ui/dist if missing)
   shell         Shell script syntax (bash -n) & ShellCheck
   config        Validate JSON, YAML, and Dockerfile syntax
 
@@ -173,7 +175,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$FAST" -eq 1 && -z "$ONLY_CHECKS" ]]; then
-    ONLY_CHECKS="ruff,format,mypy,typecheck,lint"
+    ONLY_CHECKS="ruff,format,mypy,typecheck,lint,test"
 fi
 
 should_run() {
@@ -296,19 +298,37 @@ check_secrets() {
         return
     fi
 
+    # Tracked files plus untracked, non-ignored files, so uncommitted work
+    # is scanned before it is staged.
+    local untracked
+    untracked="$(git ls-files --others --exclude-standard)"
+
     local tracked_sensitive
-    tracked_sensitive="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|\.secrets\.enc$' | grep -vE '\.env\.(example|sample|template)$' || true)"
+    tracked_sensitive="$({ git ls-files; printf '%s\n' "$untracked"; } | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|\.secrets\.enc$' | grep -vE '\.env\.(example|sample|template)$' || true)"
     if [[ -n "$tracked_sensitive" ]]; then
-        fail "Tracked sensitive files detected:"
+        fail "Sensitive files detected (tracked or uncommitted):"
         echo "$tracked_sensitive" >&2
         exit 1
     fi
 
+    local key_pattern='(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9\-]{20,}|AIza[0-9A-Za-z\-_]{35}|xai-[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16})'
     local hits
-    hits="$(git grep -nE '(sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9\-]{20,}|AIza[0-9A-Za-z\-_]{35}|xai-[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16})' -- ':!tests/*' ':!*.md' || true)"
-    if [[ -n "$hits" ]]; then
-        fail "Potential hardcoded API keys found in tracked files:"
-        echo "$hits" >&2
+    hits="$(git grep -nE "$key_pattern" -- ':!tests/*' ':!*.md' || true)"
+
+    local untracked_hits=""
+    local file hit
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        case "$file" in
+            tests/*|*.md) continue ;;
+        esac
+        hit="$(grep -nEI "$key_pattern" -- "$file" 2>/dev/null || true)"
+        [[ -n "$hit" ]] && untracked_hits+="$hit"$'\n'
+    done <<< "$untracked"
+
+    if [[ -n "$hits$untracked_hits" ]]; then
+        fail "Potential hardcoded API keys found in tracked or uncommitted files:"
+        printf '%s%s' "$hits" "$untracked_hits" >&2
         exit 1
     fi
 
@@ -419,6 +439,57 @@ check_build() {
     run "Frontend Build" npm --prefix ui run build
 }
 
+check_test() {
+    [[ -d ui ]] || return 0
+    if has_npm_script "test"; then
+        run "Frontend Unit Tests" npm --prefix ui run test
+    else
+        warn "Frontend Unit Tests (no test script in ui/package.json)"
+    fi
+}
+
+check_routes() {
+    [[ -d ui ]] || return 0
+    if ! has_npm_script "test:routes"; then
+        warn "Frontend Route Smoke (no test:routes script in ui/package.json)"
+        return
+    fi
+
+    # smoke-routes.mjs drives an installed Chromium and serves ui/dist.
+    local browser="${CHROMIUM_PATH:-}"
+    if [[ -z "$browser" ]]; then
+        local candidate found
+        for candidate in chromium chromium-browser google-chrome google-chrome-stable chrome msedge microsoft-edge \
+            /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome \
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+            "/c/Program Files/Google/Chrome/Application/chrome.exe" \
+            "/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \
+            "/c/Program Files/Microsoft/Edge/Application/msedge.exe" \
+            "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"; do
+            if [[ "$candidate" == */* ]]; then
+                found="$candidate"
+                [[ -x "$found" ]] || found=""
+            else
+                found="$(command -v "$candidate" 2>/dev/null || true)"
+            fi
+            if [[ -n "$found" ]]; then
+                browser="$found"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$browser" ]]; then
+        require_or_warn "Frontend Route Smoke (no Chromium browser found)"
+        return
+    fi
+    export CHROMIUM_PATH="$browser"
+
+    if [[ ! -f ui/dist/index.html ]]; then
+        run "Frontend Build (for route smoke)" npm --prefix ui run build
+    fi
+    run "Frontend Route Smoke" npm --prefix ui run test:routes
+}
+
 ###############################################################################
 # 5. Shell & Config File Syntax Checks
 ###############################################################################
@@ -499,8 +570,10 @@ should_run "pip-audit" && check_pip_audit
 should_run "backend"   && check_backend
 should_run "typecheck" && check_typecheck
 should_run "lint"      && check_lint
+should_run "test"      && check_test
 should_run "npm-audit" && check_npm_audit
 should_run "build"     && check_build
+should_run "routes"    && check_routes
 should_run "shell"     && check_shell
 should_run "config"    && check_config
 

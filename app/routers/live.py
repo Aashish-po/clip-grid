@@ -902,6 +902,52 @@ def disconnect_live_stream(stream_id: str) -> Response:
     return Response(status_code=204)
 
 
+@router.delete("/streams", status_code=204)
+def clear_all_live_streams() -> Response:
+    uid = _require_uid()
+
+    stream_ids: list[str] = []
+    seen: set[str] = set()
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(live_streams_table.c.id).where(live_streams_table.c.user_id == uid)
+        ).scalars()
+        for row in rows:
+            sid = str(row)
+            if sid not in seen:
+                seen.add(sid)
+                stream_ids.append(sid)
+    for session in getattr(live_mod, "SESSIONS", {}).values():
+        if not _session_owned(session):
+            continue
+        job = session.job if isinstance(getattr(session, "job", None), dict) else {}
+        sid = str(job.get("id") or "")
+        if sid and sid not in seen:
+            seen.add(sid)
+            stream_ids.append(sid)
+
+    for sid in stream_ids:
+        session = _find_owned_session(sid)
+        if (
+            session is None
+            or getattr(session, "finished", False)
+            or getattr(session, "user_stopped", False)
+        ):
+            continue
+        try:
+            session.stop("Disconnected from Live Console")
+        except (OSError, RuntimeError, ValueError) as exc:
+            log.debug("Failed to stop live session for %s: %s", sid, exc)
+
+    with engine.begin() as conn:
+        conn.execute(
+            delete(live_streams_table).where(live_streams_table.c.user_id == uid)
+        )
+    for sid in stream_ids:
+        _manifest_cache.pop(sid, None)
+    return Response(status_code=204)
+
+
 # ---------------------------------------------------------------------------
 # HLS Manifest & Segment CORS Proxy
 # ---------------------------------------------------------------------------
