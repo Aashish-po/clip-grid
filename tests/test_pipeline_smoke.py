@@ -6,6 +6,7 @@ Run: python tests/test_pipeline_smoke.py
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -23,8 +24,22 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Isolate data dir BEFORE importing app (config reads CLIPGRID_DATA at import time)
+_TMP = tempfile.mkdtemp(prefix="smoke-")
+os.environ["CLIPGRID_DATA"] = _TMP
+atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
+
+import importlib
+
 # Import app modules after path setup
+from app import config as _cfg
+
+importlib.reload(_cfg)
 from app import jobs, templates
+
+assert str(_cfg.DATA_DIR).startswith(_TMP), (
+    f"smoke test leaking into real data dir: {_cfg.DATA_DIR}"
+)
 
 FIXTURE = Path(
     os.environ.get("SMOKE_FIXTURE_PATH", ROOT / "tests" / "fixtures" / "10s.mp4")
@@ -97,7 +112,7 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
         "title": "Smoke test video",
         "uploader": "",
         "options": {
-            "max_clips": 1,
+            "max_clips": 3,
             "min_len": 3,
             "max_len": 8,
             "style": "bounce",
@@ -139,7 +154,7 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
             {"w": "now", "s": 3.5, "e": 4.0},
         ]
 
-    # Stub brain.find_clips to return one clip
+    # Stub brain.find_clips to return multiple clips based on quota
     def mock_find_clips(
         words: list[dict[str, Any]],
         loudness: float,
@@ -152,15 +167,20 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
         add_note: str,
         game: str = "",
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return [
-            {
-                "start": 0.5,
-                "end": 3.5,
-                "title": "Test clip",
-                "hook": "hook text",
-                "description": "desc",
-            }
-        ], {"tokens": 0, "model": "test", "note": ""}
+        clips = []
+        for i in range(min(quota, 3)):
+            start = 0.5 + i * 1.0
+            end = start + 2.0
+            clips.append(
+                {
+                    "start": start,
+                    "end": end,
+                    "title": f"Test clip {i + 1}",
+                    "hook": f"hook text {i + 1}",
+                    "description": f"desc {i + 1}",
+                }
+            )
+        return clips, {"tokens": 0, "model": "test", "note": ""}
 
     with (
         patch("app.transcribe.transcribe", side_effect=mock_transcribe),

@@ -71,12 +71,16 @@ def mine(limit: int = 40) -> dict[str, Any]:
     uid = ctx.uid()
     n = db.notices.c
     with db.engine.connect() as c:
-        rows = c.execute(
-            sa.select(db.notices)
-            .where(n.user_id == uid)
-            .order_by(n.t.desc())
-            .limit(limit)
-        ).all()
+        rows = (
+            c.execute(
+                sa.select(db.notices)
+                .where(n.user_id == uid)
+                .order_by(n.t.desc())
+                .limit(limit)
+            )
+            .mappings()
+            .all()
+        )
         unread = c.execute(
             sa.select(sa.func.count())
             .select_from(db.notices)
@@ -87,7 +91,7 @@ def mine(limit: int = 40) -> dict[str, Any]:
         "items": [
             {
                 "id": r.id,
-                "t": r._mapping["t"],
+                "t": r["t"],
                 "kind": r.kind,
                 "title": r.title,
                 "body": r.body,

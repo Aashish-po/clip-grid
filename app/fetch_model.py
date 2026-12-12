@@ -200,19 +200,35 @@ def _save(lang: str, dest: Path) -> str:
     """Save the archive to dest, giving up if the connection goes quiet for WAIT seconds. Returns its SHA-256."""
     if not dest.resolve().is_relative_to(config.MODELS_DIR.resolve()):
         raise ValueError("Model download path escapes the models directory.")
+    url = MODELS[lang][2]
+    if not url:
+        raise RuntimeError(
+            f"No download URL configured for {label(lang)} speech model. "
+            f"Set CLIPGRID_ASR_MODEL_{lang.upper()}_URL in .env to a direct .tar.bz2 link."
+        )
     st, digest = state[lang], hashlib.sha256()
-    with (
-        httpx.stream("GET", MODELS[lang][2], timeout=WAIT, follow_redirects=True) as r,
-        open(dest, "wb") as f,
-    ):
-        r.raise_for_status()
-        total, got = int(r.headers.get("Content-Length") or 0), 0
-        for chunk in r.iter_bytes():
-            f.write(chunk)
-            digest.update(chunk)
-            got += len(chunk)
-            if total > 0:
-                st["percent"] = min(99, got * 100 // total)
+    try:
+        with (
+            httpx.stream("GET", url, timeout=WAIT, follow_redirects=True) as r,
+            open(dest, "wb") as f,
+        ):
+            r.raise_for_status()
+            total, got = int(r.headers.get("Content-Length") or 0), 0
+            for chunk in r.iter_bytes():
+                f.write(chunk)
+                digest.update(chunk)
+                got += len(chunk)
+                if total > 0:
+                    st["percent"] = min(99, got * 100 // total)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code in (401, 403):
+            raise RuntimeError(
+                f"Access denied downloading {label(lang)} speech model (HTTP {e.response.status_code}). "
+                f"The model URL may require authentication or be private. "
+                f"Set CLIPGRID_ASR_MODEL_{lang.upper()}_URL in .env to a publicly accessible .tar.bz2 link, "
+                f"or provide credentials via the URL."
+            ) from e
+        raise
     return digest.hexdigest()
 
 

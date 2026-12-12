@@ -64,7 +64,7 @@ jobs:
       - name: Upload ForgeLabs CI Evidence
         id: forgelabs
         if: always()
-        uses: brunnojob/ForgeLabs@v1.2.0
+        uses: brunnojob/ForgeLabs@c039431a200d0d226bf72e40a75507ba5a59ac15 # v1.2.0
         with:
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 

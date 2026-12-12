@@ -316,6 +316,14 @@ def create(data: Mapping[str, Any]) -> dict[str, Any]:
     slug = (
         re.sub(r"[^a-z0-9]+", "-", str(c["name"]).lower()).strip("-")[:40] or "creator"
     )
+    # Reuse an existing creator with the same slug instead of minting pgl-2, pgl-3, ...
+    existing = get(slug)
+    if (
+        existing
+        and existing.get("channel") == c.get("channel")
+        and existing.get("channels") == c.get("channels")
+    ):
+        return existing
     cid, n = slug, 2
     while root(cid).exists():
         cid, n = f"{slug}-{n}", n + 1

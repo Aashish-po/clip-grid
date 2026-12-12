@@ -15,13 +15,16 @@ from . import config
 from .ai_telemetry import TelemetryBase
 
 _SQLITE = config.DATABASE_URL.startswith("sqlite")
+_engine_kwargs: dict[str, Any] = (
+    {"connect_args": {"timeout": 30}}
+    if _SQLITE
+    else {"pool_size": 20, "max_overflow": 40}
+)
 engine = sa.create_engine(
     config.DATABASE_URL,
-    pool_pre_ping=not _SQLITE,
+    pool_pre_ping=True,
     future=True,
-    pool_size=20,
-    max_overflow=40,
-    **({"connect_args": {"timeout": 30}} if _SQLITE else {}),
+    **_engine_kwargs,
 )
 
 if _SQLITE:
@@ -38,6 +41,63 @@ if _SQLITE:
 
 
 meta = sa.MetaData()
+
+live_streams_table = sa.Table(
+    "live_streams",
+    meta,
+    sa.Column("id", sa.String(64), primary_key=True),
+    sa.Column("user_id", sa.String(40), nullable=True, index=True),
+    sa.Column("title", sa.String(256), nullable=False),
+    sa.Column("creator_name", sa.String(120), nullable=False),
+    sa.Column("platform", sa.String(32), nullable=False, server_default="youtube"),
+    sa.Column("source_url", sa.String(512), unique=True, nullable=False, index=True),
+    sa.Column("hls_url", sa.String(1024), nullable=False),
+    sa.Column("thumbnail_url", sa.String(512), nullable=True),
+    sa.Column("viewer_count", sa.Integer, nullable=True),
+    sa.Column(
+        "status", sa.String(32), nullable=False, server_default="live", index=True
+    ),
+    sa.Column(
+        "started_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+)
+
+creators_table = sa.Table(
+    "creators",
+    meta,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("user_id", sa.String(40), nullable=True, index=True),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("platform", sa.String(32), nullable=False, server_default="youtube"),
+    sa.Column("channel_url", sa.String(512), unique=True, nullable=False, index=True),
+    sa.Column("auto_clip_live", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column(
+        "workflow_stage",
+        sa.String(32),
+        nullable=False,
+        server_default="idle",
+        index=True,
+    ),
+    sa.Column("is_live", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("clips_generated", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("active_job_id", sa.String(64), nullable=True),
+    sa.Column("last_checked_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    ),
+)
 
 users = sa.Table(
     "users",
@@ -279,55 +339,122 @@ stage_runs = sa.Table(
 )
 
 
+# Cross-process concurrency leases: one row per job that is currently running.
+# Every worker shares this table, so per-user and global job caps hold across
+# Gunicorn/Uvicorn workers without Redis. A lease expires after JOB_LEASE_SECONDS
+# so a crashed worker cannot permanently lock a user's quota slot.
+job_leases = sa.Table(
+    "job_leases",
+    meta,
+    sa.Column("id", sa.String(40), primary_key=True),  # job id
+    sa.Column("user_id", sa.String(80), nullable=False, index=True),
+    sa.Column("worker_id", sa.String(128), nullable=False),
+    sa.Column("acquired_at", sa.Float, nullable=False),
+    sa.Column("expires_at", sa.Float, nullable=False, index=True),
+)
+
 SCHEMA_VERSION = "1.0"
 
 
 def init() -> None:
     meta.create_all(engine)
     TelemetryBase.metadata.create_all(engine)
-    # Apply schema migrations newer than the version this database already had.
     _migrate_to(SCHEMA_VERSION)
-    # Add columns that newer versions of ClipGrid introduce, to databases made by older ones.
+
     insp = sa.inspect(engine)
-    if insp.has_table("users"):
-        cols = {str(c["name"]) for c in insp.get_columns("users")}
-        with engine.begin() as _c:
-            if "github_sub" not in cols:
-                _c.execute(
+    with engine.begin() as conn:
+        if insp.has_table("users"):
+            ucols = {str(c["name"]) for c in insp.get_columns("users")}
+            if "github_sub" not in ucols:
+                conn.execute(
                     sa.text("ALTER TABLE users ADD COLUMN github_sub VARCHAR(64)")
                 )
-            if "apple_sub" not in cols:
-                _c.execute(
+            if "apple_sub" not in ucols:
+                conn.execute(
                     sa.text("ALTER TABLE users ADD COLUMN apple_sub VARCHAR(64)")
                 )
-            _c.execute(
+            conn.execute(
                 sa.text(
                     "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_github_sub ON users (github_sub)"
                 )
             )
-            _c.execute(
+            conn.execute(
                 sa.text(
                     "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_apple_sub ON users (apple_sub)"
                 )
             )
 
+        if insp.has_table("creators"):
+            ccols = {str(c["name"]) for c in insp.get_columns("creators")}
+            creator_migrations = {
+                "user_id": "ALTER TABLE creators ADD COLUMN user_id VARCHAR(40)",
+                "auto_clip_live": "ALTER TABLE creators ADD COLUMN auto_clip_live BOOLEAN NOT NULL DEFAULT 0",
+                "workflow_stage": "ALTER TABLE creators ADD COLUMN workflow_stage VARCHAR(32) NOT NULL DEFAULT 'idle'",
+                "is_live": "ALTER TABLE creators ADD COLUMN is_live BOOLEAN NOT NULL DEFAULT 0",
+                "clips_generated": "ALTER TABLE creators ADD COLUMN clips_generated INTEGER NOT NULL DEFAULT 0",
+                "active_job_id": "ALTER TABLE creators ADD COLUMN active_job_id VARCHAR(64)",
+                "last_checked_at": "ALTER TABLE creators ADD COLUMN last_checked_at TIMESTAMP",
+            }
+            for col_name, ddl in creator_migrations.items():
+                if col_name not in ccols:
+                    conn.execute(sa.text(ddl))
+            conn.execute(
+                sa.text(
+                    "CREATE INDEX IF NOT EXISTS ix_creators_workflow_stage ON creators (workflow_stage)"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "CREATE INDEX IF NOT EXISTS ix_creators_user_id ON creators (user_id)"
+                )
+            )
+            # Rows created before ownership existed belong to the oldest account
+            # (the same rule auth.local_user uses), or the local owner if there
+            # are no accounts yet.
+            conn.execute(
+                sa.text(
+                    "UPDATE creators SET user_id = COALESCE("
+                    "(SELECT id FROM users ORDER BY created_at ASC LIMIT 1), 'u_local')"
+                    " WHERE user_id IS NULL"
+                )
+            )
+
+        if insp.has_table("live_streams"):
+            lcols = {str(c["name"]) for c in insp.get_columns("live_streams")}
+            if "user_id" not in lcols:
+                conn.execute(
+                    sa.text("ALTER TABLE live_streams ADD COLUMN user_id VARCHAR(40)")
+                )
+            conn.execute(
+                sa.text(
+                    "CREATE INDEX IF NOT EXISTS ix_live_streams_user_id ON live_streams (user_id)"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "UPDATE live_streams SET user_id = COALESCE("
+                    "(SELECT id FROM users ORDER BY created_at ASC LIMIT 1), 'u_local')"
+                    " WHERE user_id IS NULL"
+                )
+            )
+
 
 def _migrate_to(version: str) -> None:
-    """Move a database's schema forward, one ClipGrid version at a time, into schema_versions."""
-    current = ""
-    try:
-        with engine.begin() as _c:
-            row = _c.execute(sa.text("SELECT version FROM schema_versions")).fetchone()
-            if row is not None:
-                current = str(row[0])
-    except Exception:  # noqa: BLE001 - a database without the table yet: start from zero
-        current = ""
-    if current == version:
-        return
-    with engine.begin() as _c:
-        _c.execute(
-            schema_versions.insert().values(version=version, applied_at=time.time())
-        )
+    """Record applied schema version idempotently."""
+    with engine.begin() as conn:
+        exists = conn.execute(
+            sa.select(schema_versions.c.version).where(
+                schema_versions.c.version == version
+            )
+        ).fetchone()
+        if exists is None:
+            conn.execute(
+                schema_versions.insert().values(
+                    version=version,
+                    applied_at=time.time(),
+                    description=f"Schema v{version}",
+                )
+            )
 
 
 def now() -> float:

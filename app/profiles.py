@@ -519,7 +519,14 @@ def _profiles(
             entry.setdefault("channel", url)
 
         try:
-            entry.update(live_futures[key_str].result(timeout=30))
+            live_data = live_futures[key_str].result(timeout=30)
+            if (
+                live_data.get("live")
+                and live_data.get("started") is None
+                and entry.get("live")
+            ):
+                live_data["started"] = entry.get("started")
+            entry.update(live_data)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Ignored exception at app/profiles.py:517: %s", exc)
 

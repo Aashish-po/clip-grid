@@ -169,9 +169,9 @@ def _decide_post_rights(
             conn.execute(
                 sa.text("""
                 SELECT COUNT(*) FROM posts
-                WHERE account_id = :aid AND state = 'published' AND posted_at >= :today
+                WHERE user_id = :uid AND account_id = :aid AND state = 'published' AND posted_at >= :today
             """),
-                {"aid": account["id"], "today": today_start},
+                {"uid": ctx.uid(), "aid": account["id"], "today": today_start},
             ).scalar()
             or 0
         )
@@ -180,9 +180,9 @@ def _decide_post_rights(
             conn.execute(
                 sa.text("""
                 SELECT MAX(posted_at) FROM posts
-                WHERE account_id = :aid AND state = 'published'
+                WHERE user_id = :uid AND account_id = :aid AND state = 'published'
             """),
-                {"aid": account["id"]},
+                {"uid": ctx.uid(), "aid": account["id"]},
             ).scalar()
             or 0.0
         )
@@ -618,6 +618,8 @@ def _run_post(post_id: int) -> None:
         creators.log(str(row.creator_id), f"Posted to {acc['name']}: {title}")
 
     except Exception as e:  # noqa: BLE001
+        # NOTE: accounts.TokenRefreshError (incl. its retryable flag) is not
+        # handled specially here; it falls through to the generic retry below.
         error_msg = str(e)[-300:]
         error_class = "transient" if int(row.attempt or 0) < 2 else "permanent"
 
@@ -698,12 +700,14 @@ def reconcile() -> int:
                 healed += 1
                 continue
 
+            # Move to RETRY_WAIT so the upload is retried and verified.
+            # Actual platform verification happens in _run_post on retry.
             with db.engine.connect() as conn:
                 conn.execute(
                     db.posts.update()
                     .where(db.posts.c.id == row.id)
                     .values(
-                        state=PUBLISHED,
+                        state=RETRY_WAIT,
                         updated_at=now,
                     )
                 )
@@ -735,7 +739,6 @@ def _run() -> None:
     while True:
         time.sleep(15)
         now = time.time()
-        current_uid = ctx.uid_or_none()
 
         with db.engine.connect() as conn:
             due_rows = conn.execute(
@@ -743,7 +746,6 @@ def _run() -> None:
                     sa.and_(
                         db.posts.c.state == SCHEDULED,
                         db.posts.c.scheduled_at <= now,
-                        db.posts.c.user_id == current_uid if current_uid else sa.true(),
                     )
                 )
             ).fetchall()
@@ -779,7 +781,6 @@ def _run() -> None:
                         .values(
                             state=SCHEDULED,
                             scheduled_at=now + 60.0,
-                            attempt=0,
                             error_class=None,
                             decision_reason="",
                             updated_at=now,

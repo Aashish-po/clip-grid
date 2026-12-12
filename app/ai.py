@@ -82,6 +82,7 @@ def _fallback_file() -> Path:
 
 
 def _fallback_set(provider_id: str, key: str) -> None:
+    key = str(key).strip()
     target = _fallback_file()
     store: dict[str, str] = {}
     if target.exists():
@@ -127,25 +128,43 @@ def _keyring_set(provider_id: str, key: str) -> None:
     if keyring is not None:
         try:
             keyring.set_password(_KEYRING_SERVICE, _keyring_name(provider_id), key)
-            return
         except (KeyringError, RuntimeError):
-            # Keychain unavailable for this provider; fall back to the
-            # encrypted store alongside ai.json.
+            # Keychain unavailable for this provider; the encrypted fallback
+            # below still durably stores the key alongside ai.json.
             pass
-    _fallback_set(provider_id, key)
+    # Always mirror into the encrypted fallback file beside ai.json, even
+    # when the OS vault accepted the key. The vault alone does not survive a
+    # reopen: a launch under a Python without keyring, or with a different
+    # keyring backend, finds nothing there and the key looks removed.
+    try:
+        _fallback_set(provider_id, key)
+    except OSError:
+        # Best effort: the vault copy (when written) still holds the key,
+        # and the next save retries the mirror.
+        pass
 
 
 def _keyring_get(provider_id: str) -> str:
+    # The fallback file is written on every save and travels with the data
+    # folder, so it is the reliable copy; check it first.
+    val = _fallback_get(provider_id)
+    if val:
+        return val
     if keyring is not None:
         try:
-            val = keyring.get_password(_KEYRING_SERVICE, _keyring_name(provider_id))
-            if val:
-                return str(val)
+            stored = keyring.get_password(_KEYRING_SERVICE, _keyring_name(provider_id))
         except (KeyringError, RuntimeError):
-            # Keychain read failed for this provider; fall back to the
-            # encrypted store alongside ai.json.
-            pass
-    return _fallback_get(provider_id)
+            return ""
+        if stored:
+            # Heal a vault-only key (saved before mirroring existed) into
+            # the fallback file so it survives the next reopen, whichever
+            # backend that launch finds.
+            try:
+                _fallback_set(provider_id, str(stored))
+            except OSError:
+                pass
+            return str(stored)
+    return ""
 
 
 def _keyring_delete(provider_id: str) -> None:
@@ -283,35 +302,35 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
         "https://api.together.xyz/v1",
         "openai",
         "https://api.together.ai/settings/api-keys",
-        "",
+        "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
     ),
     "fireworks": (
         "Fireworks AI",
         "https://api.fireworks.ai/inference/v1",
         "openai",
         "https://fireworks.ai/account/api-keys",
-        "",
+        "accounts/fireworks/models/llama-v3p1-70b-instruct",
     ),
     "cerebras": (
         "Cerebras",
         "https://api.cerebras.ai/v1",
         "openai",
         "https://cloud.cerebras.ai",
-        "",
+        "llama3.1-70b",
     ),
     "nvidia": (
         "NVIDIA",
         "https://integrate.api.nvidia.com/v1",
         "openai",
         "https://build.nvidia.com",
-        "",
+        "meta/llama-3.1-70b-instruct",
     ),
     "moonshot": (
         "Moonshot (Kimi)",
         "https://api.moonshot.ai/v1",
         "openai",
         "https://platform.moonshot.ai/console/api-keys",
-        "",
+        "moonshot-v1-8k",
     ),
     "qwen": (
         "Qwen (Alibaba)",
@@ -325,7 +344,7 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
         "http://127.0.0.1:1234/v1",
         "openai",
         "https://lmstudio.ai",
-        "",
+        "local-model",
     ),
     "azure-openai": (
         "Azure OpenAI",
@@ -334,7 +353,7 @@ PROVIDERS: dict[str, tuple[str, str, str, str, str]] = {
         "https://learn.microsoft.com/azure/ai-services/openai/how-to/create-resource",
         "gpt-4o",
     ),
-    "custom": ("Custom API endpoint", "", "openai", "", ""),
+    "custom": ("Custom API endpoint", "", "openai", "", "your-model"),
 }
 ALIASES = {"google": "gemini", "grok": "xai", "claude": "anthropic", "local": "ollama"}
 NO_KEY = {
@@ -386,7 +405,7 @@ def _protocol_id(provider_id: str, value: str | None = None) -> str:
 
 
 # ---------------------------------------------------------------- the settings in use
-_lock = threading.Lock()
+_lock = threading.RLock()
 _saved: dict[str, Any] = {"at": None, "data": {}}
 
 
@@ -396,52 +415,53 @@ def _file() -> Path:
 
 def _from_dashboard() -> dict[str, Any]:
     """What was saved from the dashboard, re-read only when ai.json changes."""
-    f = _file()
-    try:
-        at: int | None = f.stat().st_mtime_ns
-    except OSError:
-        at = 0
-
-    if _saved["at"] != at:
+    with _lock:
+        f = _file()
         try:
-            raw = json.loads(f.read_text(encoding="utf-8")) if at else {}
-        except (OSError, ValueError):
-            raw = {}
-        data: dict[str, Any] = raw if isinstance(raw, dict) else {}
+            at: int | None = f.stat().st_mtime_ns
+        except OSError:
+            at = 0
 
-        # Migrate any legacy plaintext/encrypted key out of ai.json into the OS
-        # keychain (or its encrypted fallback), then rewrite the file without it
-        # so a clear-text secret never stays on disk.
-        legacy_key = data.pop("key", None)
-        if legacy_key is not None:
-            provider = ALIASES.get(
-                str(data.get("provider") or "").strip().lower(),
-                str(data.get("provider") or "").strip().lower(),
-            )
-            if provider in PROVIDERS and isinstance(legacy_key, str) and legacy_key:
-                decrypted = _decrypt_secret(legacy_key)
-                if decrypted:
-                    _keyring_set(provider, decrypted)
+        if _saved["at"] != at:
             try:
-                tmp = f.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data), encoding="utf-8")
+                raw = json.loads(f.read_text(encoding="utf-8")) if at else {}
+            except (OSError, ValueError):
+                raw = {}
+            data: dict[str, Any] = raw if isinstance(raw, dict) else {}
+
+            # Migrate any legacy plaintext/encrypted key out of ai.json into the OS
+            # keychain (or its encrypted fallback), then rewrite the file without it
+            # so a clear-text secret never stays on disk.
+            legacy_key = data.pop("key", None)
+            if legacy_key is not None:
+                provider = ALIASES.get(
+                    str(data.get("provider") or "").strip().lower(),
+                    str(data.get("provider") or "").strip().lower(),
+                )
+                if provider in PROVIDERS and isinstance(legacy_key, str) and legacy_key:
+                    decrypted = _decrypt_secret(legacy_key)
+                    if decrypted:
+                        _keyring_set(provider, decrypted)
                 try:
-                    os.chmod(tmp, 0o600)
+                    tmp = f.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(data), encoding="utf-8")
+                    try:
+                        os.chmod(tmp, 0o600)
+                    except OSError:
+                        # Best effort only: on some platforms/filesystems chmod
+                        # may fail. Keep going so config persistence proceeds.
+                        pass
+                    tmp.replace(f)
+                    at = f.stat().st_mtime_ns
                 except OSError:
-                    # Best effort only: on some platforms/filesystems chmod
-                    # may fail. Keep going so config persistence proceeds.
+                    # Failed to rewrite ai.json without the legacy key; the
+                    # file keeps its existing contents.
                     pass
-                tmp.replace(f)
-                at = f.stat().st_mtime_ns
-            except OSError:
-                # Failed to rewrite ai.json without the legacy key; the
-                # file keeps its existing contents.
-                pass
 
-        _saved.update(at=at, data=data)
+            _saved.update(at=at, data=data)
 
-    raw_data = _saved.get("data")
-    return raw_data if isinstance(raw_data, dict) else {}
+        raw_data = _saved.get("data")
+        return raw_data if isinstance(raw_data, dict) else {}
 
 
 def current() -> dict[str, Any]:
@@ -492,7 +512,7 @@ def models() -> list[str]:
 
 
 def key() -> str:
-    return str(current()["key"])
+    return str(current()["key"]).strip()
 
 
 def label() -> str:
@@ -764,15 +784,22 @@ def save(
             "models": ms,
             "base_url": addr,
         }
-        if task_routing is not None:
-            data["task_routing"] = task_routing
-        else:
-            data.pop("task_routing", None)
 
-        if fallback_models is not None:
-            data["fallback_models"] = fallback_models
-        else:
-            data.pop("fallback_models", None)
+        # Preserve existing task_routing and fallback_models when None is passed
+        # (unless switching providers, in which case we start fresh)
+        existing = _from_dashboard() if old["provider"] == p else {}
+        effective_routing = (
+            task_routing if task_routing is not None else existing.get("task_routing")
+        )
+        effective_fallbacks = (
+            fallback_models
+            if fallback_models is not None
+            else existing.get("fallback_models")
+        )
+        if effective_routing:
+            data["task_routing"] = effective_routing
+        if effective_fallbacks:
+            data["fallback_models"] = effective_fallbacks
 
         tmp.write_text(
             json.dumps(data),
@@ -785,9 +812,9 @@ def save(
         tmp.replace(f)
         _saved["at"] = None
     # Persist key in OS keychain (never in ai.json)
-    if k and p not in NO_KEY:
+    if k:
         _keyring_set(p, k)
-    elif new_key == "" and p not in NO_KEY:
+    elif new_key == "":
         _keyring_delete(p)
     return public()
 
@@ -818,6 +845,7 @@ def list_models(
         if not raw_base:
             raise ValueError("Enter the service's address first.")
         base = validate_endpoint_url(raw_base)
+    base = _strip_known_suffix(base)
     how = _protocol_id(
         p,
         protocol_id
@@ -829,20 +857,29 @@ def list_models(
         r = httpx.get(
             models_url,
             params={"pageSize": 200},
-            headers={"x-goog-api-key": k} if k else {},
+            headers={"x-goog-api-key": k, "User-Agent": "ClipGrid/1.0"}
+            if k
+            else {"User-Agent": "ClipGrid/1.0"},
             timeout=20,
         )
     elif how == "anthropic":
         r = httpx.get(
             f"{base}/models",
             params={"limit": 200},
-            headers={"x-api-key": k, "anthropic-version": "2023-06-01"},
+            headers={
+                "x-api-key": k,
+                "anthropic-version": "2023-06-01",
+                "User-Agent": "ClipGrid/1.0",
+            },
             timeout=20,
         )
     else:
+        bearer = _real_key(k)
         r = httpx.get(
             f"{base}/models",
-            headers={"Authorization": f"Bearer {k}"} if k else {},
+            headers={"Authorization": f"Bearer {bearer}", "User-Agent": "ClipGrid/1.0"}
+            if bearer
+            else {"User-Agent": "ClipGrid/1.0"},
             timeout=20,
         )
     if r.status_code != 200:
@@ -1165,7 +1202,7 @@ def see(
         r = httpx.post(
             _gemini_url(model, endpoint),
             json=gem_body,
-            headers={"x-goog-api-key": key()},
+            headers={"x-goog-api-key": key(), "User-Agent": "ClipGrid/1.0"},
             timeout=timeout or 120,
         )
         if r.status_code != 200:
@@ -1198,10 +1235,14 @@ def see(
             ],
         }
         r = httpx.post(
-            f"{endpoint}/messages",
+            _endpoint_url(endpoint, "/messages"),
             json=ant_body,
             timeout=timeout or 120,
-            headers={"x-api-key": key(), "anthropic-version": "2023-06-01"},
+            headers={
+                "x-api-key": key(),
+                "anthropic-version": "2023-06-01",
+                "User-Agent": "ClipGrid/1.0",
+            },
         )
         if r.status_code != 200:
             _fail(r, model)
@@ -1215,7 +1256,7 @@ def see(
         u = data.get("usage") or {}
         return text, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
     if how == "openai_responses":
-        headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+        headers = _bearer_headers()
         body = {
             "model": model,
             "input": [
@@ -1233,7 +1274,7 @@ def see(
             "store": False,
         }
         r = httpx.post(
-            f"{endpoint}/responses",
+            _endpoint_url(endpoint, "/responses"),
             json=body,
             headers=headers,
             timeout=timeout or 120,
@@ -1247,7 +1288,7 @@ def see(
             int(usage_data.get("input_tokens") or 0),
             int(usage_data.get("output_tokens") or 0),
         )
-    headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+    headers = _bearer_headers()
     oai_body: dict[str, Any] = {
         "model": model,
         "stream": False,
@@ -1265,7 +1306,7 @@ def see(
         ],
     }
     r = httpx.post(
-        f"{endpoint}/chat/completions",
+        _endpoint_url(endpoint, "/chat/completions"),
         json=oai_body,
         headers=headers,
         timeout=timeout or 120,
@@ -1299,7 +1340,7 @@ def _gemini(
     endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
     url = _gemini_url(model, endpoint)
-    headers = {"x-goog-api-key": key()}
+    headers = {"x-goog-api-key": key(), "User-Agent": "ClipGrid/1.0"}
     body: dict[str, Any] = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -1440,6 +1481,68 @@ def _from_events(text: str) -> dict[str, Any]:
     return {"choices": [{"message": message}], "usage": usage}
 
 
+def _real_key(raw: str | None = None) -> str:
+    """The configured key, or "" when there is none worth sending: empty, or a
+    placeholder like "none"/"local" typed in for a keyless local server."""
+    k = str(key() if raw is None else raw).strip()
+    return "" if not k or k.lower() in ("none", "local") else k
+
+
+def _bearer_headers() -> dict[str, str]:
+    """Authorization header for OpenAI-style endpoints; none for keyless/local ones."""
+    k = _real_key()
+    h = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "ClipGrid/1.0",
+    }
+    if k:
+        h["Authorization"] = f"Bearer {k}"
+    return h
+
+
+def _strip_known_suffix(root: str) -> str:
+    """Drop a trailing API path a user may have pasted as part of the base address."""
+    for known in ("/chat/completions", "/responses", "/messages"):
+        if root.endswith(known):
+            return root[: -len(known)]
+    return root
+
+
+def _endpoint_url(endpoint: str | None, suffix: str) -> str:
+    """Base URL plus a path suffix, without doubling: a base entered as the full
+    ".../chat/completions" (or ".../responses"/".../messages") has that ending
+    removed first, and a bare base like ".../v1" gains the suffix."""
+    root = _strip_known_suffix((endpoint or base_url()).rstrip("/"))
+    return f"{root}{suffix}"
+
+
+def _post(
+    url: str,
+    json: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float,
+) -> httpx.Response:
+    """POST to an AI provider, mapping transport errors into RuntimeError.
+
+    The local-server hint is only included for providers that run on the
+    user's own machine (NO_KEY, which covers custom).
+    """
+    local = provider() in NO_KEY
+    try:
+        return httpx.post(url, json=json, headers=headers, timeout=timeout)
+    except httpx.ConnectError as exc:
+        if local:
+            raise RuntimeError(
+                f"Cannot connect to AI provider at {url}. Make sure your local server (LM Studio / Ollama) is running and listening on the configured port."
+            ) from exc
+        raise RuntimeError(f"Cannot connect to AI provider at {url}.") from exc
+    except httpx.TimeoutException as exc:
+        raise RuntimeError(f"Connection to AI provider at {url} timed out.") from exc
+    except httpx.TransportError as exc:
+        raise RuntimeError(f"Connection to AI provider at {url} failed.") from exc
+
+
 def _openai(
     model: str,
     prompt: str,
@@ -1447,7 +1550,7 @@ def _openai(
     timeout: float | None = None,
     endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
-    headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+    headers = _bearer_headers()
     body: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": _wrapped(prompt, schema)}],
@@ -1459,23 +1562,15 @@ def _openai(
         {"response_format": {"type": "json_object"}},
         {},
     ]
-    url = (
-        f"{endpoint}/chat/completions" if endpoint else f"{base_url()}/chat/completions"
-    )
-    r = httpx.post(
-        url,
-        json={**body, **extras[0]},
-        headers=headers,
-        timeout=timeout or 180,
-    )
+    url = _endpoint_url(endpoint, "/chat/completions")
+    r = _post(url, {**body, **extras[0]}, headers, timeout or 180)
+    if r.status_code in (401, 403) and _real_key():
+        # Some routers/proxies expect the key as x-api-key instead of a bearer token.
+        headers = {"x-api-key": _real_key()}
+        r = _post(url, {**body, **extras[0]}, headers, timeout or 180)
     if r.status_code in (400, 422):
         for extra in extras[1:]:
-            r = httpx.post(
-                url,
-                json={**body, **extra},
-                headers=headers,
-                timeout=timeout or 180,
-            )
+            r = _post(url, {**body, **extra}, headers, timeout or 180)
             if r.status_code not in (400, 422):
                 break
     if r.status_code != 200:
@@ -1497,19 +1592,22 @@ def _openai_responses(
     timeout: float | None = None,
     endpoint: str | None = None,
 ) -> tuple[Any, int, int]:
-    headers = {"Authorization": f"Bearer {key()}"} if key() else {}
+    headers = _bearer_headers()
     body: dict[str, Any] = {
         "model": model,
         "input": _wrapped(prompt, schema),
         "text": {"format": {"type": "json_object"}},
         "store": False,
     }
-    url = f"{endpoint}/responses" if endpoint else f"{base_url()}/responses"
-    r = httpx.post(url, json=body, headers=headers, timeout=timeout or 180)
+    url = _endpoint_url(endpoint, "/responses")
+    r = _post(url, body, headers, timeout or 180)
+    if r.status_code in (401, 403) and _real_key():
+        headers = {"x-api-key": _real_key()}
+        r = _post(url, body, headers, timeout or 180)
     if r.status_code in (400, 422):
         body.pop("text")
         body.pop("store")
-        r = httpx.post(url, json=body, headers=headers, timeout=timeout or 180)
+        r = _post(url, body, headers, timeout or 180)
     if r.status_code != 200:
         _fail(r, model)
     data = r.json()
@@ -1533,12 +1631,12 @@ def _anthropic(
         "max_tokens": 8192,
         "messages": [{"role": "user", "content": _wrapped(prompt, schema)}],
     }
-    url = f"{endpoint}/messages" if endpoint else f"{base_url()}/messages"
-    r = httpx.post(
+    url = _endpoint_url(endpoint, "/messages")
+    r = _post(
         url,
-        json=body,
-        timeout=timeout or 180,
+        body,
         headers={"x-api-key": key(), "anthropic-version": "2023-06-01"},
+        timeout=timeout or 180,
     )
     if r.status_code != 200:
         _fail(r, model)

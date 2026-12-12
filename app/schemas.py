@@ -109,6 +109,23 @@ class TemplateUpdate(BaseModel):
 class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Alert channels (accounts.SETTING_DEFAULTS; secrets blank = keep saved)
+    discord_webhook: str | None = None
+    custom_webhook: str | None = None
+    webhook_url: str | None = None
+    webhook_events: list[str] | None = None
+    telegram_token: str | None = None
+    telegram_chat: str | None = None
+    whatsapp_token: str | None = None
+    whatsapp_phone_id: str | None = None
+    whatsapp_number: str | None = None
+    sms_sid: str | None = None
+    sms_token: str | None = None
+    sms_from: str | None = None
+    sms_number: str | None = None
+    paused: bool | None = None
+    digest_hour: int | None = Field(default=None, ge=0, le=23)
+    last_digest: str | None = None
     # AI settings
     ai_provider: str | None = None
     ai_models: list[str] | None = None
@@ -130,9 +147,11 @@ class AICreate(BaseModel):
 
     provider: str
     protocol: str | None = None
-    models: str | None = None
+    models: str | list[str] | None = None
     base_url: str | None = None
     key: str | None = None
+    task_routing: dict[str, Any] | None = None
+    fallback_models: dict[str, Any] | None = None
 
 
 class LiveSettingsUpdate(BaseModel):
@@ -259,7 +278,7 @@ class AIUpdate(BaseModel):
 
     provider: str | None = None
     protocol: str | None = None
-    models: str | None = None
+    models: str | list[str] | None = None
     base_url: str | None = None
     key: str | None = None
     task_routing: dict[str, str] | None = None

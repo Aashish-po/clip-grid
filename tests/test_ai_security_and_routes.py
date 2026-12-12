@@ -33,7 +33,11 @@ from app.server import app
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(app)
+    return TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    )
 
 
 # ============================================================================
@@ -304,7 +308,7 @@ def test_lmstudio_local_discovery_without_api_key(client: TestClient) -> None:
             return_value=("http://127.0.0.1:1234/v1", "127.0.0.1"),
         ),
         patch(
-            "app.ai_security.ssrf_safe_request",
+            "app.ai.httpx.get",
             return_value=httpx.Response(200, content=mock_models_payload),
         ),
     ):

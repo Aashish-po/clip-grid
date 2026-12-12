@@ -159,10 +159,6 @@ _photos: dict[
 
 
 def is_verified(uid: str) -> bool:
-    try:
-        db.engine.dispose()
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Ignored exception at app/auth.py:159: %s", exc)
     if not config.VERIFY_EMAIL or uid in _verified:
         return True
     from . import mailer
@@ -831,6 +827,8 @@ def apple_finish(code: str, state: str) -> tuple[Any, bool, str]:
             tok_json["id_token"],
             signing_key.key,
             algorithms=["RS256"],
+            audience=cid,
+            issuer="https://appleid.apple.com",
             options={
                 "verify_signature": True,
                 "verify_exp": True,

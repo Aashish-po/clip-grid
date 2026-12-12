@@ -221,8 +221,10 @@ def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str,
     return out
 
 
-def geometry(src_w: int, src_h: int, layout: str) -> tuple[str, int, int, int]:
-    """Where the video sits in the 1080x1920 frame, and where hook and captions go."""
+def geometry(
+    src_w: int, src_h: int, layout: str, W: int = config.OUT_W, H: int = config.OUT_H
+) -> tuple[str, int, int, int]:
+    """Where the video sits in the frame, and where hook and captions go."""
     chosen = layout
     if src_h >= src_w and chosen != "crop":
         chosen = (
@@ -233,24 +235,34 @@ def geometry(src_w: int, src_h: int, layout: str) -> tuple[str, int, int, int]:
     if chosen in ("blur", "fit"):
         fg_h = min(H, round(W * src_h / max(1, src_w) / 2.0) * 2)
     elif chosen == "zoom":
-        fg_h = 1000
+        fg_h = H if H <= W else min(H, round(H * 0.52 / 2.0) * 2)
     else:
         fg_h = H
     top = (H - fg_h) // 2
     if chosen in _FILLS:
-        return chosen, fg_h, 300, 1380
+        return chosen, fg_h, int(300 * H / 1920), int(1380 * H / 1920)
     if chosen == "split":
         return (
             chosen,
             fg_h,
-            230,
+            int(230 * H / 1920),
             H // 2,
         )  # captions sit on the line between the two people
-    return chosen, fg_h, max(230, top - 190), min(1640, top + fg_h + 180)
+    return (
+        chosen,
+        fg_h,
+        max(int(230 * H / 1920), top - int(190 * H / 1920)),
+        min(int(1640 * H / 1920), top + fg_h + int(180 * H / 1920)),
+    )
 
 
 def _hook_events(
-    hook: str, dur: float, y: float, look: Mapping[str, Any] | None = None
+    hook: str,
+    dur: float,
+    y: float,
+    look: Mapping[str, Any] | None = None,
+    W: int = config.OUT_W,
+    H: int = config.OUT_H,
 ) -> list[str]:
     """The heading: dark text in a white rounded box that fits it, on one line or two balanced ones."""
     if isinstance(look, Mapping) and not bool(look.get("show", True)):
@@ -326,6 +338,8 @@ def build_ass(
     hook_y: float,
     cap_y: float,
     hook_look: Mapping[str, Any] | None = None,
+    W: int = config.OUT_W,
+    H: int = config.OUT_H,
 ) -> str:
     if isinstance(style_name, Mapping):
         cap = templates.clean_look({"cap": style_name}).get("cap", {})
@@ -370,7 +384,7 @@ Style: Hook,{HOOK["font"]},{HOOK["size"]},&H00{HOOK["ink"]},&H00{HOOK["ink"]},&H
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     dur = end - start
-    ev = _hook_events(_clean(hook), dur, hook_y, hook_look)
+    ev = _hook_events(_clean(hook), dur, hook_y, hook_look, W, H)
     f = _Font.get(str(st["font"]))
     inside = [
         {**w, "w": _clean(w["w"])}
@@ -455,7 +469,11 @@ PIP_MARGIN = 26
 
 
 def _filter(
-    layout: str, fg_h: int, facecam: Sequence[int | float] | None = None
+    layout: str,
+    fg_h: int,
+    facecam: Sequence[int | float] | None = None,
+    W: int = config.OUT_W,
+    H: int = config.OUT_H,
 ) -> str:
     if layout == "gameplay" and facecam:
         # The game fills the screen, and the webcam sits in the top corner of it, so a viewer sees
@@ -486,9 +504,11 @@ def _filter(
             f"[0:v]fps={config.OUT_FPS},split=2[l][r];[l]crop=iw/2:ih:0:0,{half}[t];"
             f"[r]crop=iw/2:ih:iw/2:0,{half}[u];[t][u]vstack,setsar=1[v0];"
         )
+    bg_w = max(16, round(W / 4.0))
+    bg_h = max(16, round(H / 4.0))
     return (
         f"[0:v]fps={config.OUT_FPS},split=2[a][b];"
-        f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=6:2,"
+        f"[a]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase,crop={bg_w}:{bg_h},boxblur=6:2,"
         f"scale={W}:{H},eq=brightness=-0.14:saturation=1.15[bg];"
         f"[b]scale={W}:{fg_h}:force_original_aspect_ratio=increase,crop={W}:{fg_h}[fg];"
         f"[bg][fg]overlay=0:(H-h)/2,setsar=1[v0];"
@@ -509,88 +529,6 @@ _qsv_ok: bool | None = None
 RENDER_SECONDS = 600  # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
-def render_clip(
-    src: Path,
-    out_dir: Path,
-    name: str,
-    clip: Mapping[str, Any],
-    words: Sequence[Mapping[str, Any]],
-    src_w: int,
-    src_h: int,
-) -> dict[str, Any]:
-    """Writes <name>.mp4, <name>.jpg and <name>.ass into out_dir. Returns file names."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    start, end = float(clip["start"]), float(clip["end"])
-    look = clip.get("look")
-    if isinstance(look, Mapping):
-        look = templates.clean_look(look)
-        layout_override = str(look["layout"])
-        if layout_override:
-            clip_layout = layout_override
-        else:
-            clip_layout = str(clip.get("layout", "blur"))
-    else:
-        look = None
-        clip_layout = str(clip.get("layout", "blur"))
-    layout, fg_h, hook_y, cap_y = geometry(src_w, src_h, clip_layout)
-    if isinstance(look, Mapping):
-        hook_y = round(H * float(look["hook"]["y"]) / 100.0)
-        cap_y = round(H * float(look["cap"]["y"]) / 100.0)
-    raw_face = clip.get("facecam")
-    face: Sequence[int | float] | None = (
-        raw_face
-        if isinstance(raw_face, Sequence) and not isinstance(raw_face, (str, bytes))
-        else None
-    )
-    if layout == "gameplay" and not (face and len(face) == 4):
-        layout = "crop"  # no webcam found: the game fills the screen, which is still the right shape
-    resolved_hook_y = _hook_y(layout, hook_y, face)
-    ass = build_ass(
-        words
-        if (
-            look["cap"]["show"]
-            if isinstance(look, Mapping)
-            else clip.get("captions", True)
-        )
-        else [],
-        start,
-        end,
-        str(clip.get("hook", "")),
-        look["cap"] if isinstance(look, Mapping) else str(clip.get("style", "bounce")),
-        clip.get("highlight_words") or [],
-        resolved_hook_y,
-        cap_y,
-        look["hook"] if isinstance(look, Mapping) else None,
-    )
-    # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
-    # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
-    # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
-    # break the filter syntax).
-    work = Path(tempfile.mkdtemp(prefix="pk"))
-    try:
-        # The title and description are also written into the file itself, for any place that reads them from it.
-        meta: dict[str, str] = {
-            "title": str(clip.get("title") or ""),
-            "description": str(clip.get("description") or ""),
-            "comment": str(clip.get("description") or ""),
-        }
-        return _render_in(
-            work,
-            src,
-            out_dir,
-            name,
-            start,
-            end,
-            layout,
-            fg_h,
-            ass,
-            face=face,
-            meta=meta,
-        )
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-
-
 def _render_in(
     work: Path,
     src: Path,
@@ -603,13 +541,15 @@ def _render_in(
     ass: str,
     face: Sequence[int | float] | None = None,
     meta: Mapping[str, str] | None = None,
+    W: int = config.OUT_W,
+    H: int = config.OUT_H,
 ) -> dict[str, Any]:
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
-    for f in config.FONTS_DIR.glob("*.ttf"):
-        shutil.copyfile(f, work / "f" / f.name)
-    fc = _filter(layout, fg_h, face) + f"[v0]ass={name}.ass:fontsdir=f[v]"
+    for font_file in config.FONTS_DIR.glob("*.ttf"):
+        shutil.copyfile(font_file, work / "f" / font_file.name)
+    fc = _filter(layout, fg_h, face, W, H) + f"[v0]ass={name}.ass:fontsdir=f[v]"
     base = [
         "ffmpeg",
         "-y",
@@ -703,3 +643,103 @@ def _render_in(
     for ext in ("mp4", "jpg", "ass"):
         shutil.move(str(work / f"{name}.{ext}"), str(out_dir / f"{name}.{ext}"))
     return {"file": f"{name}.mp4", "cover": f"{name}.jpg", "layout": layout}
+
+
+def render_clip(
+    src: Path,
+    out_dir: Path,
+    name: str,
+    clip: Mapping[str, Any],
+    words: Sequence[Mapping[str, Any]],
+    src_w: int,
+    src_h: int,
+) -> dict[str, Any]:
+    """Writes <name>.mp4, <name>.jpg and <name>.ass into out_dir. Returns file names."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    start, end = float(clip["start"]), float(clip["end"])
+    look = clip.get("look")
+
+    # Handle aspect ratio - default to 9:16 (1080x1920)
+    aspect_ratio = str(clip.get("aspectRatio", "9:16"))
+    if aspect_ratio == "9:16":
+        W, H = 1080, 1920
+    elif aspect_ratio == "1:1":
+        W, H = 1080, 1080
+    elif aspect_ratio == "16:9":
+        W, H = 1920, 1080
+    elif aspect_ratio == "4:5":
+        W, H = 1080, 1350
+    else:
+        W, H = config.OUT_W, config.OUT_H
+
+    if isinstance(look, Mapping):
+        look = templates.clean_look(look)
+        layout_override = str(look["layout"])
+        if layout_override:
+            clip_layout = layout_override
+        else:
+            clip_layout = str(clip.get("layout", "blur"))
+    else:
+        look = None
+        clip_layout = str(clip.get("layout", "blur"))
+    layout, fg_h, hook_y, cap_y = geometry(src_w, src_h, clip_layout, W, H)
+    if isinstance(look, Mapping):
+        hook_y = round(H * float(look["hook"]["y"]) / 100.0)
+        cap_y = round(H * float(look["cap"]["y"]) / 100.0)
+    raw_face = clip.get("facecam")
+    face: Sequence[int | float] | None = (
+        raw_face
+        if isinstance(raw_face, Sequence) and not isinstance(raw_face, (str, bytes))
+        else None
+    )
+    if layout == "gameplay" and not (face and len(face) == 4):
+        layout = "crop"  # no webcam found: the game fills the screen, which is still the right shape
+    resolved_hook_y = _hook_y(layout, hook_y, face)
+    ass = build_ass(
+        words
+        if (
+            look["cap"]["show"]
+            if isinstance(look, Mapping)
+            else clip.get("captions", True)
+        )
+        else [],
+        start,
+        end,
+        str(clip.get("hook", "")),
+        look["cap"] if isinstance(look, Mapping) else str(clip.get("style", "bounce")),
+        clip.get("highlight_words") or [],
+        resolved_hook_y,
+        cap_y,
+        look["hook"] if isinstance(look, Mapping) else None,
+        W,
+        H,
+    )
+    # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
+    # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
+    # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
+    # break the filter syntax).
+    work = Path(tempfile.mkdtemp(prefix="pk", dir=config.TMP_DIR))
+    try:
+        # The title and description are also written into the file itself, for any place that reads them from it.
+        meta: dict[str, str] = {
+            "title": str(clip.get("title") or ""),
+            "description": str(clip.get("description") or ""),
+            "comment": str(clip.get("description") or ""),
+        }
+        return _render_in(
+            work,
+            src,
+            out_dir,
+            name,
+            start,
+            end,
+            layout,
+            fg_h,
+            ass,
+            face=face,
+            meta=meta,
+            W=W,
+            H=H,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

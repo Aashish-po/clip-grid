@@ -3,7 +3,9 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import logging
 import re
 import secrets
 import threading
@@ -11,17 +13,24 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
 from . import config, ctx
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.RLock()
 _states: dict[
     str, tuple[str, float, str]
 ] = {}  # one-time values for the connect redirects: state -> (user id, when, platform)
 SETTING_DEFAULTS: dict[str, Any] = {
+    "discord_webhook": "",
+    "custom_webhook": "",
+    "telegram_token": "",
+    "telegram_chat": "",
+    "whatsapp_token": "",
     "whatsapp_phone_id": "",
     "whatsapp_number": "",
     "sms_sid": "",
@@ -32,17 +41,24 @@ SETTING_DEFAULTS: dict[str, Any] = {
     "digest_hour": 8,
     "last_digest": "",
     "tour_done": False,
+    "webhook_url": "",
+    "webhook_events": ["clip.created", "job.completed"],
 }
 SECRET_KEYS: frozenset[str] = frozenset(
     {
         "access_token",
         "refresh_token",
-        "client_seet",
+        "client_secret",
         "api_key",
         "secret",
         "token",
+        "discord_webhook",
+        "custom_webhook",
+        "telegram_token",
+        "whatsapp_token",
         "sms_sid",
         "sms_token",
+        "webhook_url",
     }
 )
 
@@ -380,6 +396,59 @@ def settings() -> dict[str, Any]:
     return dict(_settings_mem[u])
 
 
+def webhook_url_is_internal(v: str) -> bool:
+    """True if *v* literally names an internal destination (no DNS lookup):
+    a private/reserved/loopback/link-local IP, localhost, an intranet suffix,
+    or a single-label hostname (e.g. ``http://nas/hook``)."""
+    host = (urlparse(v).hostname or "").lower().rstrip(".")
+    if not host:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        from .ai_security import is_private_or_reserved_ip
+
+        return is_private_or_reserved_ip(host)
+    return (
+        host == "localhost"
+        or host.endswith((".localhost", ".local", ".internal"))
+        or "." not in host
+    )
+
+
+def _validate_public_webhook_url(v: str) -> None:
+    """Reject webhook URLs pointing at internal destinations before persistence.
+
+    The settings route is per-user, not admin-only, so any signed-in user
+    could otherwise store e.g. ``http://127.0.0.1:8765/...`` or the cloud
+    metadata address and have the server POST to it (SSRF). Also resolves
+    the hostname so a public name that resolves to a private address (or
+    fails to resolve at all) is rejected fail-closed.
+    """
+    if webhook_url_is_internal(v):
+        raise ValueError("Webhook URL must point to a public host")
+    host = (urlparse(v).hostname or "").lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return  # public IP literal: already checked above
+    except ValueError:
+        pass
+    from .ai_security import (
+        SSRFSecurityError,
+        is_private_or_reserved_ip,
+        resolve_hostname,
+    )
+
+    try:
+        records = resolve_hostname(host)
+    except SSRFSecurityError as exc:
+        raise ValueError("Webhook URL host cannot be resolved") from exc
+    if any(is_private_or_reserved_ip(addr) for addr, _family in records):
+        raise ValueError("Webhook URL must point to a public host")
+
+
 def save_settings(patch: Mapping[str, Any]) -> dict[str, Any]:
     with _lock:
         s = settings()
@@ -390,16 +459,22 @@ def save_settings(patch: Mapping[str, Any]) -> dict[str, Any]:
                 v = bool(v)
             elif k == "digest_hour":
                 v = max(0, min(23, int(v)))
+            elif k == "webhook_events":
+                if not isinstance(v, list):
+                    raise ValueError("Webhook events must be a list.")
+                v = [str(e).strip()[:100] for e in v if str(e).strip()][:20]
             else:
                 v = str(v).strip()[:300]
                 if (
-                    k == "discord_webhook"
+                    k in ("discord_webhook", "custom_webhook", "webhook_url")
                     and v
-                    and not v.startswith("https://discord.com/api/webhooks/")
+                    and not re.match(r"^https?://[^\s]+$", v, re.IGNORECASE)
                 ):
-                    raise ValueError("That doesn't look like a Discord webhook link.")
-                if k in SECRET_KEYS and v == "":
-                    continue  # blank means "keep what is saved"
+                    raise ValueError("Webhook URL must start with http:// or https://")
+                if k in ("discord_webhook", "custom_webhook", "webhook_url") and v:
+                    _validate_public_webhook_url(v)
+                if k in SECRET_KEYS and v == "" and k != "webhook_url":
+                    continue  # blank means "keep what is saved" (webhook_url clears explicitly)
             s[k] = v
         _write("settings.json", s)
         return s
@@ -447,10 +522,88 @@ def remove(aid: str) -> None:
         _write("accounts.json", [a for a in _all() if a["id"] != aid])
 
 
+def account_ready(acc: dict[str, Any] | None) -> tuple[bool, str]:
+    """Check if an account has valid tokens and can publish.
+
+    Returns (ready, reason). If ready is False, reason explains why.
+    """
+    if not acc:
+        return False, "Account not found."
+    if acc.get("status") == "needs_reauth":
+        return False, "Reconnect this account before publishing."
+
+    platform = acc.get("platform")
+    if platform == "youtube":
+        # YouTube uses access_token + refresh_token; access_token must be present,
+        # refresh_token is needed for auto-refresh when expired.
+        if not acc.get("access_token") or not acc.get("refresh_token"):
+            return False, "Reconnect this account before publishing."
+        return True, ""
+    if platform == "instagram":
+        # Instagram uses token (long-lived page/user token). Both auth types use "token".
+        if not acc.get("token"):
+            return False, "Reconnect this account before publishing."
+        # For Facebook Login for Business, need public HTTPS URL
+        if acc.get(
+            "auth_type"
+        ) == "facebook_login_business" and not config.PUBLIC_URL.startswith("https://"):
+            return False, "Instagram publishing needs a public HTTPS address."
+        return True, ""
+    if platform == "tiktok":
+        # TikTok uses access_token + refresh_token
+        if not acc.get("access_token") or not acc.get("refresh_token"):
+            return False, "Reconnect this account before publishing."
+        return True, ""
+    return False, "Unknown platform."
+
+
 def _check(r: httpx.Response, what: str) -> httpx.Response:
     if r.status_code >= 400:
         raise RuntimeError(f"{what} failed ({r.status_code}): {r.text[:300]}")
     return r
+
+
+class TokenRefreshError(RuntimeError):
+    """An OAuth access-token refresh failed.
+
+    ``retryable`` tells callers whether to retry later (network blip, 5xx) or
+    surface a reconnect prompt to the user (400/401 invalid_grant).
+    """
+
+    def __init__(self, message: str, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _oauth_error_body(tok: Any) -> str:
+    if isinstance(tok, dict):
+        err = tok.get("error") or tok.get("error_description") or tok.get("message")
+        if isinstance(err, str):
+            return err
+        if isinstance(err, dict):
+            return str(err.get("code") or err.get("message") or "")
+    return str(tok)[:200]
+
+
+def _is_dead_grant(*parts: Any) -> bool:
+    """True when a provider says the refresh grant is dead (revoked/expired),
+    across the different shapes Google, Meta and TikTok use."""
+    text = " ".join(str(p) for p in parts if p is not None).lower()
+    return any(
+        marker in text
+        for marker in ("invalid_grant", "invalid_client", "session expired")
+    ) or ("190" in text and "oauth" in text)
+
+
+def _mark_needs_reauth(acc: dict[str, Any], platform: str) -> None:
+    """Record that this account's refresh token is dead and the user must reconnect.
+
+    Persisted in the same locked write as the rest of the account record, so the
+    reconnect prompt can be surfaced straight away.
+    """
+    acc["status"] = "needs_reauth"
+    acc.pop("access_token", None)
+    _put(acc)
 
 
 # ------------------------------------------------------------------ YouTube
@@ -509,8 +662,8 @@ def _yt_token(acc: dict[str, Any]) -> str:
     if acc.get("expires", 0) > time.time():
         return str(acc["access_token"])
     cid, secret = app_keys("google")
-    tok: dict[str, Any] = _check(
-        httpx.post(
+    try:
+        r = httpx.post(
             "https://oauth2.googleapis.com/token",
             data={
                 "client_id": cid,
@@ -519,13 +672,42 @@ def _yt_token(acc: dict[str, Any]) -> str:
                 "grant_type": "refresh_token",
             },
             timeout=30,
-        ),
-        "Refreshing the YouTube sign-in",
-    ).json()
+        )
+        try:
+            tok: dict[str, Any] = r.json() if r.text else {}
+        except ValueError:
+            tok = {}
+    except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
+        # Transient network blip: leave the account alone so a later retry can recover.
+        raise TokenRefreshError(
+            f"YouTube token refresh timed out: {exc}", retryable=True
+        ) from exc
+    if r.status_code >= 400:
+        body = _oauth_error_body(tok)
+        if _is_dead_grant(body):
+            # The refresh token is dead (revoked or expired by the provider).
+            # Mark the account so the UI surfaces a clear reconnect prompt.
+            _mark_needs_reauth(acc, "youtube")
+            raise TokenRefreshError(
+                f"YouTube refresh token rejected ({r.status_code}): {body}; reconnect the account.",
+                retryable=False,
+            ) from None
+        # 5xx / other 4xx: transient, keep the account as-is for a retry.
+        raise TokenRefreshError(
+            f"YouTube token refresh failed ({r.status_code}): {r.text[:300]}",
+            retryable=True,
+        ) from None
+    if not isinstance(tok, dict) or "access_token" not in tok:
+        raise TokenRefreshError(
+            f"YouTube token refresh returned no access token: {r.text[:300]}",
+            retryable=True,
+        )
     acc.update(
         access_token=tok["access_token"],
         expires=time.time() + tok.get("expires_in", 3600) - 60,
     )
+    # A successful refresh clears any previous needs_reauth flag.
+    acc.pop("status", None)
     _put(acc)
     return str(acc["access_token"])
 
@@ -748,7 +930,14 @@ def _ig_token(acc: dict[str, Any]) -> str:
             ).json()
             acc.update(token=r["access_token"], token_time=time.time())
             _put(acc)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            if _is_dead_grant(exc):
+                _mark_needs_reauth(acc, "instagram")
+                raise TokenRefreshError(
+                    f"Instagram token refresh rejected: {exc}; reconnect the account.",
+                    retryable=False,
+                ) from exc
+            # Transient blip: keep the current token and try again next week.
             logger.debug("Ignored exception at app/accounts.py:745: %s", exc)
     return str(acc["token"])
 
@@ -919,12 +1108,6 @@ def _tt_tokens(form: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
-import logging
-from typing import Any
-
-logger = logging.getLogger(__name__)
-
-
 def _tiktok_finish(code: str) -> dict[str, Any]:
     tok = _tt_tokens(
         {
@@ -967,15 +1150,43 @@ def _tiktok_finish(code: str) -> dict[str, Any]:
 def _tt_token(acc: dict[str, Any]) -> str:
     if acc.get("expires", 0) > time.time():
         return str(acc["access_token"])
-    tok = _tt_tokens(
-        {"grant_type": "refresh_token", "refresh_token": acc["refresh_token"]}
-    )
+    try:
+        tok = _tt_tokens(
+            {"grant_type": "refresh_token", "refresh_token": acc["refresh_token"]}
+        )
+    except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
+        # Transient network blip: leave the account alone so a later retry can recover.
+        raise TokenRefreshError(
+            f"TikTok token refresh timed out: {exc}", retryable=True
+        ) from exc
+    except TikTokError as exc:
+        code = exc.code
+        is_fatal = (isinstance(code, int) and code in (400, 401)) or _is_dead_grant(
+            code, exc
+        )
+        if is_fatal:
+            _mark_needs_reauth(acc, "tiktok")
+            raise TokenRefreshError(
+                f"TikTok refresh token rejected ({code}): {exc}; reconnect the account.",
+                retryable=False,
+            ) from exc
+        # 5xx / other 4xx: transient, keep the account as-is for a retry.
+        raise TokenRefreshError(
+            f"TikTok token refresh failed ({code}): {exc}", retryable=True
+        ) from exc
     # every refresh hands out a new refresh token and retires the old one: keep the new one straight away
+    if not isinstance(tok, dict) or "access_token" not in tok:
+        raise TokenRefreshError(
+            f"TikTok token refresh returned no access token: {tok}",
+            retryable=True,
+        )
     acc.update(
         access_token=tok["access_token"],
         refresh_token=tok.get("refresh_token", acc["refresh_token"]),
         expires=time.time() + int(tok.get("expires_in", 7200)) - 120,
     )
+    # A successful refresh clears any previous needs_reauth flag.
+    acc.pop("status", None)
     _put(acc)
     return str(acc["access_token"])
 
@@ -1016,7 +1227,7 @@ def _tt_chunks(size: int) -> tuple[int, int]:
     """(chunk size, how many). Up to 64 MB goes in one piece; bigger files in 10 MB pieces, the last one taking the rest."""
     if size <= 64_000_000:
         return size, 1
-    return 10_000_000, size // 10_000_000
+    return 10_000_000, (size + 10_000_000 - 1) // 10_000_000
 
 
 def tiktok_upload(

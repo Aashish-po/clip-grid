@@ -132,7 +132,7 @@ def summary(creator_names: Mapping[Any, str]) -> dict[str, Any]:
                 daily[day_key][1] += 1
         recent: list[dict[str, Any]] = [
             {
-                "t": r._mapping["t"],
+                "t": r.t,
                 "tokens": int(r.tokens_in) + int(r.tokens_out),
                 "purpose": r.purpose,
                 "where": r.place,

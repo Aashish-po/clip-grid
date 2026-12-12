@@ -140,8 +140,19 @@ class _Quiet:
 
 
 def cookie_opts() -> dict[str, Any]:
-    """Return yt-dlp cookiefile options if an admin has configured YouTube cookies."""
-    return {"cookiefile": str(config.YT_COOKIES)} if config.YT_COOKIES.is_file() else {}
+    """Return yt-dlp cookiefile and optional PO-token extractor_args."""
+    opts: dict[str, Any] = {}
+    if config.YT_COOKIES.is_file():
+        opts["cookiefile"] = str(config.YT_COOKIES)
+    po_token = (config.env("CLIPGRID_YT_PO_TOKEN") or "").strip()
+    if po_token:
+        opts["extractor_args"] = {
+            "youtube": {
+                "player_client": ["web", "mweb"],
+                "po_token": [f"web+{po_token}"],
+            }
+        }
+    return opts
 
 
 def _video_format(height: int) -> str:
@@ -618,3 +629,21 @@ def loudness_per_second(
         )
         out[a:b] = 20 * np.log10(np.sqrt((x**2).mean(axis=1) + 1e-10))
     return out
+
+
+def latest_channel_video(channel_url: str) -> str:
+    target = channel_url.rstrip("/")
+    if ("youtube.com/" in target or "youtu.be/" in target) and not target.endswith(
+        "/videos"
+    ):
+        target = f"{target}/videos"
+    with _ydl({"extract_flat": True, "playlistend": 1}) as ydl:
+        data = ydl.extract_info(target, download=False)
+        entries = data.get("entries") or []
+        if not entries:
+            raise ValueError(f"No videos found on channel: {channel_url}")
+        first = entries[0]
+        video_url = first.get("webpage_url") or first.get("url")
+        if not video_url:
+            raise ValueError(f"No video URL found on channel: {channel_url}")
+        return str(video_url)

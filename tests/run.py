@@ -10,20 +10,31 @@ The suite runs in two phases because the tests assume two different server modes
 * local mode (CLIPGRID_ACCOUNTS=0): the dashboard opens straight in with no sign-in, so the
   many tests that use a bare client work without authenticating.
 * accounts mode (CLIPGRID_ACCOUNTS=1, CLIPGRID_VERIFY_EMAIL=1): only the tests that are about
-  signing in, permissions and the confirm-your-email rule run here."""
+  signing in, permissions and the confirm-your-email rule run here.
 
+After the two server phases it also runs the frontend unit tests (`npm run test` in ui/,
+vitest over ui/src/**/*.test.*) when Node and the installed ui dependencies are present;
+otherwise that phase is skipped, like a missing fixture, so a Python-only checkout can
+still run the backend suite."""
+
+import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import IO, TypedDict
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("CLIPGRID_TEST_PORT", "8799"))
+# Template value in `runs` below: replaced with the phase's actual base URL
+# at run time (each phase may end up on a different port, see _pick_port).
 BASE = f"http://127.0.0.1:{PORT}"
 
 
@@ -32,15 +43,48 @@ class Phase(TypedDict):
     env: dict[str, str]
 
 
-def _base_env(data: Path, log: Path) -> dict[str, str]:
+def _base_env(data: Path, log: Path, port: int = PORT) -> dict[str, str]:
+    base = f"http://127.0.0.1:{port}"
     return {
         **os.environ,
         "CLIPGRID_DATA": str(data),
-        "CLIPGRID_PORT": str(PORT),
-        "CLIPGRID_PUBLIC_URL": BASE,
+        "CLIPGRID_PORT": str(port),
+        "CLIPGRID_PUBLIC_URL": base,
         "CLIPGRID_HOST": "127.0.0.1",
         "CLIPGRID_AUTO_RELOAD": "0",
+        "PYTHONPATH": str(ROOT),
     }
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _pick_port(preferred: int, wait: float = 5.0) -> int:
+    """Preferred port if bindable, else a fresh ephemeral one.
+
+    Reusing one fixed port across both phases is fragile: after the local
+    phase is terminated its sockets linger (TIME_WAIT on Windows) and the
+    accounts server dies at bind time with Errno 10048 -- after printing
+    "ClipGrid is running:", which used to pass the readiness check and
+    leave the tests talking to a dead port (WinError 10061). A stale dev
+    server on the preferred port causes the same cascade.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        if _port_free(preferred):
+            return preferred
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def start_server(
@@ -55,26 +99,41 @@ def start_server(
     )
 
 
-def wait_ready(server: subprocess.Popen[bytes], log: Path) -> bool:
+def wait_ready(server: subprocess.Popen[bytes], log: Path, base: str) -> bool:
+    # The "ClipGrid is running:" log line is printed before uvicorn binds
+    # the port, so it cannot prove the server is accepting connections.
+    # Poll an actual HTTP endpoint instead; any HTTP status (even a 401 in
+    # accounts mode) means the listener is up.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(90):
-        text = log.read_text(encoding="utf-8", errors="replace")
-        if "ClipGrid is running:" in text:
-            return True
         if server.poll() is not None:
-            print(text[-2000:])
+            print(log.read_text(encoding="utf-8", errors="replace")[-2000:])
             return False
-        time.sleep(1)
+        try:
+            with opener.open(f"{base}/api/status", timeout=2) as response:
+                response.read(1)
+            return True
+        except urllib.error.HTTPError:
+            return True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            time.sleep(1)
     print("The test server did not start.")
     print(log.read_text(encoding="utf-8", errors="replace")[-4000:])
     return False
 
 
 def stop_server(server: subprocess.Popen[bytes]) -> None:
+    if server.poll() is not None:
+        return
     server.terminate()
     try:
         server.wait(timeout=15)
     except subprocess.TimeoutExpired:
         server.kill()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def _passed_count(output: str) -> int | None:
@@ -88,6 +147,15 @@ def _passed_count(output: str) -> int | None:
 
     passes = sum(1 for line in output.splitlines() if line.startswith("PASS "))
     return passes or None
+
+
+def _npm_command(args: list[str]) -> list[str] | None:
+    npm = shutil.which("npm")
+    if not npm:
+        return None
+    if npm.lower().endswith(".cmd"):
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/c", npm, *args]
+    return [npm, *args]
 
 
 def main() -> int:
@@ -258,6 +326,85 @@ def main() -> int:
             ["tests/test_brain_ai_contract.py"],
             "local",
         ),
+        (
+            "live stream router, HLS proxy SSRF, and rolling-buffer clip endpoints",
+            ["tests/test_live_router.py"],
+            "local",
+        ),
+        (
+            "ponytail audit fixes: ownership scoping, lease reclaim, bounded caches",
+            ["tests/test_audit_fixes.py"],
+            "local",
+        ),
+        (
+            "remote ASR GPU worker auth, language routing, and batch decoding",
+            ["tests/test_asr_worker.py"],
+            "local",
+        ),
+        (
+            "AI circuit breaker resilience",
+            ["tests/test_ai_resilience.py"],
+            "local",
+        ),
+        ("alerts configuration and delivery", ["tests/test_alerts.py"], "local"),
+        ("disk/memory cache behavior", ["tests/test_cache.py"], "local"),
+        (
+            "environment variable parsing and config defaults",
+            ["tests/test_config.py"],
+            "local",
+        ),
+        (
+            "request-scoped user context and bump counters",
+            ["tests/test_ctx.py"],
+            "local",
+        ),
+        (
+            "speech-to-text model registry and download readiness",
+            ["tests/test_fetch_model.py"],
+            "local",
+        ),
+        ("server module exports and entrypoints", ["tests/test_launch.py"], "local"),
+        (
+            "HTTP request/response header and URL redaction",
+            ["tests/test_logging_redaction.py"],
+            "local",
+        ),
+        (
+            "SMTP mailer preview, send, and background delivery",
+            ["tests/test_mailer.py"],
+            "local",
+        ),
+        (
+            "in-app notification add, trim, read, and unread counts",
+            ["tests/test_notices.py"],
+            "local",
+        ),
+        (
+            "motion-map, static-range, and overlap detection quality checks",
+            ["tests/test_quality.py"],
+            "local",
+        ),
+        ("user-facing error message sanitization", ["tests/test_safe.py"], "local"),
+        (
+            "job, creator, campaign, template, settings, AI, and autonomy schemas",
+            ["tests/test_schemas.py"],
+            "local",
+        ),
+        (
+            "Twitch ad detection, HLS segment parsing, and ad relay",
+            ["tests/test_skip_ad.py"],
+            "local",
+        ),
+        (
+            "template fonts, animations, layouts, caps, and built-in looks",
+            ["tests/test_templates_unit.py"],
+            "local",
+        ),
+        (
+            "token usage metrics, aggregation, and daily summaries",
+            ["tests/test_usage.py"],
+            "local",
+        ),
     ]
 
     listed = {
@@ -276,12 +423,31 @@ def main() -> int:
         print("Tests missing from the runner: " + ", ".join(missing))
         return 1
 
+    # Same guard for the frontend: vitest (ui/vitest.config.ts) only discovers
+    # ui/src/**/*.test.{ts,tsx}, so a test file anywhere else would never run.
+    ui_root = ROOT / "ui"
+    ui_test_files = (
+        sorted(
+            str(path.relative_to(ui_root)).replace("\\", "/")
+            for path in ui_root.rglob("*")
+            if path.is_file()
+            and path.name.endswith((".test.ts", ".test.tsx"))
+            and "node_modules" not in path.parts
+            and "dist" not in path.parts
+        )
+        if ui_root.is_dir()
+        else []
+    )
+    uncovered_ui = [path for path in ui_test_files if not path.startswith("src/")]
+    if uncovered_ui:
+        print("UI tests missing from the runner: " + ", ".join(uncovered_ui))
+        return 1
+
     failed: list[str] = []
-    phases: dict[str, Phase] = {
+    phase_modes: dict[str, Phase] = {
         "local": {
             "label": "local mode (no sign-in)",
-            "env": _base_env(data, data / "server-local.log")
-            | {
+            "env": {
                 "CLIPGRID_ACCOUNTS": "0",
                 "CLIPGRID_VERIFY_EMAIL": "0",
                 # Local mode shares one user across every test, so the per-user rate
@@ -291,27 +457,35 @@ def main() -> int:
         },
         "accounts": {
             "label": "accounts mode (sign-in + confirm email)",
-            "env": _base_env(data, data / "server-accounts.log")
-            | {"CLIPGRID_ACCOUNTS": "1", "CLIPGRID_VERIFY_EMAIL": "1"},
+            "env": {"CLIPGRID_ACCOUNTS": "1", "CLIPGRID_VERIFY_EMAIL": "1"},
         },
     }
     try:
         for phase in ("local", "accounts"):
-            cfg = phases[phase]
+            mode = phase_modes[phase]
             log = data / f"server-{phase}.log"
+            # Each phase binds its own port: the previous phase's sockets
+            # may not be released yet (see _pick_port).
+            port = _pick_port(PORT)
+            phase_base = f"http://127.0.0.1:{port}"
+            env = _base_env(data, log, port) | mode["env"]
+            cfg: Phase = {"label": mode["label"], "env": env}
             print(f"\n=== {cfg['label']} ===", flush=True)
             with log.open("w", encoding="utf-8") as out:
                 server = start_server(cfg["env"], log, out)
             try:
-                if not wait_ready(server, log):
+                if not wait_ready(server, log, phase_base):
                     failed.append(f"server did not start ({phase})")
                     continue
                 for name, args, test_phase in runs:
                     if test_phase != phase:
                         continue
                     print(f"\n=== {name} ===", flush=True)
+                    # Substitute this phase's base URL for the template in
+                    # `runs` (which holds the preferred-port BASE).
+                    phase_args = [phase_base if arg == BASE else arg for arg in args]
                     r = subprocess.run(
-                        [sys.executable, *args],
+                        [sys.executable, *phase_args],
                         check=False,
                         cwd=ROOT,
                         env=cfg["env"],
@@ -349,6 +523,48 @@ def main() -> int:
                             break
             finally:
                 stop_server(server)
+
+        # Frontend unit tests (vitest). Skipped, like a missing fixture,
+        # when Node or the installed ui dependencies are absent.
+        if ui_test_files:
+            test_script = False
+            package_json = ui_root / "package.json"
+            if package_json.is_file():
+                try:
+                    scripts = json.loads(package_json.read_text(encoding="utf-8")).get(
+                        "scripts", {}
+                    )
+                    test_script = "test" in scripts
+                except (OSError, ValueError):
+                    test_script = False
+            npm = (
+                _npm_command(["--prefix", str(ui_root), "run", "test"])
+                if test_script
+                else None
+            )
+            print("\n=== frontend unit tests ===", flush=True)
+            if npm is None:
+                print("  Skipped (Node/npm not available)")
+            elif not (ui_root / "node_modules").is_dir():
+                print("  Skipped (ui dependencies not installed; run npm ci in ui/)")
+            else:
+                r = subprocess.run(
+                    npm,
+                    check=False,
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                for x in (r.stdout + r.stderr).splitlines():
+                    if x.strip():
+                        try:
+                            print("  " + x)
+                        except UnicodeEncodeError:
+                            print("  " + x.encode("ascii", "replace").decode("ascii"))
+                if r.returncode != 0:
+                    failed.append("frontend unit tests")
     finally:
         shutil.rmtree(data, ignore_errors=True)
     print("\nFAILED: " + ", ".join(failed) if failed else "\nAll tests passed.")

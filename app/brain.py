@@ -101,10 +101,10 @@ Rules:
 - Do not pick intros, sponsor reads, "like and subscribe", or dead air.
 - Skip weak moments. Fewer strong clips beat many weak ones. Return [] if nothing is worth clipping.
 - score: 0-100, how likely a stranger keeps watching. Be honest; most clips are 50-80.
-- hook: at most 5 words, ALL CAPS, shown as big text on the video. Curiosity, but true to what happens.
-- title: at most 70 characters, for the post.
-- description: one or two sentences.
-- hashtags: 5 tags without the # sign.
+- hook: 3 to 6 words, ALL CAPS, punchy and specific to what happens in the clip (never generic filler like "WAIT FOR IT" or "WATCH THIS").
+- title: at most 70 characters, engaging and descriptive for the post.
+- description: 2 to 3 informative sentences summarizing what the clip is about, key context, and why it matters.
+- hashtags: 10 specific, relevant tags without the # sign (mix broad discovery tags with specific topic, location, subject, and niche tags—never just generic tags like clips or shorts).
 - highlight_words: 3 to 6 single words spoken in the clip that carry the punch.
 - Write hook, title, description, hashtags and highlight_words in English. If the video is in Hindi, Urdu or
   Nepali, you may write them the way people type those languages in Roman letters, never in Devanagari or Urdu
@@ -232,7 +232,7 @@ def _tidy(c: Mapping[str, Any], s: float, e: float, game: Any = None) -> dict[st
         "hook": roman.to_roman(_text(c.get("hook"), 60)).upper(),
         "title": roman.to_roman(_text(c.get("title"), 100)),
         "description": roman.to_roman(_text(c.get("description"), 300)),
-        "hashtags": [t for t in hashtags if t][:8],
+        "hashtags": [t for t in hashtags if t][:12],
         "highlight_words": [
             roman.to_roman(_text(h, 30))
             for h in raw_words
@@ -509,6 +509,7 @@ def find_clips(
     used_model: str | None = None
     tokens = 0
     t = 0.0
+    window_failed = False
     windows: list[tuple[float, float]] = []
     while t < duration:
         windows.append((t, min(duration, t + WINDOW_SEC)))
@@ -532,7 +533,10 @@ def find_clips(
             out, used_model, spent = ask_ai(prompt, purpose="Video: finding clips")
             tokens += spent
             if isinstance(out, Mapping):
-                out = out.get("items") or out.get("clips") or []
+                if "start" in out and "end" in out:
+                    out = [out]
+                else:
+                    out = out.get("items") or out.get("clips") or []
             if isinstance(out, list):
                 found += [
                     c
@@ -540,11 +544,19 @@ def find_clips(
                     if isinstance(c, dict) and a - 5 <= float(c.get("start", -1)) < b
                 ]
         except Exception as e:  # noqa: BLE001
+            window_failed = True
             log(f"AI window {a:.0f}-{b:.0f}s failed: {e}")
     note = ""
     if not used_model:
         found = fallback_by_loudness(db, words, max_clips, max_len, duration)
         note = "The AI was unavailable, so clips were picked by loudness only."
+    elif window_failed or len(found) < max_clips:
+        added = fallback_by_loudness(
+            db, words, max_clips - len(found), max_len, duration
+        )
+        found += added
+        if added:
+            note = "Clips were added by loudness after AI window failures."
 
     use_scoring = bool(_SCORING_AVAILABLE and _sc_self_contained is not None) and (
         os.environ.get("CLIPGRID_SCORING", "").strip() in ("1", "true", "yes")
@@ -568,17 +580,6 @@ def find_clips(
         else np.zeros(duration_int, dtype=float)
     )
 
-    chat_presence = np.zeros(duration_int, dtype=float)
-    for w in words:
-        idx = int(float(w["s"]))
-        if idx < duration_int:
-            chat_presence[idx] = max(chat_presence[idx], 1.0)
-    chat_z = (
-        (chat_presence - np.median(chat_presence)) / (np.std(chat_presence) + 1e-6)
-        if np.any(chat_presence)
-        else np.zeros(duration_int, dtype=float)
-    )
-
     clips: list[dict[str, Any]] = []
     for c in sorted(found, key=lambda item: -_num(item.get("score"))):
         start, end = _snap(c, lines, words, min_len, max_len, duration)
@@ -593,12 +594,8 @@ def find_clips(
         ):
             continue
         lz = float(loud_z[int(start) : int(end)].max()) if len(loud_z) else 0.0
-        cz = (
-            float(chat_z[int(start) : int(end)].max())
-            if chat_z is not None and len(chat_z)
-            else 0.0
-        )
-        c_score = _fuse(lz, cz, True, False)
+        # VOD scoring has no chat signal; the live path (find_live_clips) does.
+        c_score = _fuse(lz, 0.0, True, False)
         ai_score = _num(c.get("score"))
         if ai_score:
             c["score"] = round((ai_score * 0.5 + c_score * 0.5), 1)

@@ -1,20 +1,10 @@
-"""The speech-to-text machine: a tiny service that turns pieces of audio into words, meant for a machine with a
-graphics card. The main ClipGrid server sends it pieces and gets the words back (see app/transcribe.py).
-
-Run with:  python -m app.asr_worker
-Settings:  CLIPGRID_ASR_PROVIDER=cuda, CLIPGRID_ASR_TOKEN=<shared secret>, CLIPGRID_ASR_PORT (9000),
-           CLIPGRID_ASR_BATCH (pieces decoded together on the card, default 16),
-           CLIPGRID_ASR_LANGS (the spoken languages it has models for, e.g. "en,ar"; default "en")
-
-It holds nothing: no accounts, no files, no database. It only answers on the private network, and only to callers
-that know the shared secret."""
-
 import hmac
 import os
 import threading
 import time
 from typing import Any
 
+import anyio
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -28,8 +18,6 @@ MAX_BODY = (
     64 * 1024 * 1024
 )  # about 33 minutes of sound in one request: far more than is ever sent
 MAX_PIECE = 16000 * 40  # a piece is 12 to 24 seconds; 40 is the ceiling
-# Languages this machine has models for. Asked for another one, it says so (409) and the main server does those
-# pieces itself, so a video is never transcribed with the wrong language's model.
 LANGS = [
     x
     for x in (s.strip() for s in os.environ.get("CLIPGRID_ASR_LANGS", "en").split(","))
@@ -39,6 +27,7 @@ LANGS = [
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _stats = {"pieces": 0, "audio_s": 0.0, "busy_s": 0.0, "since": time.time()}
 _slock = threading.Lock()
+_gpu_lock = threading.Lock()
 
 
 @app.get("/healthz")
@@ -61,40 +50,66 @@ async def decode(request: Request) -> dict[str, Any]:
         request.headers.get("authorization", ""), "Bearer " + TOKEN
     ):
         raise HTTPException(401, "no")
+
     lang = request.headers.get("x-lang", "").strip() or fetch_model.DEFAULT
     if lang not in LANGS or not fetch_model.ready(lang):
         raise HTTPException(409, "no model for that language here")
+
     try:
         lens = [int(x) for x in request.headers.get("x-lens", "").split(",") if x]
     except ValueError:
         raise HTTPException(400, "bad lengths")
+
     if not lens or len(lens) > 256 or any(n <= 0 or n > MAX_PIECE for n in lens):
         raise HTTPException(400, "bad lengths")
-    if int(request.headers.get("content-length") or 0) > MAX_BODY:
-        raise HTTPException(413, "too much")
-    body = await request.body()
-    if len(body) != 2 * sum(lens) or len(body) > MAX_BODY:
+
+    raw_cl = request.headers.get("content-length")
+    expected_bytes = 2 * sum(lens)
+    if raw_cl is not None:
+        try:
+            cl_val = int(raw_cl)
+            if cl_val > MAX_BODY:
+                raise HTTPException(413, "too much")
+            if cl_val != expected_bytes:
+                raise HTTPException(400, "lengths do not match the audio")
+        except ValueError:
+            raise HTTPException(400, "bad content-length")
+
+    body = bytearray()
+    received = 0
+    async for chunk in request.stream():
+        body.extend(chunk)
+        received += len(chunk)
+        if received > expected_bytes or received > MAX_BODY:
+            raise HTTPException(400, "lengths do not match the audio")
+    if received != expected_bytes or received > MAX_BODY:
         raise HTTPException(400, "lengths do not match the audio")
+
     audio = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
     pieces, pos = [], 0
     for n in lens:
         pieces.append(audio[pos : pos + n])
         pos += n
 
+    batch_size = max(1, CARD_BATCH)
+    total_samples = sum(lens)
+
     def work() -> list[Any]:
-        t0 = time.time()
         out: list[Any] = []
-        for i in range(0, len(pieces), max(1, CARD_BATCH)):
-            out += transcribe.decode_pieces(
-                pieces[i : i + max(1, CARD_BATCH)], lang=lang
-            )
+        busy_s = 0.0
+        # The recognizer is not thread-safe, so each decode call holds the lock;
+        # acquiring per batch (not per request) lets other requests interleave
+        # between batches instead of queueing behind a whole request.
+        for i in range(0, len(pieces), batch_size):
+            with _gpu_lock:
+                t0 = time.time()
+                out += transcribe.decode_pieces(pieces[i : i + batch_size], lang=lang)
+                busy_s += time.time() - t0
         with _slock:
             _stats["pieces"] += len(pieces)
-            _stats["audio_s"] += sum(lens) / 16000
-            _stats["busy_s"] += time.time() - t0
+            _stats["audio_s"] += total_samples / 16000
+            _stats["busy_s"] += busy_s
         return out
-
-    import anyio
 
     got = await anyio.to_thread.run_sync(work)
     return {
@@ -108,11 +123,21 @@ def main() -> None:
         raise SystemExit(
             "Set CLIPGRID_ASR_TOKEN: the speech machine refuses to start without a shared secret."
         )
-    for lang in (
-        LANGS
-    ):  # fetched if missing, and loaded now, so the first request is not the slow one
-        fetch_model.ensure(lang)
-        transcribe._recognizer(lang)
+    loaded_langs: list[str] = []
+    for lang in LANGS:
+        try:
+            fetch_model.ensure(lang)
+            transcribe._recognizer(lang)
+            loaded_langs.append(lang)
+        except Exception as exc:  # noqa: BLE001 - startup boundary: never crash on model preload
+            print(
+                f"Warning: failed to preload ASR model for '{lang}': {exc}", flush=True
+            )
+
+    if not loaded_langs:
+        raise SystemExit("No ASR models could be loaded; aborting startup.")
+
+    LANGS[:] = loaded_langs
     print(
         f"Speech machine ready on port {PORT} ({transcribe.PROVIDER}, {', '.join(LANGS)})",
         flush=True,

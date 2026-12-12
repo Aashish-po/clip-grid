@@ -276,7 +276,12 @@ class Session:
 
         While the AI thinks, the speech keeps being written and a "clip that" still works. One check
         runs at a time; if the running one is stuck far past its own timeout, a new one is let through.
+
+        Scheduled checks (no window) are the automatic ones: they only run while auto_clip is on
+        (the default, so existing recordings keep clipping). Jump/"clip that" window checks always run.
         """
+        if window is None and not self.settings.get("auto_clip", True):
+            return
         now = time.time()
         if self.ai_busy and now - self.ai_busy < config.LIVE_AI_TIMEOUT + 60:
             return
@@ -538,7 +543,8 @@ class Session:
                     self.seg_clock = max(self.seg_clock, end)
                 self.listed.update(r[0] for r in rows if len(r) > 2)
                 self.csv_seen[i] = len(rows)
-            keep_from = self.seg_clock - float(self.settings["buffer_min"]) * 60.0
+            buffer_min = float(self.settings.get("buffer_min", 10.0))
+            keep_from = self.seg_clock - buffer_min * 60.0
             while self.segments and self.segments[0][2] < keep_from:
                 self.segments.pop(0)[0].unlink(missing_ok=True)
             if time.time() - self.swept > 60:
@@ -959,6 +965,9 @@ class Session:
             )
             if req.get("why"):
                 c["reason"] = req["why"]
+            # Apply aspect_ratio from the request if provided
+            if req.get("aspect_ratio"):
+                c["aspectRatio"] = req["aspect_ratio"]
             request_id = str(req.get("request_id") or "")
             if request_id in self.manual_requests:
                 self.manual_requests[request_id]["state"] = "processing"
@@ -983,8 +992,12 @@ class Session:
         self.n += 1
         c.update(
             id=f"clip{self.n:03d}",
-            style=self.settings["style"],
-            layout=self.settings["layout"],
+            style=self.settings.get(
+                "style", self.job["options"].get("style", jobs.DEFAULTS["style"])
+            ),
+            layout=self.settings.get(
+                "layout", self.job["options"].get("layout", jobs.DEFAULTS["layout"])
+            ),
             captions=self.job["options"].get("captions", True),
             status="queued",
             version=0,
@@ -1210,7 +1223,7 @@ class Session:
         return guess
 
     def clip_last(
-        self, seconds: float, request_id: str | None = None
+        self, seconds: float, request_id: str | None = None, aspect_ratio: str = "9:16"
     ) -> dict[str, Any]:
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("Choose a clip length greater than zero.")
@@ -1227,14 +1240,16 @@ class Session:
             end = self.samples / SR
             if self.seg_clock and self.seg_clock < end:
                 end = self.seg_clock
-            if end < 5:
-                raise ValueError("Nothing has been recorded yet.")
             start = max(0.0, end - seconds)
-            if end - start + 0.001 < seconds:
+            if end <= 0 or end - start + 0.001 < seconds:
                 raise ValueError(
                     "There is not enough recorded video for that clip length."
                 )
-            request: dict[str, Any] = {"start": start, "end": end}
+            request: dict[str, Any] = {
+                "start": start,
+                "end": end,
+                "aspect_ratio": aspect_ratio,
+            }
             result: dict[str, Any] = {
                 "requestId": request_id,
                 "seconds": seconds,

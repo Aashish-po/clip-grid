@@ -13,12 +13,11 @@ import contextlib
 import ipaddress
 import json
 import logging
-
-logger = logging.getLogger(__name__)
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -28,6 +27,18 @@ from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
+
+# The desktop icon launches pythonw, whose std streams are None; logging and
+# uvicorn setup assume real streams and the server died before serving.
+# Give them a discard target before any app module configures logging.
+if sys.stdout is None:
+    # Intentionally not a context manager: this handle replaces sys.stdout for the
+    # lifetime of the process and must remain open.
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+if sys.stderr is None:
+    # Intentionally not a context manager: this handle replaces sys.stderr for the
+    # lifetime of the process and must remain open.
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 import sqlalchemy as sa
 import uvicorn
@@ -62,6 +73,7 @@ from . import (
     ctx,
     db,
     discover,
+    hashtags,
     jobs,
     live,
     logging_redaction,
@@ -78,13 +90,16 @@ from . import (
     usage,
 )
 from . import tools as _tools
+from .routers import creators as creators_router
+from .routers import live as live_router
 
 
 def _apply_launch_arguments() -> None:
     parser = argparse.ArgumentParser(description="Run the ClipGrid server.")
     parser.add_argument("--port", type=int)
-    parser.add_argument("--data")
-    parser.add_argument("--models")
+    parser.add_argument("--data", type=str)
+    parser.add_argument("--models", type=str)
+    parser.add_argument("--open-browser", action="store_true")
     args, _ = parser.parse_known_args()
     for argument, variable in (
         (args.port, "CLIPGRID_PORT"),
@@ -93,6 +108,14 @@ def _apply_launch_arguments() -> None:
     ):
         if argument is not None:
             os.environ[variable] = str(argument)
+    if args.open_browser:
+        os.environ["CLIPGRID_OPEN_BROWSER"] = "1"
+    if args.port is not None:
+        # config froze PORT/PUBLIC_URL at import, before argv was parsed --
+        # apply the CLI port now or the shortcut would serve the default port.
+        config.PORT = args.port
+        if not config.env("CLIPGRID_PUBLIC_URL"):
+            config.PUBLIC_URL = f"http://127.0.0.1:{args.port}"
 
 
 if __name__ == "__main__":
@@ -103,6 +126,7 @@ from . import admin as admins
 from . import (
     launch,
     load,
+    shortcut,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,6 +179,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
     # Graceful shutdown: signal modules to stop
     jobs.shutdown()
+    try:
+        await live_router._proxy_client.aclose()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Ignored exception closing live proxy client: %s", exc)
 
 
 def _resolve_ui_dir() -> Path:
@@ -180,6 +208,14 @@ fastapi_app = FastAPI(
 # Wire secret-redacting logging and FastAPI audit middleware before routes
 # are registered so Uvicorn, FastAPI, httpx, and httpcore all inherit redaction.
 logging_redaction.install_logging_security(fastapi_app)
+
+# Mount the live-stream router: /api/live/streams, /api/live/proxy.*, and the
+# {stream_id}/status & {stream_id}/clip shortcuts. server.py keeps its own
+# /api/live/{jid}/settings PATCH (no router equivalent) and its {jid}/status
+# & {jid}/clip GET/POST, which the router's same-path shortcuts shadow only for
+# callers that use the short formâ€”nothing in the UI or tests does.
+fastapi_app.include_router(live_router.router)
+fastapi_app.include_router(creators_router.router)
 
 
 class ContractHTTPError(Exception):
@@ -223,6 +259,17 @@ OPEN = (
     "/favicon.ico",
     "/robots.txt",
     "/sitemap.xml",
+)
+# Local GET polls exempt from the per-user rate limit in Gate.
+_POLLING_PREFIXES = (
+    "/api/jobs",
+    "/api/inbox",
+    "/api/sync",
+    "/api/status",
+    "/api/live/streams",
+    "/api/creators",
+    "/api/schedule",
+    "/api/ai",
 )
 PAGES = {
     "/": "landing.html",
@@ -402,7 +449,14 @@ class Gate:
         # Set current user in context
         ctx.set_uid(user.id if user else None)
 
-        if user and not admin_area:
+        LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
+        is_local_poll = (
+            (_ip(req) in LOCAL_HOSTS)
+            and method in ("GET", "HEAD")
+            and path.startswith(_POLLING_PREFIXES)
+        )
+
+        if user and not admin_area and not is_local_poll:
             # Rate limit for signed-in users (but not for auth endpoints)
             if not path.startswith("/api/auth/") and path != "/api/discover/img":
                 from . import auth as _auth
@@ -1340,6 +1394,8 @@ def _creator_rows() -> list[Any]:
 
 
 def _sync_token() -> str:
+    if ctx.uid_or_none() is None:
+        return f"{BOOT}.0.0"
     return f"{BOOT}.{ctx.version()}.{jobs.queue_epoch() if jobs.busy_count() else 0}"
 
 
@@ -1442,22 +1498,24 @@ def _delivery_dto(row: Any, replayed: bool = False) -> dict[str, Any]:
     }
 
 
+def _has_account_token(raw: dict[str, Any] | None) -> bool:
+    """Return True if a stored account record has credentials and is not marked needs_reauth."""
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("status") == "needs_reauth":
+        return False
+    platform = raw.get("platform")
+    if platform == "instagram":
+        return bool(raw.get("token"))
+    return bool(raw.get("access_token") or raw.get("refresh_token") or raw.get("token"))
+
+
 def _account_capabilities() -> dict[str, Any]:
     connected = accounts.list_accounts()
     available_by_id: dict[str, tuple[bool, str]] = {}
     for entry in connected:
         raw = accounts.get(str(entry["id"]))
-        ready = bool(raw and raw.get("token"))
-        reason = "" if ready else "Reconnect this account before publishing."
-        if (
-            ready
-            and raw
-            and raw.get("platform") == "instagram"
-            and raw.get("auth_type") == "facebook_login_business"
-            and not config.PUBLIC_URL.startswith("https://")
-        ):
-            ready = False
-            reason = "Instagram publishing needs a public HTTPS address."
+        ready, reason = accounts.account_ready(raw)
         available_by_id[str(entry["id"])] = (ready, reason)
 
     platforms = [
@@ -1571,7 +1629,8 @@ def _validate_delivery_accounts(account_ids: list[str]) -> list[dict[str, Any]]:
         if not account or account.get("platform") not in accounts.PLATFORM_NAMES:
             unavailable.append(account_id)
             continue
-        if not account.get("token"):
+        ready, _ = accounts.account_ready(account)
+        if not ready:
             unavailable.append(account_id)
             continue
         selected.append(account)
@@ -1653,7 +1712,15 @@ def reject_clip(
         )
     job = _job_or_404(jid)
     clip = _clip_or_404(job, cid)
-    if clip.get("status") != "done":
+    REJECTABLE_STATUSES = {
+        "done",
+        "ready",
+        "pending",
+        "queued",
+        "rendering",
+        "candidate",
+    }
+    if clip.get("status") not in REJECTABLE_STATUSES:
         raise ContractHTTPError(
             409, "CLIP_NOT_READY", "This clip is not ready for review."
         )
@@ -2129,6 +2196,7 @@ _LOOK_KEYS = (
     "end",
     "look",
     "template",
+    "aspectRatio",
 )
 _TEXT_KEYS = ("title", "description", "hashtags")
 
@@ -2149,6 +2217,158 @@ def patch_clip(jid: str, cid: str, body: dict[str, Any]) -> Any:
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return jobs.public(_job_or_404(jid))
+
+
+def _fallback_post_copy(
+    text: str, source_title: str, uploader: str, game: Any
+) -> dict[str, Any]:
+    """Post copy written without AI (provider unreachable): a title from the first
+    spoken sentence, a plain description naming the source, and tags from what was
+    actually said and named â€” never just generic filler."""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    first = sentences[0] if sentences else ""
+    title = (first or source_title or "Clip").strip()
+    if len(title) > 70:
+        title = title[:69].rstrip() + "â€¦"
+    intro = ""
+    if source_title:
+        intro = f'From "{source_title}"'
+        if uploader:
+            intro += f" by {uploader}"
+        intro += ". "
+    description = (intro + " ".join(sentences[:2])).strip()
+    if len(description) > 300:
+        description = description[:297].rsplit(" ", 1)[0].rstrip() + "â€¦"
+
+    # Stored hashtags are bare words (clean_hashtags strips any leading "#").
+    tags: list[str] = []
+    seen: set[str] = set()
+
+    def add_tag(raw: Any) -> None:
+        cleaned = re.sub(r"\W", "", str(raw or ""))[:30]
+        if cleaned and cleaned.lower() not in seen:
+            tags.append(cleaned)
+            seen.add(cleaned.lower())
+
+    for t in hashtags.make(text, source_title, uploader, game, limit=10):
+        add_tag(t)
+    for w in hashtags.keywords(text, source_title, count=10):
+        add_tag(w)
+    for t in hashtags.numbered(source_title):
+        add_tag(t)
+    for t in ("shorts", "clips", "viral", "fyp"):
+        if len(tags) >= 8:
+            break
+        add_tag(t)
+    return {"title": title, "description": description, "hashtags": tags[:12]}
+
+
+@fastapi_app.post("/api/jobs/{jid}/clips/{cid}/generate-copy")
+def generate_copy(jid: str, cid: str) -> dict[str, Any]:
+    """Generate rich title, hook, description, transcript, and hashtags via AI and save to the clip."""
+    _throttle(f"ai_write:{ctx.uid()}", 20, 60, "Too many AI requests. Wait a moment.")
+    job = _job_or_404(jid)
+    clip = _clip_or_404(job, cid)
+
+    text = (
+        jobs.spoken_in(job, clip).strip() or str(clip.get("transcript") or "").strip()
+    )
+    if len(text.split()) < 4:
+        has_transcript = bool(
+            text
+            or job.get("words")
+            or clip.get("words")
+            or (Path(job["dir"]) / "words.json").is_file()
+        )
+        if not has_transcript:
+            raise HTTPException(503, "Transcript not available")
+        raise HTTPException(400, "Too few words in this clip for AI to write about it.")
+
+    game = job.get("game")
+    uploader = job.get("uploader") or job.get("creator") or ""
+    source_title = job.get("title") or (job.get("source") or {}).get("name") or ""
+
+    prompt = brain._one_prompt(
+        "Write compelling social media post metadata for this short clip. "
+        "Create an intriguing hook (never 'WAIT FOR IT'), an informative 2-3 sentence description "
+        "explaining what happens in the clip, and 10 diverse topic-specific hashtags.",
+        text,
+        source_title,
+        uploader,
+        game,
+    )
+
+    try:
+        out, _model, _tokens = brain.ask_ai(prompt, purpose="Clip: post text")
+        raw_item = brain._first(out)
+        tidied = brain._tidy(raw_item, 0, 0, game) if raw_item else None
+        if not tidied or not (tidied.get("title") or tidied.get("description")):
+            tidied = _fallback_post_copy(text, source_title, uploader, game)
+    except RuntimeError as e:
+        if "not set up" in str(e):
+            raise HTTPException(503, "The AI is not set up on this server.") from e
+        logger.warning("AI post-copy generation failed (%s); using fallback copy", e)
+        tidied = _fallback_post_copy(text, source_title, uploader, game)
+
+    # A generic hook/title is the loudness fallback we are replacing; never save it back.
+    if (tidied.get("hook") or "").strip().upper() in {"WAIT FOR IT", "WATCH THIS"} or (
+        (tidied.get("title") or "").strip().lower() == "loud moment"
+        and not (tidied.get("description") or "").strip()
+    ):
+        tidied = _fallback_post_copy(text, source_title, uploader, game)
+
+    updates = {
+        "title": tidied["title"],
+        "hook": tidied.get("hook") or tidied["title"].upper()[:45],
+        "description": tidied.get("description", ""),
+        "hashtags": tidied.get("hashtags", []),
+        "transcript": text,
+    }
+    try:
+        jobs.save_post_text(job, clip, updates)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    return {"ok": True, **updates}
+
+
+_TEXT_SAVE_KEYS = ("title", "description", "hook", "hashtags", "transcript")
+
+
+@fastapi_app.post("/api/jobs/{jid}/clips/{cid}/text")
+@fastapi_app.patch("/api/jobs/{jid}/clips/{cid}/text")
+def save_clip_text(
+    jid: str, cid: str, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    """Save manually entered hook/title/description/hashtags for a clip.
+
+    No AI call and no transcript/word-count requirement, so short or
+    music-heavy clips that generate-copy rejects (400/503) can still be
+    given copy by hand. Saves to the clip and its sidecar .json without
+    re-rendering the video.
+    """
+    job = _job_or_404(jid)
+    clip = _clip_or_404(job, cid)
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Send the changes as a group of settings.")
+    changes = {k: body[k] for k in _TEXT_SAVE_KEYS if k in body}
+    if not changes:
+        raise HTTPException(
+            400,
+            "Send at least one of title, description, hook, hashtags, transcript.",
+        )
+    try:
+        jobs.save_post_text(job, clip, changes)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {
+        "ok": True,
+        "title": clip.get("title"),
+        "hook": clip.get("hook"),
+        "description": clip.get("description"),
+        "hashtags": clip.get("hashtags"),
+        "transcript": clip.get("transcript"),
+    }
 
 
 @fastapi_app.get("/api/jobs/{jid}/stages")
@@ -2277,12 +2497,13 @@ def list_inbox() -> dict[str, Any]:
                         already_queued = True
                         break
                 if not already_queued:
+                    transcript = clip.get("transcript") or jobs.spoken_in(job, clip)
                     inbox.append(
                         {
                             "jobId": job["id"],
                             "clipId": clip["id"],
                             "clipVersion": int(clip.get("version", 0)),
-                            "clip": clip,
+                            "clip": {**clip, "transcript": transcript},
                             "creator": job["creator"],
                             "title": clip.get("title") or clip.get("hook") or "Clip",
                             "score": clip.get("score", 0),
@@ -2292,6 +2513,7 @@ def list_inbox() -> dict[str, Any]:
                             "thumb": clip.get("thumb"),
                             "start": clip.get("start"),
                             "end": clip.get("end"),
+                            "transcript": transcript,
                         }
                     )
     inbox.sort(key=lambda x: -float(x["score"]))
@@ -2327,7 +2549,9 @@ def autopilot_status() -> dict[str, Any]:
 def set_creator_autonomy(
     request: Request, cid: str, body: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    _admin(request)
+    user = _me(request)
+    if not user:
+        raise HTTPException(401, "Please sign in.")
     creator = creators.get(cid)
     if not creator:
         raise HTTPException(404, "Creator not found")
@@ -2342,7 +2566,9 @@ def set_creator_autonomy(
 def set_posting_settings(
     request: Request, body: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    _admin(request)
+    user = _me(request)
+    if not user:
+        raise HTTPException(401, "Please sign in.")
     settings_data = accounts.settings()
     if "paused" in body:
         settings_data["paused"] = bool(body["paused"])
@@ -2685,6 +2911,69 @@ def delete_creator(cid: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+@fastapi_app.post("/api/creators/{cid}/live/start")
+def start_creator_live(cid: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Start a live recording session for a creator, or return the active session."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from . import live as live_mod
+    from .db import engine, live_streams_table
+    from .routers.live import _detect_platform, _resolve_manifest_url
+
+    creator = creators.get(cid)
+    if not creator:
+        raise HTTPException(404, "No such creator")
+
+    existing = live_mod.active_for(cid)
+    job_id = existing.job["id"] if existing else None
+    if not job_id:
+        url = str(body.get("url", "")).strip() or None
+        try:
+            job = live_mod.start_session(creator, url)
+            job_id = str(job["id"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    src_url = live_mod.normalize(str(body.get("url") or creator.get("channel") or ""))
+    hls_url = ""
+    try:
+        hls_url, _ = _resolve_manifest_url(src_url)
+    except Exception as exc:  # noqa: BLE001 - non-HLS sources simply have no manifest URL
+        logger.debug("Could not resolve HLS manifest for %s: %s", src_url, exc)
+
+    with engine.begin() as conn:
+        found = conn.execute(
+            select(live_streams_table).where(live_streams_table.c.id == job_id)
+        ).first()
+        if not found:
+            now = datetime.now(UTC)
+            conn.execute(
+                live_streams_table.insert().values(
+                    id=job_id,
+                    platform=_detect_platform(src_url),
+                    source_url=src_url,
+                    hls_url=hls_url,
+                    title=f"{creator.get('name', 'Creator')} Live",
+                    creator_name=creator.get("name", "Creator"),
+                    thumbnail_url=creator.get("avatar"),
+                    viewer_count=None,
+                    status="live",
+                    started_at=now,
+                    updated_at=now,
+                )
+            )
+    return {"jobId": job_id, "streamId": job_id}
+
+
+@fastapi_app.post("/api/creators/{creator_id}/clip-live")
+def clip_creator_live(
+    creator_id: str, body: dict[str, Any] = Body(default={})
+) -> dict[str, Any]:
+    return start_creator_live(creator_id, body)
+
+
 # ================================================================ live discovery
 
 
@@ -2950,13 +3239,36 @@ def yt_cookies_put(
 
 @fastapi_app.get("/api/settings")
 def get_settings() -> dict[str, Any]:
-    return accounts.settings()
+    # Masked view: secret settings come back as booleans ("is one saved"),
+    # never as the stored values themselves.
+    return accounts.public_settings()
 
 
 @fastapi_app.put("/api/settings")
-def update_settings(body: schemas.SettingsUpdate) -> dict[str, Any]:
-    accounts.save_settings(body.model_dump(exclude_unset=True))
-    return accounts.settings()
+def update_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from pydantic import ValidationError
+
+    # Schema-declared fields keep their validation; alert/webhook settings in
+    # accounts.SETTING_DEFAULTS (discord_webhook, custom_webhook, telegram_*,
+    # whatsapp_*, sms_*) pass through and are allowlisted + validated (webhook
+    # URLs must be http/https URLs) by save_settings.
+    declared = {
+        k: v for k, v in body.items() if k in schemas.SettingsUpdate.model_fields
+    }
+    try:
+        patch: dict[str, Any] = schemas.SettingsUpdate.model_validate(
+            declared
+        ).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors()) from exc
+    for k in accounts.SETTING_DEFAULTS:
+        if k in body and k not in patch:
+            patch[k] = body[k]
+    try:
+        accounts.save_settings(patch)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return accounts.public_settings()
 
 
 # ================================================================ AI settings
@@ -3026,6 +3338,8 @@ def update_ai(request: Request, body: schemas.AICreate) -> dict[str, Any]:
             base_url,
             key if key else None,
             protocol_id=body.protocol,
+            task_routing=body.task_routing,
+            fallback_models=body.fallback_models,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -3061,7 +3375,7 @@ def patch_ai(request: Request, body: schemas.AIUpdate) -> dict[str, Any]:
         models_str = str(current.get("models") or "").strip()
     base_url = str(body.base_url or current.get("base_url") or "").strip()
 
-    # Resolve key: PATCH-safe — empty/omitted preserves existing key
+    # Resolve key: PATCH-safe â€” empty/omitted preserves existing key
     new_key = None
     if body.key is not None:
         new_key = str(body.key).strip() or None
@@ -3127,16 +3441,20 @@ def list_ai_models(
         raise HTTPException(400, "Unknown provider")
     if base_url and not isHttpUrl(base_url):
         raise HTTPException(400, "base_url must be an http or https URL")
-    if provider not in ai.NO_KEY and not key:
+    effective_key = key
+    if not effective_key:
         current = ai.current()
-        if current.get("provider") != provider or not current.get("key"):
-            raise HTTPException(400, "API key is required")
+        if current.get("provider") == provider:
+            effective_key = ai.key().strip()
+
+    if provider not in ai.NO_KEY and not effective_key:
+        raise HTTPException(400, "API key is required")
 
     try:
         models = ai.list_models(
             provider,
             address=base_url,
-            with_key=key,
+            with_key=effective_key,
             protocol_id=str(protocol_id) if protocol_id is not None else None,
         )
         return {"models": models}
@@ -3147,10 +3465,10 @@ def list_ai_models(
 
 
 @fastapi_app.post("/api/ai/test")
-def test_ai(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def test_ai(
+    request: Request, body: dict[str, Any] = Body(default={})
+) -> dict[str, Any]:
     _admin(request)
-    if body:
-        raise HTTPException(400, "Unexpected fields in request body")
     try:
         result = ai.test()
         return {
@@ -3163,6 +3481,10 @@ def test_ai(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any
     except ValueError:
         logger.exception("AI test failed due to invalid configuration or input")
         return {"ok": False, "model": "", "ok_result": False, "error": "AI test failed"}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            502, str(exc) or "Failed to connect to AI provider."
+        ) from None
 
 
 @fastapi_app.get("/api/ai/usage")
@@ -3549,25 +3871,38 @@ def shared_safe_outbound_url(url: str) -> str:
     host = parsed.hostname or ""
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
-    # Reject loopback, link-local, private, CGNAT, ULA, and .internal
-    # Use strict checks to avoid resolving IPs that shouldn't be accessible
+    # Resolve hostname to IP and validate against private/reserved ranges
+    # This prevents SSRF via hostnames that resolve to internal IPs
     import ipaddress
+    import socket
 
     try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        # Not an IP address — check DNS-based blocks
-        pass
-    else:
-        # Reject IPv4/IPv6 private, loopback, link-local, CGNAT, ULA
+        infos = socket.getaddrinfo(
+            host, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM
+        )
+    except socket.gaierror:
+        raise HTTPException(400, "Webhook URL host could not be resolved")
+
+    allowed_ips = set()
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        # Reject IPv4/IPv6 private, loopback, link-local, CGNAT, ULA, reserved, documentation
         if (
             addr.is_loopback
             or addr.is_link_local
             or addr.is_private
-            or addr.is_documentation  # type: ignore[union-attr]
+            or getattr(addr, "is_documentation", False)
             or addr.is_reserved
         ):
-            raise HTTPException(400, "Webhook URL host is not allowed")
+            continue
+        allowed_ips.add(ip_str)
+
+    if not allowed_ips:
+        raise HTTPException(400, "Webhook URL host is not allowed")
 
     # Reject .internal TLD
     import re
@@ -3575,7 +3910,7 @@ def shared_safe_outbound_url(url: str) -> str:
     if re.search(r"\.internal$", host, re.IGNORECASE):
         raise HTTPException(400, "Webhook URL host is not allowed")
 
-    # Pin port to standard — reject non-standard ports
+    # Pin port to standard â€” reject non-standard ports
     if port not in (80, 443):
         raise HTTPException(400, "Webhook URL port must be 80 or 443")
 
@@ -3583,7 +3918,7 @@ def shared_safe_outbound_url(url: str) -> str:
     clean = urlunparse(
         (
             parsed.scheme,
-            f"{host}:{port}" if port not in (80, 443) else host,
+            host,
             parsed.path,
             parsed.params,
             parsed.query,
@@ -3593,39 +3928,201 @@ def shared_safe_outbound_url(url: str) -> str:
     return clean
 
 
+@fastapi_app.get("/api/webhooks")
+def get_webhooks() -> dict[str, Any]:
+    """Get the current webhook configuration."""
+    return {
+        "url": accounts.settings().get("webhook_url", ""),
+        "events": accounts.settings().get("webhook_events", []),
+    }
+
+
+@fastapi_app.put("/api/webhooks")
+def save_webhooks(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Save webhook configuration."""
+    url = str(body.get("url", "")).strip()
+    events = body.get("events", [])
+
+    if url and not isHttpUrl(url):
+        raise HTTPException(400, "Webhook URL must be an http or https URL")
+
+    if not isinstance(events, list):
+        raise HTTPException(400, "Events must be a list")
+
+    valid_events = {"clip.created", "clip.updated", "clip.published", "job.completed"}
+    for ev in events:
+        if ev not in valid_events:
+            raise HTTPException(400, f"Invalid event: {ev}")
+
+    accounts.save_settings({"webhook_url": url, "webhook_events": events})
+    return {"ok": True, "url": url, "events": events}
+
+
 @fastapi_app.post("/api/webhooks/test")
 async def test_webhook(
     request: Request, body: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
     _admin(request)
     url = str(body.get("url", "")).strip()
-    events = body.get("events", [])
+    events = body.get("events", ["clip.rendered"])
+    tg_token = str(body.get("telegram_token", "")).strip()
+    tg_chat = str(body.get("telegram_chat", "")).strip()
 
+    import httpx
+
+    # 1. Telegram test mode: telegram_token + telegram_chat in the body,
+    # or url == "telegram". Calls Telegram's sendMessage API directly.
+    if tg_token or tg_chat or url == "telegram":
+        if not (tg_token and tg_chat):
+            raise HTTPException(400, "Telegram bot token and chat ID are required")
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                    json={
+                        "chat_id": tg_chat,
+                        "text": "ClipGrid test notification: Telegram alerts are connected.",
+                    },
+                )
+                detail: str | None = None
+                if response.status_code >= 400:
+                    detail = response.text[:300]
+                    try:
+                        parsed = response.json()
+                    except ValueError:
+                        parsed = {}
+                    if isinstance(parsed, dict) and parsed.get("description"):
+                        detail = str(parsed["description"])[:300]
+                return {
+                    "ok": response.status_code < 400,
+                    "status_code": response.status_code,
+                    "body": detail,
+                }
+        except httpx.HTTPError as e:
+            # Never echo the bot token (it is embedded in the request URL) back.
+            raise HTTPException(
+                422,
+                f"Failed to reach Telegram: {str(e).replace(tg_token, '***')}",
+            ) from e
+
+    # 2. Discord / Slack / custom webhook URL test mode. The payload carries
+    # "content" (Discord), "text" (Slack/Mattermost), and "message"/"event"/
+    # "events" (custom endpoints) so no receiver rejects it as an empty message.
     if not url:
         raise HTTPException(400, "Webhook URL is required")
     if not isHttpUrl(url):
         raise HTTPException(400, "Webhook URL must be an http or https URL")
 
-    safe_url = shared_safe_outbound_url(url)
-
-    import httpx
-
+    safe_url = _webhook_target_url(url)
+    text = "ClipGrid test notification: your webhook is connected."
+    payload = {
+        "content": text,
+        "text": text,
+        "message": text,
+        "event": "webhook.test",
+        "events": events,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            payload = {"events": events}
             response = await client.post(
-                safe_url, json=payload, headers={"Content-Type": "application/json"}
+                safe_url,
+                json=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "ClipGrid-Webhook/1.0",
+                },
             )
             return {
                 "ok": response.status_code < 400,
                 "status_code": response.status_code,
-                "body": None,
+                "body": response.text[:300] if response.status_code >= 400 else None,
             }
     except httpx.HTTPError as e:
-        raise HTTPException(422, f"Failed to send webhook: {e!s}")
+        # Never echo the webhook URL (it carries a secret token) back.
+        raise HTTPException(
+            422, f"Failed to send webhook: {str(e).replace(safe_url, '<webhook>')}"
+        ) from e
 
 
-# ================================================================ clip_text / clip_write
+def _webhook_target_url(raw_url: str) -> str:
+    """Resolve a webhook target URL, allowing loopback receivers.
+
+    Loopback hosts (localhost, 127.0.0.1, ::1) are accepted as-is so local
+    n8n, Node-RED, or custom Python receivers can be tested. Anything else is
+    validated through shared_safe_outbound_url to block SSRF.
+    """
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(raw_url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme in ("http", "https") and host in (
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    ):
+        return raw_url.strip()
+    return shared_safe_outbound_url(raw_url)
+
+
+@fastapi_app.get("/api/system/version")
+def system_version(request: Request) -> dict[str, Any]:
+    _admin(request)
+    repo = Path(__file__).resolve().parent.parent
+    commit = (
+        subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        or "unknown"
+    )
+    branch = (
+        subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        or "main"
+    )
+    return {"commit": commit, "branch": branch}
+
+
+@fastapi_app.post("/api/system/update")
+def system_update(request: Request) -> dict[str, Any]:
+    _admin(request)
+    repo = Path(__file__).resolve().parent.parent
+    pull = subprocess.run(
+        ["git", "pull", "--ff-only"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if pull.returncode != 0:
+        raise HTTPException(
+            400, f"Git pull failed: {(pull.stderr or pull.stdout).strip()}"
+        )
+    out = (pull.stdout or "").strip()
+    updated = "Already up to date." not in out
+    if updated and "requirements.txt" in out:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    return {
+        "ok": True,
+        "updated": updated,
+        "message": out
+        or "Updated to latest version. Restart ClipGrid to load backend changes.",
+    }
 
 
 def new_creator(data: dict[str, Any]) -> dict[str, Any]:
@@ -3639,113 +4136,6 @@ def new_creator(data: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
-def rerender(job_id: str, clip_id: str, options: dict[str, Any]) -> dict[str, Any]:
-    """Rerender a clip after validating all supported look changes."""
-    job = jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "No such job")
-    clip = next((c for c in job["clips"] if c["id"] == clip_id), None)
-    if not clip:
-        raise HTTPException(404, "No such clip")
-    if "captions" in options and type(options["captions"]) is not bool:
-        raise HTTPException(400, "Captions must be on or off.")
-    allowed = set(_LOOK_KEYS) | set(_TEXT_KEYS)
-    unknown = set(options) - allowed
-    if unknown:
-        raise HTTPException(400, "Unknown clip setting.")
-    text = {key: options[key] for key in _TEXT_KEYS if key in options}
-    look = {key: options[key] for key in _LOOK_KEYS if key in options}
-    try:
-        if text:
-            jobs.save_post_text(job, clip, text)
-        if look:
-            jobs.request_render(job_id, clip_id, look)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    return jobs.public(job)
-
-
-def clip_text(job_id: str, clip_id: str, options: dict[str, Any]) -> dict[str, bool]:
-    """Save manually edited text for a clip."""
-    job = jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "No such job")
-    clip = next((c for c in job["clips"] if c["id"] == clip_id), None)
-    if not clip:
-        raise HTTPException(404, "No such clip")
-    try:
-        jobs.save_post_text(job, clip, options)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    return {"ok": True}
-
-
-def clip_write(job_id: str, clip_id: str) -> dict[str, Any]:
-    """Generate new post text for a clip using AI."""
-    _throttle(f"ai_write:{ctx.uid()}", 20, 60, "Too many AI requests. Wait a moment.")
-    job = jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "No such job")
-    clip = next((c for c in job["clips"] if c["id"] == clip_id), None)
-    if not clip:
-        raise HTTPException(404, "No such clip")
-
-    job_root = Path(job["dir"]).resolve()
-    words_path = (job_root / "words.json").resolve()
-    if not words_path.is_relative_to(job_root) or not words_path.is_file():
-        raise HTTPException(503, "Transcript not available")
-    words = json.loads(words_path.read_text(encoding="utf-8"))
-
-    clip_words = [
-        w
-        for w in words
-        if clip.get("start", 0) <= w.get("s", 0) < clip.get("end", float("inf"))
-    ]
-    text = " ".join(w.get("w", "") for w in clip_words)
-
-    if len(text.split()) < 4:
-        raise HTTPException(400, "Too few words in this clip for AI to write about it.")
-
-    game = job.get("game")
-    uploader = job.get("uploader", "")
-    title = job.get("title", "")
-
-    prompt = brain._one_prompt(
-        "Write the post text for this short clip. The person posting it will read it first.",
-        text,
-        title,
-        uploader,
-        game,
-    )
-
-    try:
-        out, _model, _tokens = brain.ask_ai(prompt, purpose="Clip: post text")
-    except RuntimeError as e:
-        if "not set up" in str(e):
-            raise HTTPException(503, "The AI is not set up on this server.") from e
-        raise HTTPException(502, str(e)) from e
-
-    c = brain._first(out)
-    if not c or not (c.get("title") or c.get("description")):
-        raise HTTPException(
-            502,
-            "The AI answered, but without a usable title or description. Try again.",
-        )
-
-    c = brain._tidy(c, 0, 0, game) if c else None
-    if not c:
-        raise HTTPException(
-            502,
-            "The AI answered, but without a usable title or description. Try again.",
-        )
-
-    return {
-        "title": c["title"],
-        "description": c.get("description", ""),
-        "hashtags": c.get("hashtags", []),
-    }
-
-
 # Apply Gate middleware after all routes are defined
 app: Any = Gate(fastapi_app)
 
@@ -3754,6 +4144,12 @@ app: Any = Gate(fastapi_app)
 
 
 def main() -> None:
+    # Launched from the desktop icon: reuse a running server, or open the
+    # browser once this one is up instead of dying silently on the port.
+    if config.env("CLIPGRID_OPEN_BROWSER") == "1" and shortcut.open_clipgrid_when_ready(
+        config.PORT, f"{config.PUBLIC_URL}/app"
+    ):
+        return
     db.init()
     print(f"\n  ClipGrid is running:  {config.PUBLIC_URL}\n", flush=True)
     if not config.ACCOUNTS and (
