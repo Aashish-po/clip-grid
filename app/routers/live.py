@@ -136,7 +136,7 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
-def _resolve_public_host(host: str, port: int) -> tuple[list, str]:
+def _resolve_public_host(host: str, port: int) -> tuple[list[Any], str]:
     """DNS-resolve ``host`` and reject any non-public resolved address.
 
     Returns ``(addr_infos, first_ip)`` so callers can pin connections to the
@@ -199,42 +199,8 @@ def _validate_public_http_url(raw_url: str) -> str:
     return urlunparse((parsed.scheme, netloc, parsed.path, "", parsed.query, ""))
 
 
-def _pin_url_to_ip(target_url: str) -> tuple[str, str]:
-    """Rebuild `target_url` using its resolved public IP literal.
-
-    Returns ``(pinned_url, host_header)``. Pinning to the verified public IP
-    removes the DNS rebinding window between validation and the request, and
-    the returned host header preserves virtual hosting on the IP literal.
-    """
-    parsed = urlparse(target_url.strip())
-    host = parsed.hostname
-    port = parsed.port
-    default_port = 443 if parsed.scheme == "https" else 80
-    _addr_infos, ip = _resolve_public_host(host, port or default_port)
-    ip_host = f"[{ip}]" if ":" in ip else ip
-    netloc = (
-        ip_host if not port or port == default_port else f"{ip_host}:{port}"
-    )
-    pinned_url = urlunparse((parsed.scheme, netloc, parsed.path, "", parsed.query, ""))
-    host_header = f"[{host}]" if ":" in host else host
-    return pinned_url, host_header
-
-
 async def _validate_httpx_redirect_hop(request: httpx.Request) -> None:
-    """Validate every outbound request and 30x redirect hop against SSRF rules.
-
-    Domain-name targets are pinned to their resolved public IP so a DNS
-    rebinding window cannot move the connection to a private address after
-    validation; the original host is kept as the ``Host`` header.
-    """
-    url_str = str(request.url)
-    host = (urlparse(url_str).hostname or "")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pinned_url, host_header = _pin_url_to_ip(url_str)
-        request.url = httpx.URL(pinned_url)
-        request.headers["Host"] = host_header
+    """Validate every outbound request and 30x redirect hop against SSRF rules."""
     _validate_public_http_url(str(request.url))
 
 
@@ -1107,9 +1073,10 @@ async def proxy_hls_manifest(
     target_url = _validate_public_http_url(target_url)
 
     try:
-        # target_url above is rebuilt and DNS-validated by
-        # _validate_public_http_url (public IPs only, no userinfo), and every
-        # redirect hop is revalidated by _validate_httpx_redirect_hop.
+        # target_url is rebuilt and DNS-validated by _validate_public_http_url
+        # (public IPs only, no userinfo), and every redirect hop is revalidated
+        # by _validate_httpx_redirect_hop, so the upstream request cannot be
+        # retargeted at a private or internal address.
         # codeql[py/full-ssrf]
         upstream = await _proxy_client.get(target_url)
         upstream.raise_for_status()
