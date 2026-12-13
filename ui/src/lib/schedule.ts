@@ -81,9 +81,13 @@ export function cancelSchedule(id: string): Promise<void> {
   });
 }
 
-export function approveSchedule(id: string): Promise<Delivery> {
+export function approveSchedule(
+  id: string,
+  allowBelowMinimum = false,
+): Promise<Delivery> {
   return apiFetch<Delivery>(`/api/schedule/${encodeURIComponent(id)}/approve`, {
     method: "POST",
+    body: JSON.stringify({ allowBelowMinimum }),
   });
 }
 

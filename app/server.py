@@ -1912,6 +1912,7 @@ def _owned_delivery_or_404(pid: str) -> Any:
 
 def _delivery_policy_target(
     row: Any,
+    allow_below_minimum: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float | None]:
     job = _job_or_404(str(row.job_id))
     clip = _clip_or_404(job, str(row.clip_id))
@@ -1922,9 +1923,15 @@ def _delivery_policy_target(
         )
     account = _validate_delivery_accounts([str(row.account_id)])[0]
     allowed, reason, veto_until = posting._decide_post_rights(
-        job, clip, account, time.time()
+        job, clip, account, time.time(), allow_below_minimum=allow_below_minimum
     )
     if not allowed:
+        if reason == "score below minimum" and not allow_below_minimum:
+            raise ContractHTTPError(
+                409,
+                "LOW_SCORE_CONFIRMATION_REQUIRED",
+                "This clip is below the minimum score. Confirm once to post it anyway.",
+            )
         raise ContractHTTPError(
             409,
             "POLICY_BLOCKED",
@@ -1953,13 +1960,25 @@ def cancel_schedule(pid: str) -> Response:
 
 
 @fastapi_app.post("/api/schedule/{pid}/approve")
-def approve_schedule(pid: str) -> dict[str, Any]:
+def approve_schedule(
+    pid: str, body: dict[str, Any] = Body(default={})
+) -> dict[str, Any]:
+    if set(body) - {"allowBelowMinimum"} or not isinstance(
+        body.get("allowBelowMinimum", False), bool
+    ):
+        raise ContractHTTPError(
+            400, "INVALID_REQUEST", "Choose whether to post below-minimum clips."
+        )
     row = _owned_delivery_or_404(pid)
     if row.state != posting.PENDING_REVIEW:
         raise ContractHTTPError(
             409, "DELIVERY_NOT_APPROVABLE", "This delivery is not waiting for approval."
         )
-    _job, _clip, _account, reason, veto_until = _delivery_policy_target(row)
+    _job, _clip, _account, reason, veto_until = _delivery_policy_target(
+        row, allow_below_minimum=body.get("allowBelowMinimum", False)
+    )
+    if body.get("allowBelowMinimum", False):
+        reason = "approved below minimum"
     now = time.time()
     scheduled_at = max(now, veto_until or now)
     try:

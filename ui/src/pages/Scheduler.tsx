@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "../lib/api";
+import { ApiError, apiFetch } from "../lib/api";
 import {
   approveSchedule,
   cancelSchedule,
@@ -230,7 +230,25 @@ export default function SchedulerPage() {
     setActionError("");
     setStatusMessage("");
     try {
-      await approveSchedule(item.id);
+      try {
+        await approveSchedule(item.id);
+      } catch (reason: unknown) {
+        if (
+          !(reason instanceof ApiError) ||
+          reason.code !== "LOW_SCORE_CONFIRMATION_REQUIRED"
+        ) {
+          throw reason;
+        }
+        if (
+          !window.confirm(
+            "This clip is below the minimum score. Do you want to post it anyway?",
+          )
+        ) {
+          setStatusMessage("Delivery was not approved.");
+          return;
+        }
+        await approveSchedule(item.id, true);
+      }
       setStatusMessage("Delivery approved and queued.");
       await loadData();
     } catch (reason: unknown) {

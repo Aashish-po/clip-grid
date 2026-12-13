@@ -67,6 +67,7 @@ def check_post(
     score: float = 0.0,
     min_score: float = 0.0,
     duplicate: bool = False,
+    allow_below_minimum: bool = False,
 ) -> Decision:
     max_level(rights, platform)
     final_level = clamp_level(requested_level, rights, platform)
@@ -79,7 +80,7 @@ def check_post(
         return Decision(False, "posting too soon", final_level)
     if quiet_hours:
         return Decision(False, "quiet hours", final_level)
-    if score < min_score:
+    if score < min_score and not allow_below_minimum:
         return Decision(False, "score below minimum", final_level)
     if duplicate:
         return Decision(False, "duplicate content", final_level)

@@ -133,6 +133,7 @@ def _decide_post_rights(
     clip: Mapping[str, Any],
     account: Mapping[str, Any],
     now: float,
+    allow_below_minimum: bool = False,
 ) -> tuple[bool, str, float | None]:
     """
     Make a policy decision for posting.
@@ -209,6 +210,7 @@ def _decide_post_rights(
         score=float(clip.get("score", 0)),
         min_score=min_score,
         duplicate=duplicate,
+        allow_below_minimum=allow_below_minimum,
     )
 
     veto_until: float | None = None
@@ -524,7 +526,13 @@ def _run_post(post_id: int) -> None:
         return
 
     if job is not None and clip is not None and acc is not None:
-        allowed, reason, _ = _decide_post_rights(job, clip, acc, now)
+        allowed, reason, _ = _decide_post_rights(
+            job,
+            clip,
+            acc,
+            now,
+            allow_below_minimum=row.decision_reason == "approved below minimum",
+        )
         if not allowed:
             with db.engine.connect() as conn:
                 result = conn.execute(
