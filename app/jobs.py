@@ -1817,9 +1817,10 @@ def _worker(quick_only: bool = False) -> None:
     while True:
         if _shutdown.is_set():
             break
-        kind, a, cid = _q.get(quick_only)
-        if kind is None:
+        item = _q.get(quick_only)
+        if item is None:
             break
+        kind, a, cid = item
         if kind == "fn":
             try:
                 a()
