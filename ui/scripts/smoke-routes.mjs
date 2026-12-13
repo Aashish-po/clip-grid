@@ -281,11 +281,13 @@ try {
   // Plain --headless works on old and new Chrome (--headless=new was removed
   // in newer builds); the extra flags keep Chrome alive in CI containers and
   // runners with a small /dev/shm or no usable sandbox.
-  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--no-zygote", "--disable-features=NetworkService,VizDisplayCompositor", "--disable-software-rasterizer", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const browserEnv = { ...process.env };
+  delete browserEnv.DBUS_SESSION_BUS_ADDRESS;
+  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--no-zygote", "--disable-features=NetworkService,VizDisplayCompositor", "--disable-software-rasterizer", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: browserEnv });
   browser.stderr.on("data", (chunk) => { browserOutput = (browserOutput + chunk).slice(-4000); });
   browser.on("error", (error) => { browserOutput += String(error); });
   let port;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     if (browser.exitCode !== null) break;
     try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/)[0]; break; } catch { await pause(100); }
   }

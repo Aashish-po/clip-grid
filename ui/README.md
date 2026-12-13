@@ -1,6 +1,6 @@
 # ClipGrid frontend
 
-The web app uses React, React Router, TypeScript, Vite, and Tailwind. The Python backend serves the production build. See the [UI audit report](<../docs/UI_AUDIT_REPORT.md>) for file cleanup recommendations, page consolidation options, and current integration gaps.
+The web app uses React, React Router, TypeScript, Vite, and Tailwind. The Python backend serves the production build.
 
 ## Development and build
 
@@ -41,7 +41,8 @@ The output is generated in `dist/`. The backend chooses its UI directory at star
 | Campaigns | `/app/campaigns` | Sidebar when campaigns are enabled |
 | Editor & Styles | `/app/studio?job=<id>` | One sidebar destination; Clip editor and Saved styles tabs |
 | Saved styles | `/app/studio?tab=styles` | Tab inside Editor; can be used without a clip |
-| Scheduler / calendar | `/app/autopilot` | Sidebar |
+| Scheduler | `/app/scheduler` | Sidebar |
+| Creators | `/app/creators` | Sidebar |
 | Settings | `/app/settings` | Sidebar |
 | Admin | `/admin` | Account menu; backend authorization applies |
 | Sign in / registration / reset | `/login`, `/signup`, `/reset` | Public account routes; reset also accepts `?token=` |
@@ -54,11 +55,11 @@ Compatibility routes preserve existing links:
 
 - `/app/dashboard` redirects to `/app`, retaining query and hash.
 - `/app/live` redirects to `/app/live-console`, retaining query and hash.
-- `/app/scheduler` redirects to `/app/autopilot`, retaining query and hash.
+- `/app/autopilot` also opens Scheduler.
 - `/app/settings/apps` redirects to `/app/settings#apps-title`, retaining OAuth result query parameters.
 - `/app/styles` redirects to `/app/studio?tab=styles`, retaining other query parameters and the hash.
 
-There are 20 page modules and 19 routed modules, including the Styles compatibility redirect. The standalone Styles designer now lives in [StyleLibrary](<src/components/StyleLibrary.tsx>) within Editor. Clip/style drafts survive tab switches; Save style changes the library, and Apply style to clip followed by Update video renders the selected clip. [Scheduler prototype](<src/pages/Scheduler.tsx>) is intentionally unrouted: schedules exist only in component memory. The calendar at `/app/autopilot` is a different workflow. Turning the prototype into a production page requires persistence and real ingestion behavior.
+The [style library](src/components/StyleLibrary.tsx) keeps a draft across tab changes. Choose **Apply style to clip** and then **Update video** to render it. The [Scheduler](src/pages/Scheduler.tsx) lets you schedule a ready clip and check deliveries.
 
 In default local mode, the backend redirects account pages to the app. Multi-user mode uses `CLIPGRID_ACCOUNTS=1`; the backend remains responsible for authentication, ownership, and admin permissions.
 
