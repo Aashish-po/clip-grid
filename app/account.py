@@ -41,8 +41,8 @@ def delete_clip(jid: str, cid: str) -> bool:
         if name:
             (d / "clips" / Path(str(name)).name).unlink(missing_ok=True)
     for stem in {
-        cid,
-        Path(str(clip.get("file") or cid)).stem,
+        Path(str(cid)).name,
+        Path(str(clip.get("file") or Path(str(cid)).name)).stem,
     }:  # the captions and the notes kept beside the clip
         for ext in ("ass", "json"):
             (d / "clips" / f"{stem}.{ext}").unlink(missing_ok=True)
