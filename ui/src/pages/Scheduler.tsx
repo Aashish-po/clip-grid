@@ -20,13 +20,22 @@ interface SchedulerClip {
   status?: string;
   rejected?: boolean;
   version?: number;
+  score?: number;
 }
 
 interface SchedulerJob {
   id: string;
   title?: string;
+  creator?: string | null;
   clips?: SchedulerClip[];
 }
+
+interface SchedulerCreator {
+  id: string;
+  post_min_score?: number;
+}
+
+type DeliveryView = "list" | "grouped";
 
 function defaultScheduleTime(): string {
   const date = new Date(Date.now() + 60 * 60 * 1000);
@@ -75,6 +84,8 @@ export default function SchedulerPage() {
   const [items, setItems] = useState<Delivery[]>([]);
   const [accounts, setAccounts] = useState<PublishingAccount[]>([]);
   const [jobs, setJobs] = useState<SchedulerJob[]>([]);
+  const [creators, setCreators] = useState<SchedulerCreator[]>([]);
+  const [deliveryView, setDeliveryView] = useState<DeliveryView>("list");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -89,9 +100,10 @@ export default function SchedulerPage() {
 
   const loadData = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [firstPage, currentJobs] = await Promise.all([
+      const [firstPage, currentJobs, currentCreators] = await Promise.all([
         fetchSchedule(signal, 200),
         apiFetch<SchedulerJob[]>("/api/jobs", { signal }),
+        apiFetch<SchedulerCreator[]>("/api/creators", { signal }),
       ]);
       const deliveries = [...firstPage.items];
       let nextCursor = firstPage.nextCursor;
@@ -103,6 +115,7 @@ export default function SchedulerPage() {
       setItems(deliveries);
       setAccounts(firstPage.capabilities.accounts);
       setJobs(currentJobs);
+      setCreators(currentCreators);
       setLoadError("");
     } catch (reason: unknown) {
       if (!signal?.aborted) {
@@ -148,6 +161,27 @@ export default function SchedulerPage() {
   const availableAccounts = accounts.filter(
     (account) => account.publishingAvailable,
   );
+  const belowMinimumClips = useMemo(() => {
+    const creatorThresholds = new Map(
+      creators.map((creator) => [creator.id, creator.post_min_score ?? 75]),
+    );
+    return jobs.flatMap((job) => {
+      const threshold = creatorThresholds.get(job.creator ?? "") ?? 75;
+      return (job.clips ?? [])
+        .filter(
+          (clip) =>
+            clip.id &&
+            clip.status === "done" &&
+            !clip.rejected &&
+            Number(clip.score ?? 0) < threshold,
+        )
+        .map((clip) => ({
+          jobId: job.id,
+          clipId: clip.id,
+          title: clip.title || clip.hook || clip.id,
+        }));
+    });
+  }, [creators, jobs]);
 
   const openDialog = () => {
     const first = readyClips[0];
@@ -233,9 +267,16 @@ export default function SchedulerPage() {
       try {
         await approveSchedule(item.id);
       } catch (reason: unknown) {
+        const isLowScoreBlock =
+          reason instanceof ApiError &&
+          (reason.code === "LOW_SCORE_CONFIRMATION_REQUIRED" ||
+            (reason.code === "POLICY_BLOCKED" &&
+              typeof reason.meta === "object" &&
+              reason.meta !== null &&
+              "reason" in reason.meta &&
+              reason.meta.reason === "score below minimum"));
         if (
-          !(reason instanceof ApiError) ||
-          reason.code !== "LOW_SCORE_CONFIRMATION_REQUIRED"
+          !isLowScoreBlock
         ) {
           throw reason;
         }
@@ -281,11 +322,63 @@ export default function SchedulerPage() {
     }
   };
 
+  const rejectBelowMinimum = async () => {
+    if (!belowMinimumClips.length || actionLoading) return;
+    const confirmed = window.confirm(
+      `Reject ${belowMinimumClips.length} clip${belowMinimumClips.length === 1 ? "" : "s"} below the minimum score? Clips scoring at or above their creator's minimum will not be changed.`,
+    );
+    if (!confirmed) return;
+
+    setActionLoading("reject-below-minimum");
+    setActionError("");
+    setStatusMessage("");
+    let rejectedCount = 0;
+    const failures: string[] = [];
+    for (const clip of belowMinimumClips) {
+      try {
+        await apiFetch(
+          `/api/jobs/${encodeURIComponent(clip.jobId)}/clips/${encodeURIComponent(clip.clipId)}/reject`,
+          {
+            method: "POST",
+            body: JSON.stringify({}),
+          },
+        );
+        rejectedCount += 1;
+      } catch (reason: unknown) {
+        failures.push(
+          `${clip.title}: ${reason instanceof Error ? reason.message : "Could not reject this clip."}`,
+        );
+      }
+    }
+    setStatusMessage(
+      `Rejected ${rejectedCount} below-minimum clip${rejectedCount === 1 ? "" : "s"}.`,
+    );
+    if (failures.length) {
+      setActionError(failures.join(" "));
+    }
+    await loadData();
+    setActionLoading(null);
+  };
+
   const sortedItems = [...items].sort((a, b) => {
     if (!a.scheduledFor) return b.scheduledFor ? 1 : a.id.localeCompare(b.id);
     if (!b.scheduledFor) return -1;
     return a.scheduledFor.localeCompare(b.scheduledFor);
   });
+  const groupedItems = sortedItems.reduce<Record<string, Delivery[]>>(
+    (groups, item) => {
+      (groups[item.state] ??= []).push(item);
+      return groups;
+    },
+    {},
+  );
+  const deliveryGroups =
+    deliveryView === "list"
+      ? [{ heading: "All deliveries", deliveries: sortedItems }]
+      : Object.entries(groupedItems).map(([state, deliveries]) => ({
+          heading: STATE_LABELS[state as Delivery["state"]] || state,
+          deliveries,
+        }));
 
   return (
     <div className="page">
@@ -293,9 +386,21 @@ export default function SchedulerPage() {
         title="Scheduler"
         subtitle="Choose a clip, destination, and time. Posting rules still apply."
         actions={
-          <button type="button" className="btn-primary" onClick={openDialog}>
-            Schedule a clip
-          </button>
+          <div className="row gap-2">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!belowMinimumClips.length || actionLoading !== null}
+              onClick={() => void rejectBelowMinimum()}
+            >
+              {actionLoading === "reject-below-minimum"
+                ? "Rejecting…"
+                : `Reject below minimum (${belowMinimumClips.length})`}
+            </button>
+            <button type="button" className="btn-primary" onClick={openDialog}>
+              Schedule a clip
+            </button>
+          </div>
         }
       />
 
@@ -330,7 +435,36 @@ export default function SchedulerPage() {
       )}
 
       <section className="card stack">
-        <h2 className="card-title">Deliveries</h2>
+        <div className="row-between gap-3">
+          <div>
+            <h2 className="card-title">Deliveries</h2>
+            <p className="small muted">
+              {items.length} deliveries · {belowMinimumClips.length} clips below minimum
+            </p>
+          </div>
+          <div className="row gap-1" role="group" aria-label="Delivery layout">
+            <button
+              type="button"
+              className={
+                deliveryView === "list" ? "btn-primary" : "btn-secondary"
+              }
+              aria-pressed={deliveryView === "list"}
+              onClick={() => setDeliveryView("list")}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              className={
+                deliveryView === "grouped" ? "btn-primary" : "btn-secondary"
+              }
+              aria-pressed={deliveryView === "grouped"}
+              onClick={() => setDeliveryView("grouped")}
+            >
+              Group by status
+            </button>
+          </div>
+        </div>
         {loading ? (
           <p className="muted" role="status">
             Loading scheduled deliveries…
@@ -351,60 +485,78 @@ export default function SchedulerPage() {
             Scheduled posts and their delivery status will appear here.
           </EmptyState>
         ) : (
-          <div className="stack tight">
-            {sortedItems.map((item) => (
-              <article
-                key={item.id}
-                className="row-between gap-4 border-b border-line-soft py-3"
-              >
-                <div className="min-w-0">
-                  <p className="font-medium text-fg">
-                    {item.platform}{" "}
-                    <span className="muted">/ clip {item.clipId}</span>
-                  </p>
-                  <p className="small muted">
-                    {displayDate(item.scheduledFor)} ·{" "}
-                    {STATE_LABELS[item.state] || item.state}
-                  </p>
-                  {(item.state === "pending_review" ||
-                    item.state === "failed") && (
-                    <p className="small text-danger">{item.decision.message}</p>
-                  )}
-                </div>
-                <div className="row gap-2">
-                  {item.state === "pending_review" && (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={actionLoading === `approve:${item.id}`}
-                      onClick={() => void approveItem(item)}
-                    >
-                      {actionLoading === `approve:${item.id}`
-                        ? "Approving…"
-                        : "Approve"}
-                    </button>
-                  )}
-                  {item.state === "scheduled" && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => openRescheduleDialog(item)}
-                      >
-                        Reschedule
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        disabled={actionLoading === item.id}
-                        onClick={() => void cancelItem(item)}
-                      >
-                        {actionLoading === item.id ? "Cancelling…" : "Cancel"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </article>
+          <div className="stack">
+            {deliveryGroups.map(({ heading, deliveries }) => (
+              <section key={heading} className="stack tight">
+                {deliveryView === "grouped" && (
+                  <h3 className="small font-medium">
+                    {heading} · {deliveries.length}
+                  </h3>
+                )}
+                {deliveries.map((item) => (
+                  <article
+                    key={item.id}
+                    className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line-soft py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-fg">
+                        {item.platform}{" "}
+                        <span className="muted">
+                          · {jobs.find((job) => job.id === item.jobId)?.title ||
+                            item.jobId}
+                        </span>
+                      </p>
+                      <p className="small muted">
+                        Clip {item.clipId} · Account{" "}
+                        {accounts.find((account) => account.id === item.accountId)
+                          ?.displayName || item.accountId}
+                      </p>
+                      <p className="small muted">
+                        {displayDate(item.scheduledFor)} · {STATE_LABELS[item.state] || item.state}
+                      </p>
+                      {(item.state === "pending_review" ||
+                        item.state === "failed") && (
+                        <p className="small text-danger">{item.decision.message}</p>
+                      )}
+                    </div>
+                    <div className="row gap-2">
+                      {item.state === "pending_review" && (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={actionLoading === `approve:${item.id}`}
+                          onClick={() => void approveItem(item)}
+                        >
+                          {actionLoading === `approve:${item.id}`
+                            ? "Approving…"
+                            : "Approve"}
+                        </button>
+                      )}
+                      {item.state === "scheduled" && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => openRescheduleDialog(item)}
+                          >
+                            Reschedule
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={actionLoading === item.id}
+                            onClick={() => void cancelItem(item)}
+                          >
+                            {actionLoading === item.id
+                              ? "Cancelling…"
+                              : "Cancel"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </section>
             ))}
           </div>
         )}

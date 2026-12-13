@@ -1725,22 +1725,37 @@ def reject_clip(
             409, "CLIP_NOT_READY", "This clip is not ready for review."
         )
     with db.engine.connect() as conn:
+        conn.execute(
+            db.posts.update()
+            .where(
+                sa.and_(
+                    db.posts.c.user_id == ctx.uid(),
+                    db.posts.c.job_id == job["id"],
+                    db.posts.c.clip_id == clip["id"],
+                    db.posts.c.state.in_((posting.SCHEDULED, posting.PENDING_REVIEW)),
+                )
+            )
+            .values(state=posting.CANCELLED, updated_at=time.time())
+        )
         active = conn.execute(
             db.posts.select().where(
                 sa.and_(
                     db.posts.c.user_id == ctx.uid(),
                     db.posts.c.job_id == job["id"],
                     db.posts.c.clip_id == clip["id"],
-                    db.posts.c.state.in_(posting.OPEN_STATES + (posting.PUBLISHED,)),
+                    db.posts.c.state.in_(
+                        (posting.UPLOADING, posting.PROCESSING, posting.PUBLISHED)
+                    ),
                 )
             )
         ).fetchone()
-    if active:
-        raise ContractHTTPError(
-            409,
-            "DELIVERY_ALREADY_QUEUED",
-            "This clip already has a delivery. Manage it from the Scheduler.",
-        )
+        if active:
+            raise ContractHTTPError(
+                409,
+                "DELIVERY_ALREADY_QUEUED",
+                "This clip already has a delivery. Manage it from the Scheduler.",
+            )
+        conn.commit()
     if not clip.get("rejected"):
         posting.reject_clip(job["id"], clip["id"])
     return {"jobId": job["id"], "clipId": clip["id"], "rejected": True}
