@@ -4046,23 +4046,8 @@ async def test_webhook(
 
 
 def _webhook_target_url(raw_url: str) -> str:
-    """Resolve a webhook target URL, allowing loopback receivers.
-
-    Loopback hosts (localhost, 127.0.0.1, ::1) are accepted as-is so local
-    n8n, Node-RED, or custom Python receivers can be tested. Anything else is
-    validated through shared_safe_outbound_url to block SSRF.
-    """
-    from urllib.parse import urlsplit
-
-    parsed = urlsplit(raw_url.strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme in ("http", "https") and host in (
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    ):
-        return raw_url.strip()
-    return shared_safe_outbound_url(raw_url)
+    """Resolve a webhook target URL through SSRF-safe outbound validation."""
+    return shared_safe_outbound_url(raw_url.strip())
 
 
 @fastapi_app.get("/api/system/version")
