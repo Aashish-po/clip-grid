@@ -1065,8 +1065,11 @@ async def proxy_hls_manifest(
                                 )
                             )
                     except (OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
+                        safe_stream_id = stream_id.replace("\r", "").replace("\n", "")
                         log.debug(
-                            "Failed to refresh manifest for %s: %s", stream_id, exc
+                            "Failed to refresh manifest for %s: %s",
+                            safe_stream_id,
+                            exc,
                         )
                         target_url = data.get("hls_url") or target_url
 
