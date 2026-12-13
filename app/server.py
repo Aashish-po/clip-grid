@@ -75,6 +75,7 @@ from . import (
     discover,
     hashtags,
     jobs,
+    library,
     live,
     logging_redaction,
     media,
@@ -216,6 +217,7 @@ logging_redaction.install_logging_security(fastapi_app)
 # callers that use the short formâ€”nothing in the UI or tests does.
 fastapi_app.include_router(live_router.router)
 fastapi_app.include_router(creators_router.router)
+fastapi_app.include_router(library.router)
 
 
 class ContractHTTPError(Exception):
@@ -263,6 +265,7 @@ OPEN = (
 # Local GET polls exempt from the per-user rate limit in Gate.
 _POLLING_PREFIXES = (
     "/api/jobs",
+    "/api/library",
     "/api/inbox",
     "/api/sync",
     "/api/status",
@@ -1763,46 +1766,50 @@ def reject_clip(
 
 @fastapi_app.delete("/api/jobs/{jid}/clips/{cid}")
 def delete_clip(jid: str, cid: str) -> dict[str, Any]:
-    job = _job_or_404(jid)
-    _clip_or_404(job, cid)
+    job = jobs.get(jid) if re.fullmatch(r"[\w\-]{8,60}", jid) else None
+    clip = (
+        next((item for item in job["clips"] if item.get("id") == cid), None)
+        if job
+        else None
+    )
+    if clip is not None and clip.get("status") != "done":
+        raise HTTPException(409, "Only finished clips can be deleted from review.")
+    scope = sa.and_(
+        db.posts.c.user_id == ctx.uid(),
+        db.posts.c.job_id == jid,
+        db.posts.c.clip_id == cid,
+    )
     with db.engine.begin() as conn:
-        deliveries = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == cid,
-                )
-            )
-        ).fetchall()
-        active = any(
-            row.state in (posting.UPLOADING, posting.PROCESSING, posting.PUBLISHED)
-            for row in deliveries
+        # Claim pending rows before checking other accounts so approval cannot race deletion.
+        removed = conn.execute(
+            db.posts.update()
+            .where(scope, db.posts.c.state == posting.PENDING_REVIEW)
+            .values(state=posting.DELETED, updated_at=time.time())
         )
-        if active:
+        if not removed.rowcount:
+            raise HTTPException(409, "This clip is no longer waiting for approval.")
+        active = conn.execute(
+            sa.select(db.posts.c.id)
+            .where(
+                scope,
+                db.posts.c.state.not_in(
+                    (posting.DELETED, posting.CANCELLED, posting.FAILED)
+                ),
+            )
+            .limit(1)
+        ).first()
+        if active is not None:
             raise ContractHTTPError(
                 409,
                 "DELIVERY_ALREADY_QUEUED",
-                "This clip has an active or published delivery and cannot be deleted.",
+                "This clip has a scheduled, active or published post and cannot be deleted.",
             )
-        conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == cid,
-                    db.posts.c.state.in_((posting.SCHEDULED, posting.PENDING_REVIEW)),
-                )
-            )
-            .values(state=posting.CANCELLED, updated_at=time.time())
-        )
-    try:
-        if not account.delete_clip(job["id"], cid):
-            raise HTTPException(404, "Clip not found.")
-    except account.Busy as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return {"jobId": job["id"], "clipId": cid, "deleted": True}
+        if job is not None and clip is not None:
+            try:
+                account.delete_clip(job["id"], cid)
+            except account.Busy as exc:
+                raise HTTPException(409, str(exc)) from exc
+    return {"jobId": jid, "clipId": cid, "deleted": True}
 
 
 @fastapi_app.get("/api/schedule")

@@ -346,6 +346,11 @@ def main() -> int:
             ["tests/test_ai_resilience.py"],
             "local",
         ),
+        (
+            "library route ownership and clip data",
+            ["-m", "pytest", "-q", "tests/test_library.py"],
+            "local",
+        ),
         ("alerts configuration and delivery", ["tests/test_alerts.py"], "local"),
         ("disk/memory cache behavior", ["tests/test_cache.py"], "local"),
         (

@@ -84,6 +84,7 @@ const ai = { ready: false, has_key: false, provider: "custom", model: "", models
 const fixtures = {
   "/api/status": { features: { discover: true, campaigns: true }, ai, speech: { en: { state: "ready" } }, styles: {}, layouts: {} },
   "/api/jobs": [], "/api/inbox": { clips: [] }, "/api/sync": { v: "1" },
+  "/api/library": { clips: [], unaddressableCount: 0 },
   "/api/schedule": { items: [], nextCursor: null, capabilities: { platforms: [], accounts: [] } }, "/api/creators": [], "/api/ai": ai,
   "/api/apps": Object.fromEntries(["youtube", "instagram", "tiktok"].map((platform) => [platform, { ready: false, id_label: "Client ID", secret_label: "Client secret", id_hint: "", redirect: "/oauth/callback", https: false, from_dashboard: false }])),
   "/api/campaigns": { campaigns: [], source: "own", own: 0, public: false },
@@ -101,6 +102,9 @@ const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, "http://localhost").pathname;
     requests.push(path);
+    if (path === "/app/library" || /^\/assets\/Library-.*\.js$/.test(path)) {
+      console.log(`${new Date().toISOString()} HTTP ${req.method} ${req.url}`);
+    }
     res.setHeader("Cache-Control", "no-store");
     if (path.startsWith("/api/")) {
       res.setHeader("Content-Type", "application/json");
@@ -220,24 +224,23 @@ let nextId = 0;
 const exceptions = [];
 const consoleErrors = [];
 let lastKnownLocation = "unknown";
-function send(method, params = {}) {
+class CdpTimeout extends Error {}
+function send(method, params = {}, limit = method === "Page.navigate" ? 60000 : 10000) {
   const id = ++nextId;
   return new Promise((accept, reject) => {
-    // Page.navigate can take far longer than 10s on a slow or loaded CI
-    // runner; give it (and only it) a generous timeout.
-    const limit = method === "Page.navigate" ? 60000 : 10000;
     const timer = setTimeout(() => {
-      pending.delete(id);
-      const lastUrl = pendingNavigationUrl || "none";
-      const inFlight = [...inFlightRequests.values()].map((request) => `${request.url} (${request.type})`).slice(-20);
       const pendingMethods = [...pending.values()].map((call) => call.method);
-      reject(new Error(`CDP timeout: ${method} (url=${lastUrl}, location=${lastKnownLocation}, pending CDP methods=${JSON.stringify(pendingMethods)}, recent requests=${JSON.stringify(requests.slice(-10))}, in-flight requests=${JSON.stringify(inFlight)}, console errors=${JSON.stringify(consoleErrors.slice(-10))}, browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`));
+      pending.delete(id);
+      const lastUrl = params.url || pendingNavigationUrl || "none";
+      const inFlight = [...inFlightRequests.values()].map((request) => `${request.url} (${request.type})`).slice(-20);
+      reject(new CdpTimeout(`CDP timeout: ${method} (url=${lastUrl}, location=${lastKnownLocation}, pending CDP methods=${JSON.stringify(pendingMethods)}, recent requests=${JSON.stringify(requests.slice(-10))}, in-flight requests=${JSON.stringify(inFlight)}, console errors=${JSON.stringify(consoleErrors.slice(-10))}, browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`));
     }, limit);
     pending.set(id, { method, accept, reject, timer });
     socket.send(JSON.stringify({ id, method, params }));
   });
 }
 let pendingNavigationUrl = "";
+let lastMainFrame;
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
@@ -275,11 +278,31 @@ async function waitForPage(path, heading) {
 async function navigate(path, heading) {
   exceptions.length = 0;
   pendingNavigationUrl = origin + path;
-  const started = Date.now();
-  await send("Page.navigate", { url: pendingNavigationUrl });
-  console.log(`NAV ${path} Page.navigate ${Date.now() - started}ms`);
-  await waitForPage(path, heading);
-  pendingNavigationUrl = "";
+  try {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const started = Date.now();
+      const previousFrame = lastMainFrame;
+      console.log(`${new Date().toISOString()} NAV ${path} Page.navigate attempt ${attempt} from ${lastKnownLocation}`);
+      try {
+        const result = await send("Page.navigate", { url: pendingNavigationUrl }, attempt === 1 ? 10000 : 60000);
+        console.log(`${new Date().toISOString()} NAV ${path} Page.navigate ${Date.now() - started}ms`);
+        if (result.errorText) throw new Error(`Navigation failed for ${path}: ${result.errorText}`);
+        break;
+      } catch (error) {
+        if (!(error instanceof CdpTimeout) || browser.exitCode !== null || browser.signalCode !== null || socket.readyState !== WebSocket.OPEN) throw error;
+        // A previous Library document can have the same pathname but different filters.
+        if (lastMainFrame !== previousFrame && lastMainFrame.url === pendingNavigationUrl) {
+          console.warn(`${new Date().toISOString()} Page.navigate timed out after the renderer reached ${path}; continuing with page verification`);
+          break;
+        }
+        if (attempt === 2) throw error;
+        console.warn(`${new Date().toISOString()} Retrying once: ${error.message}`);
+      }
+    }
+    await waitForPage(path, heading);
+  } finally {
+    pendingNavigationUrl = "";
+  }
 }
 async function fill(selector, value) {
   await evaluate("(() => { const el = document.querySelector(" + JSON.stringify(selector) + "); const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, " + JSON.stringify(value) + "); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); })()");
@@ -319,6 +342,8 @@ try {
   await new Promise((done, reject) => { socket.addEventListener("open", done, { once: true }); socket.addEventListener("error", reject, { once: true }); });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
+    if (message.method === "Page.frameNavigated" && !message.params.frame.parentId) lastMainFrame = message.params.frame;
+    if (message.method === "Page.javascriptDialogOpening") console.warn(`${new Date().toISOString()} DIALOG ${message.params.type} ${message.params.url}`);
     if (message.method === "Runtime.exceptionThrown") exceptions.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
     if (message.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(message.params.type)) {
       consoleErrors.push({ type: message.params.type, text: message.params.args.map((arg) => arg.value ?? arg.description ?? "").join(" ").slice(0, 500) });
@@ -446,7 +471,7 @@ try {
   await evaluate("document.querySelector('a.nav-link[href=\"/app/inbox\"]').click()");
   await until("document.querySelector('[role=dialog]') !== null", "second unsaved-change prompt");
   await clickButton("Discard changes", "[role=dialog]");
-  await until("location.pathname === '/app/inbox'", "confirmed editor navigation");
+  await waitForPage("/app/inbox", "Inbox");
   console.log("PASS Editor selection/navigation guards and dialog focus, Escape, and decision behavior");
   fixtures["/api/templates"] = emptyTemplates;
   fixtures["/api/jobs"] = [];
@@ -478,6 +503,10 @@ try {
       end: 25,
     }],
   };
+  fixtures["/api/library"] = {
+    clips: [{ ...fixtures["/api/inbox"].clips[0], status: "done", clip: fixtures["/api/jobs/smoke-job"].clips[0] }],
+    unaddressableCount: 0,
+  };
   fixtures["/api/schedule"] = {
     items: [{
       id: "delivery-review",
@@ -499,6 +528,7 @@ try {
     },
   };
   mutations.length = 0;
+  await navigate("/app/library", "Library");
   await navigate("/app/library?status=unsupported&source=youtube&ref=smoke", "Library");
   await until("!new URLSearchParams(location.search).has('status')", "unsupported library filter removal");
   assert.equal(new URLSearchParams(await evaluate("location.search")).get("source"), "youtube");

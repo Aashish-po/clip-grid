@@ -10,7 +10,10 @@ import {
 } from "../lib/clips";
 import { EmptyState, PageHeader } from "../components/ui";
 import PostClipsDialog from "../components/PostClipsDialog";
-import { ClipDetailModal, ClipMediaPreview } from "../components/ClipDetailModal";
+import {
+  ClipDetailModal,
+  ClipMediaPreview,
+} from "../components/ClipDetailModal";
 
 type StatusFilter = "all" | "draft" | "ready" | "scheduled" | "published";
 type SourceFilter = "all" | "youtube" | "twitch" | "kick";
@@ -70,36 +73,16 @@ function isSupportedFilter(key: FilterKey, value: string): boolean {
   }
 }
 
-interface RawClip {
-  id: string;
-  start: number;
-  end: number;
-  file?: string;
-  thumb?: string;
-  cover?: string;
-  hook?: string;
-  title?: string;
-  score?: number;
-  status?: string;
-  version?: number;
-  ratio?: string;
-  tags?: string[];
-}
-
-interface RawJob {
-  id: string;
-  creator?: string | null;
-  title?: string;
-  url?: string;
-  duration?: number;
-  clips?: RawClip[];
-}
-
 interface LibraryClip extends ClipItem {
   status?: string;
   ratio?: string;
   tags?: string[];
   sourceUrl?: string;
+}
+
+interface LibraryResponse {
+  clips: LibraryClip[];
+  unaddressableCount: number;
 }
 
 export default function LibraryPage() {
@@ -123,45 +106,7 @@ export default function LibraryPage() {
     error: loadError,
     reload,
   } = usePoll(async (signal) => {
-    const jobs = await apiFetch<RawJob[]>("/api/jobs", { signal });
-    const allClips: LibraryClip[] = [];
-    let missingIdentity = 0;
-    for (const job of Array.isArray(jobs) ? jobs : []) {
-      for (const clip of job.clips ?? []) {
-        if (!clip.id) {
-          missingIdentity += 1;
-          continue;
-        }
-        allClips.push({
-          jobId: job.id,
-          clipId: clip.id,
-          clipVersion: clip.version ?? 0,
-          clip: {
-            id: clip.id,
-            start: clip.start,
-            end: clip.end,
-            file: clip.file,
-            thumb: clip.thumb,
-            cover: clip.cover,
-            hook: clip.hook,
-            title: clip.title,
-            score: clip.score,
-            version: clip.version ?? 0,
-          },
-          creator: job.creator ?? null,
-          title: clip.title || clip.hook || job.title || "Untitled",
-          score: clip.score ?? 0,
-          duration: Math.max(0, clip.end - clip.start) || (job.duration ?? 0),
-          start: clip.start,
-          end: clip.end,
-          status: clip.status,
-          ratio: clip.ratio,
-          tags: clip.tags,
-          sourceUrl: job.url,
-        });
-      }
-    }
-    return { clips: allClips, unaddressableCount: missingIdentity };
+    return apiFetch<LibraryResponse>("/api/library", { signal });
   }, 5000);
   const clips = pollData?.clips ?? [];
   const unaddressableCount = pollData?.unaddressableCount ?? 0;
@@ -231,8 +176,8 @@ export default function LibraryPage() {
   };
 
   const visibleClips = clips.filter(applyFilter);
-  const fallbackClips = visibleClips.filter(
-    (item) => String(item.clip.reason || "").includes("AI was unavailable"),
+  const fallbackClips = visibleClips.filter((item) =>
+    String(item.clip.reason || "").includes("AI was unavailable"),
   );
   const visibleKeys = visibleClips.map((item) =>
     clipKey(item.jobId, item.clipId),
@@ -426,8 +371,8 @@ export default function LibraryPage() {
       {fallbackClips.length > 0 && (
         <div className="notice warn" role="status" style={{ maxWidth: "none" }}>
           {fallbackClips.length} clip
-          {fallbackClips.length === 1 ? " was" : "s were"} picked by
-          loudness because the AI was unavailable. They are marked below.
+          {fallbackClips.length === 1 ? " was" : "s were"} picked by loudness
+          because the AI was unavailable. They are marked below.
         </div>
       )}
 
@@ -451,7 +396,9 @@ export default function LibraryPage() {
         item={previewClip}
         onClose={() => setPreviewClip(null)}
         onPost={(clip) => setPostTargets([clip as LibraryClip])}
-        onReject={(clip) => void handleAction(clip.jobId, clip.clipId, "reject")}
+        onReject={(clip) =>
+          void handleAction(clip.jobId, clip.clipId, "reject")
+        }
         onCopySaved={() => reload()}
       />
 

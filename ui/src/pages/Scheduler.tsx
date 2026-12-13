@@ -275,9 +275,7 @@ export default function SchedulerPage() {
               reason.meta !== null &&
               "reason" in reason.meta &&
               reason.meta.reason === "score below minimum"));
-        if (
-          !isLowScoreBlock
-        ) {
+        if (!isLowScoreBlock) {
           throw reason;
         }
         if (
@@ -325,7 +323,7 @@ export default function SchedulerPage() {
   const deleteClip = async (item: Delivery) => {
     if (
       !window.confirm(
-        "Delete this clip and cancel its pending deliveries? This cannot be undone.",
+        `Permanently delete ${item.clipId} from the Library and remove it from review for all accounts? The original video will stay.`,
       )
     ) {
       return;
@@ -338,11 +336,15 @@ export default function SchedulerPage() {
         `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}`,
         { method: "DELETE" },
       );
-      setStatusMessage("Clip deleted and pending deliveries cancelled.");
+      setStatusMessage(
+        "Clip deleted from the Library and removed from review.",
+      );
       await loadData();
     } catch (reason: unknown) {
       setActionError(
-        reason instanceof Error ? reason.message : "Could not delete this clip.",
+        reason instanceof Error
+          ? reason.message
+          : "Could not delete this clip.",
       );
     } finally {
       setActionLoading(null);
@@ -466,7 +468,8 @@ export default function SchedulerPage() {
           <div>
             <h2 className="card-title">Deliveries</h2>
             <p className="small muted">
-              {items.length} deliveries · {belowMinimumClips.length} clips below minimum
+              {items.length} deliveries · {belowMinimumClips.length} clips below
+              minimum
             </p>
           </div>
           <div className="row gap-1" role="group" aria-label="Delivery layout">
@@ -529,21 +532,26 @@ export default function SchedulerPage() {
                       <p className="font-medium text-fg">
                         {item.platform}{" "}
                         <span className="muted">
-                          · {jobs.find((job) => job.id === item.jobId)?.title ||
+                          ·{" "}
+                          {jobs.find((job) => job.id === item.jobId)?.title ||
                             item.jobId}
                         </span>
                       </p>
                       <p className="small muted">
                         Clip {item.clipId} · Account{" "}
-                        {accounts.find((account) => account.id === item.accountId)
-                          ?.displayName || item.accountId}
+                        {accounts.find(
+                          (account) => account.id === item.accountId,
+                        )?.displayName || item.accountId}
                       </p>
                       <p className="small muted">
-                        {displayDate(item.scheduledFor)} · {STATE_LABELS[item.state] || item.state}
+                        {displayDate(item.scheduledFor)} ·{" "}
+                        {STATE_LABELS[item.state] || item.state}
                       </p>
                       {(item.state === "pending_review" ||
                         item.state === "failed") && (
-                        <p className="small text-danger">{item.decision.message}</p>
+                        <p className="small text-danger">
+                          {item.decision.message}
+                        </p>
                       )}
                     </div>
                     <div className="row gap-2">

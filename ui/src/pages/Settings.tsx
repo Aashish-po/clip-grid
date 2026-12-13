@@ -66,6 +66,11 @@ interface UserSettingsState {
   webhook_events?: string[];
 }
 
+interface YouTubeCookiesState {
+  saved: boolean;
+  updated: number;
+}
+
 interface TestResult {
   ok: boolean;
   model: string;
@@ -1507,6 +1512,8 @@ export default function SettingsPage() {
 
       <SystemUpdateCard />
 
+      <YouTubeCookiesCard />
+
       {ai.status === "loading" && (
         <div className="card muted small">Loading AI settings…</div>
       )}
@@ -1565,5 +1572,116 @@ export default function SettingsPage() {
       <WebhookCard />
       <LocalAppCard />
     </div>
+  );
+}
+
+function YouTubeCookiesCard() {
+  const [state, setState] = useState<Load<YouTubeCookiesState>>({
+    status: "loading",
+  });
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await apiFetch<YouTubeCookiesState>("/api/youtube-cookies");
+      setState({ status: "ready", data });
+    } catch (err: unknown) {
+      setState({
+        status: "error",
+        message: errText(err, "Couldn’t load YouTube cookies"),
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await load();
+    })();
+  }, [load]);
+
+  const save = async (remove = false) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const data = await apiFetch<YouTubeCookiesState>("/api/youtube-cookies", {
+        method: "PUT",
+        body: JSON.stringify(remove ? { remove: true } : { text }),
+      });
+      setState({ status: "ready", data });
+      setText("");
+      setMessage({
+        tone: "ok",
+        text: remove ? "YouTube cookies removed." : "YouTube cookies saved.",
+      });
+    } catch (err: unknown) {
+      setMessage({
+        tone: "error",
+        text: errText(err, "Couldn’t save YouTube cookies"),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card stack" aria-labelledby="youtube-cookies-title">
+      <div>
+        <h2 id="youtube-cookies-title" className="card-title">
+          YouTube Cookies
+        </h2>
+        <p className="muted small">
+          Admins can add cookies exported in Netscape cookies.txt format from a
+          browser signed in to YouTube. Use an account set aside for ClipGrid if
+          possible.
+        </p>
+      </div>
+      <Notice message={message} />
+      {state.status === "loading" && <p className="muted small">Loading…</p>}
+      {state.status === "error" && (
+        <LoadError message={state.message} onRetry={() => void load()} />
+      )}
+      {state.status === "ready" && (
+        <>
+          <p className="muted small">
+            {state.data.saved
+              ? `Cookies are saved${state.data.updated ? ` (updated ${new Date(state.data.updated * 1000).toLocaleString()})` : ""}.`
+              : "No YouTube cookies are saved."}
+          </p>
+          <label className="stack small">
+            <span>Paste cookies.txt contents</span>
+            <textarea
+              rows={6}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="# Netscape HTTP Cookie File"
+            />
+          </label>
+          <div className="row flex-wrap justify-end gap-3">
+            {state.data.saved && (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                onClick={() => void save(true)}
+              >
+                Remove cookies
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || !text.trim()}
+              onClick={() => void save()}
+            >
+              {busy ? "Saving…" : "Save cookies"}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
