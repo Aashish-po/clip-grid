@@ -241,6 +241,23 @@ function send(method, params = {}, limit = method === "Page.navigate" ? 60000 : 
 }
 let pendingNavigationUrl = "";
 let lastMainFrame;
+const jsExpressionEscapeMap = {
+  "<": "\\u003C",
+  ">": "\\u003E",
+  "/": "\\u002F",
+  "\\": "\\\\",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+  "\0": "\\0",
+  "\u2028": "\\u2028",
+  "\u2029": "\\u2029",
+};
+function serializeForJsExpression(value) {
+  return JSON.stringify(value).replace(/[<>/\\\b\f\n\r\t\0\u2028\u2029]/g, (char) => jsExpressionEscapeMap[char]);
+}
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
@@ -271,7 +288,7 @@ async function until(expression, label) {
   throw new Error(`Timed out: ${label} after ${Date.now() - started}ms; location=${lastKnownLocation}; page=${page}; console errors=${JSON.stringify(consoleErrors.slice(-10))}`);
 }
 async function waitForPage(path, heading) {
-  await until(`location.pathname === ${JSON.stringify(path.split(/[?#]/)[0])} && Array.from(document.querySelectorAll('h1,h2')).some(el => ${heading ? `el.textContent.includes(${JSON.stringify(heading)})` : "el.textContent.trim()"}) && !document.body.innerText.includes('This page could not load')`, path);
+  await until(`location.pathname === ${serializeForJsExpression(path.split(/[?#]/)[0])} && Array.from(document.querySelectorAll('h1,h2')).some(el => ${heading ? `el.textContent.includes(${serializeForJsExpression(heading)})` : "el.textContent.trim()"}) && !document.body.innerText.includes('This page could not load')`, path);
   assert.equal(exceptions.length, 0, `Uncaught exception at ${path}: ${exceptions.join("; ")}`);
   console.log(`PASS ${path}`);
 }
@@ -370,7 +387,7 @@ try {
   for (const [, path, heading] of pageCases) await navigate(path, heading);
   for (const [, path, expected] of redirectCases) {
     await send("Page.navigate", { url: origin + path });
-    await until(`location.pathname + location.search + location.hash === ${JSON.stringify(expected)} && document.querySelector('h1,h2') !== null`, path);
+    await until(`location.pathname + location.search + location.hash === ${serializeForJsExpression(expected)} && document.querySelector('h1,h2') !== null`, path);
     console.log(`PASS ${path} -> ${expected}`);
   }
   const emptyTemplates = fixtures["/api/templates"];
