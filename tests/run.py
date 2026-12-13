@@ -368,6 +368,11 @@ def main() -> int:
             ["tests/test_fetch_model.py"],
             "local",
         ),
+        (
+            "yt-dlp retries and download pacing",
+            ["-m", "pytest", "-q", "tests/test_media.py"],
+            "local",
+        ),
         ("server module exports and entrypoints", ["tests/test_launch.py"], "local"),
         (
             "HTTP request/response header and URL redaction",

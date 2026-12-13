@@ -345,6 +345,10 @@ def _ydl(opts: Mapping[str, Any]) -> Any:
         "playlistend": 1,
         "socket_timeout": 20,
         "concurrent_fragment_downloads": 4,
+        "retries": 10,
+        "fragment_retries": 10,
+        "sleep_interval": 1,
+        "max_sleep_interval": 3,
         **cookie_opts(),
         **opts,
     }
