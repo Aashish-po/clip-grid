@@ -4,7 +4,6 @@ import re
 import sys
 from html import escape, unescape
 from pathlib import Path
-from re import Match
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
@@ -245,7 +244,7 @@ def article(key: str, group: str, pages: GroupPages) -> str:
         note = 'App links use <a href="http://127.0.0.1:8090/app">the local server</a>. On a shared instance, open the same page on your host.'
     headings = []
 
-    def heading(match: Match[str]) -> str:
+    def heading(match: re.Match[str]) -> str:
         label = unescape(re.sub("<[^>]+>", "", match[2]))
         anchor = match[1] or re.sub(r"[^\w -]", "", label.lower()).replace(" ", "-")
         headings.append(f'<a href="#{anchor}">{escape(label)}</a>')
