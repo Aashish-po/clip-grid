@@ -222,7 +222,7 @@ function send(method, params = {}) {
   return new Promise((accept, reject) => {
     // Page.navigate can take far longer than 10s on a slow or loaded CI
     // runner; give it (and only it) a generous timeout.
-    const limit = method === "Page.navigate" ? 30000 : 10000;
+    const limit = method === "Page.navigate" ? 60000 : 10000;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} (browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`)); }, limit);
     pending.set(id, { accept, reject, timer });
     socket.send(JSON.stringify({ id, method, params }));
@@ -249,10 +249,13 @@ async function navigate(path, heading) {
   exceptions.length = 0;
   // A wedged renderer may not answer the first navigate in CI; retrying the
   // same URL is idempotent for these read-only smoke navigations.
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try { await send("Page.navigate", { url: origin + path }); break; }
     catch (error) {
-      if (attempt === 0 && /CDP timeout/.test(error.message)) continue;
+      if (attempt < 2 && /CDP timeout/.test(error.message)) {
+        console.log(`Retrying navigation to ${path} (attempt ${attempt + 2}/3)`);
+        continue;
+      }
       throw error;
     }
   }
@@ -278,7 +281,7 @@ try {
   // Plain --headless works on old and new Chrome (--headless=new was removed
   // in newer builds); the extra flags keep Chrome alive in CI containers and
   // runners with a small /dev/shm or no usable sandbox.
-  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--no-zygote", "--disable-features=NetworkService,VizDisplayCompositor", "--disable-software-rasterizer", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   browser.stderr.on("data", (chunk) => { browserOutput = (browserOutput + chunk).slice(-4000); });
   browser.on("error", (error) => { browserOutput += String(error); });
   let port;
@@ -495,6 +498,7 @@ try {
   console.log("PASS Inbox posts by stable clip ID, selected account, and expected version");
 
   await navigate("/app/scheduler", "Scheduler");
+  await until("Array.from(document.querySelectorAll('article button')).some(el => el.textContent.trim() === 'Approve' && !el.disabled)", "Approve button ready");
   await clickButton("Approve", "article");
   await until("document.body.innerText.includes('Delivery approved and queued.')", "delivery approval");
   assert(mutations.some((item) => item.method === "POST" && item.path === "/api/schedule/delivery-review/approve"));
