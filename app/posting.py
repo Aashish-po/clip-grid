@@ -264,7 +264,8 @@ def _save_post_row(
             job_id=job["id"],
             clip_id=clip["id"],
             clip_version=clip_version,
-            creator_id=job["creator"],
+            # Standalone videos have no creator, but the outbox requires a string.
+            creator_id=str(job.get("creator") or ""),
             account_id=account["id"],
             account_name=account["name"],
             platform=account["platform"],
@@ -413,7 +414,7 @@ def enqueue_with_results(
                 if candidate["account"]["id"] == item["accountId"]
             )
             creators.log(
-                str(job["creator"]),
+                str(job.get("creator") or ""),
                 f"Queued for {account['name']}: {clip.get('title') or clip.get('hook')}",
             )
     return results
@@ -435,7 +436,7 @@ def enqueue(
 
 def on_clip_ready(job: dict[str, Any], clip: dict[str, Any]) -> None:
     """Called once when a clip first finishes rendering."""
-    creator = creators.get(str(job["creator"]))
+    creator = creators.get(job.get("creator"))
     if not creator or not creator["autopost"] or not creator["accounts"]:
         return
     if float(clip.get("score", 0)) < float(creator["post_min_score"]):
@@ -572,7 +573,7 @@ def _run_post(post_id: int) -> None:
             raise RuntimeError("That account was disconnected.")
 
         path = Path(str(job["dir"])) / "clips" / str(clip["file"])
-        creator = creators.get(str(job["creator"])) or dict(
+        creator = creators.get(job.get("creator")) or dict(
             creators.DEFAULTS, name="clips"
         )
         title = str(clip.get("title") or clip.get("hook") or "Clip")
