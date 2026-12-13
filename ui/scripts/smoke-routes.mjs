@@ -16,7 +16,6 @@ const pageCases = [
   ["Dashboard", "/app", "Dashboard"],
   ["Inbox", "/app/inbox", "Inbox"],
   ["Library", "/app/library", "Library"],
-  ["LiveSection", "/app/live", "Live Streams"],
   ["LiveConsole", "/app/live-console", "Live Channels"],
   ["Discover", "/app/discover", "Live now"],
   ["Campaigns", "/app/campaigns", "Campaigns"],
@@ -40,6 +39,7 @@ const pageCases = [
   ["NotFound", "/unknown", "404"],
 ];
 const redirectCases = [
+  [null, "/app/live?streamId=smoke-live", "/app/live-console?streamId=smoke-live"],
   ["Logout", "/logout", "/login"],
   [null, "/app/dashboard?ref=smoke#recent", "/app?ref=smoke#recent"],
   [null, "/app/settings/apps?connected=youtube", "/app/settings?connected=youtube#apps-title"],

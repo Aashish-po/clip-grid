@@ -36,7 +36,7 @@ The output is generated in `dist/`. The backend chooses its UI directory at star
 | Dashboard | `/app` | Sidebar |
 | Inbox | `/app/inbox` | Sidebar |
 | Library | `/app/library` | Sidebar |
-| Live Console | `/app/live?job=<id>` | Sidebar; recording context in query |
+| Live Console | `/app/live-console?streamId=<id>` | Sidebar; recording context in query |
 | Live now | `/app/discover` | Sidebar when discovery is enabled |
 | Campaigns | `/app/campaigns` | Sidebar when campaigns are enabled |
 | Editor & Styles | `/app/studio?job=<id>` | One sidebar destination; Clip editor and Saved styles tabs |
@@ -53,11 +53,12 @@ The output is generated in `dist/`. The backend chooses its UI directory at star
 Compatibility routes preserve existing links:
 
 - `/app/dashboard` redirects to `/app`, retaining query and hash.
+- `/app/live` redirects to `/app/live-console`, retaining query and hash.
 - `/app/scheduler` redirects to `/app/autopilot`, retaining query and hash.
 - `/app/settings/apps` redirects to `/app/settings#apps-title`, retaining OAuth result query parameters.
 - `/app/styles` redirects to `/app/studio?tab=styles`, retaining other query parameters and the hash.
 
-There are 19 page modules and 18 routed modules, including the Styles compatibility redirect. The standalone Styles designer now lives in [StyleLibrary](<src/components/StyleLibrary.tsx>) within Editor. Clip/style drafts survive tab switches; Save style changes the library, and Apply style to clip followed by Update video renders the selected clip. [Scheduler prototype](<src/pages/Scheduler.tsx>) is intentionally unrouted: schedules exist only in component memory. The calendar at `/app/autopilot` is a different workflow. Turning the prototype into a production page requires persistence and real ingestion behavior.
+There are 20 page modules and 19 routed modules, including the Styles compatibility redirect. The standalone Styles designer now lives in [StyleLibrary](<src/components/StyleLibrary.tsx>) within Editor. Clip/style drafts survive tab switches; Save style changes the library, and Apply style to clip followed by Update video renders the selected clip. [Scheduler prototype](<src/pages/Scheduler.tsx>) is intentionally unrouted: schedules exist only in component memory. The calendar at `/app/autopilot` is a different workflow. Turning the prototype into a production page requires persistence and real ingestion behavior.
 
 In default local mode, the backend redirects account pages to the app. Multi-user mode uses `CLIPGRID_ACCOUNTS=1`; the backend remains responsible for authentication, ownership, and admin permissions.
 
