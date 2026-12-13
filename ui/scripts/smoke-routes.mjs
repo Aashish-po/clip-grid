@@ -68,6 +68,7 @@ assert(browserPath, "Set CHROMIUM_PATH to an installed Chromium browser executab
 assert(existsSync(join(dist, "index.html")), "Run npm run build first.");
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const requests = [];
+const inFlightRequests = new Map();
 let failChunk = "";
 let delayChunk = "";
 let scheduleUnavailable = false;
@@ -217,28 +218,54 @@ let browserOutput = "";
 const pending = new Map();
 let nextId = 0;
 const exceptions = [];
+const consoleErrors = [];
+let lastKnownLocation = "unknown";
 function send(method, params = {}) {
   const id = ++nextId;
   return new Promise((accept, reject) => {
     // Page.navigate can take far longer than 10s on a slow or loaded CI
     // runner; give it (and only it) a generous timeout.
     const limit = method === "Page.navigate" ? 60000 : 10000;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} (browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`)); }, limit);
-    pending.set(id, { accept, reject, timer });
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      const lastUrl = pendingNavigationUrl || "none";
+      const inFlight = [...inFlightRequests.values()].map((request) => `${request.url} (${request.type})`).slice(-20);
+      const pendingMethods = [...pending.values()].map((call) => call.method);
+      reject(new Error(`CDP timeout: ${method} (url=${lastUrl}, location=${lastKnownLocation}, pending CDP methods=${JSON.stringify(pendingMethods)}, recent requests=${JSON.stringify(requests.slice(-10))}, in-flight requests=${JSON.stringify(inFlight)}, console errors=${JSON.stringify(consoleErrors.slice(-10))}, browser exit=${browser?.exitCode}, output=${browserOutput.trim().slice(-500) || "none"})`));
+    }, limit);
+    pending.set(id, { method, accept, reject, timer });
     socket.send(JSON.stringify({ id, method, params }));
   });
 }
+let pendingNavigationUrl = "";
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
   return result.result.value;
 }
 async function until(expression, label) {
+  const started = Date.now();
   for (let attempt = 0; attempt < 150; attempt++) {
-    if (await evaluate(expression)) return;
+    try {
+      const state = await evaluate(`(() => ({ matched: Boolean(${expression}), href: location.href }))()`);
+      lastKnownLocation = state.href;
+      if (state.matched) {
+        console.log(`WAIT ${label} ${Date.now() - started}ms`);
+        return;
+      }
+    } catch (error) {
+      throw new Error(`Timed out while waiting for ${label} after ${Date.now() - started}ms; last location=${lastKnownLocation}; console errors=${JSON.stringify(consoleErrors.slice(-10))}; ${error.message}`);
+    }
     await pause(100);
   }
-  throw new Error(`Timed out: ${label}; page=${await evaluate("document.body.innerText.slice(0, 800)")}`);
+  let page = "unavailable";
+  try {
+    page = await evaluate("document.body.innerText.slice(0, 800)");
+    lastKnownLocation = await evaluate("location.href");
+  } catch (error) {
+    page = `unavailable (${error.message})`;
+  }
+  throw new Error(`Timed out: ${label} after ${Date.now() - started}ms; location=${lastKnownLocation}; page=${page}; console errors=${JSON.stringify(consoleErrors.slice(-10))}`);
 }
 async function waitForPage(path, heading) {
   await until(`location.pathname === ${JSON.stringify(path.split(/[?#]/)[0])} && Array.from(document.querySelectorAll('h1,h2')).some(el => ${heading ? `el.textContent.includes(${JSON.stringify(heading)})` : "el.textContent.trim()"}) && !document.body.innerText.includes('This page could not load')`, path);
@@ -247,19 +274,12 @@ async function waitForPage(path, heading) {
 }
 async function navigate(path, heading) {
   exceptions.length = 0;
-  // A wedged renderer may not answer the first navigate in CI; retrying the
-  // same URL is idempotent for these read-only smoke navigations.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { await send("Page.navigate", { url: origin + path }); break; }
-    catch (error) {
-      if (attempt < 2 && /CDP timeout/.test(error.message)) {
-        console.log(`Retrying navigation to ${path} (attempt ${attempt + 2}/3)`);
-        continue;
-      }
-      throw error;
-    }
-  }
+  pendingNavigationUrl = origin + path;
+  const started = Date.now();
+  await send("Page.navigate", { url: pendingNavigationUrl });
+  console.log(`NAV ${path} Page.navigate ${Date.now() - started}ms`);
   await waitForPage(path, heading);
+  pendingNavigationUrl = "";
 }
 async function fill(selector, value) {
   await evaluate("(() => { const el = document.querySelector(" + JSON.stringify(selector) + "); const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, " + JSON.stringify(value) + "); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); })()");
@@ -283,7 +303,7 @@ try {
   // runners with a small /dev/shm or no usable sandbox.
   const browserEnv = { ...process.env };
   delete browserEnv.DBUS_SESSION_BUS_ADDRESS;
-  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--no-zygote", "--disable-features=NetworkService,VizDisplayCompositor", "--disable-software-rasterizer", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: browserEnv });
+  browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--disable-software-rasterizer", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: browserEnv });
   browser.stderr.on("data", (chunk) => { browserOutput = (browserOutput + chunk).slice(-4000); });
   browser.on("error", (error) => { browserOutput += String(error); });
   let port;
@@ -300,6 +320,15 @@ try {
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.method === "Runtime.exceptionThrown") exceptions.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    if (message.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(message.params.type)) {
+      consoleErrors.push({ type: message.params.type, text: message.params.args.map((arg) => arg.value ?? arg.description ?? "").join(" ").slice(0, 500) });
+    }
+    if (message.method === "Network.requestWillBeSent") {
+      inFlightRequests.set(message.params.requestId, { url: message.params.request.url, type: message.params.type });
+    }
+    if (["Network.loadingFinished", "Network.loadingFailed"].includes(message.method)) {
+      inFlightRequests.delete(message.params.requestId);
+    }
     const call = pending.get(message.id);
     if (!call) return;
     clearTimeout(call.timer); pending.delete(message.id);

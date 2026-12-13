@@ -322,6 +322,33 @@ export default function SchedulerPage() {
     }
   };
 
+  const deleteClip = async (item: Delivery) => {
+    if (
+      !window.confirm(
+        "Delete this clip and cancel its pending deliveries? This cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    setActionLoading(`delete:${item.id}`);
+    setActionError("");
+    setStatusMessage("");
+    try {
+      await apiFetch(
+        `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}`,
+        { method: "DELETE" },
+      );
+      setStatusMessage("Clip deleted and pending deliveries cancelled.");
+      await loadData();
+    } catch (reason: unknown) {
+      setActionError(
+        reason instanceof Error ? reason.message : "Could not delete this clip.",
+      );
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const rejectBelowMinimum = async () => {
     if (!belowMinimumClips.length || actionLoading) return;
     const confirmed = window.confirm(
@@ -521,16 +548,28 @@ export default function SchedulerPage() {
                     </div>
                     <div className="row gap-2">
                       {item.state === "pending_review" && (
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          disabled={actionLoading === `approve:${item.id}`}
-                          onClick={() => void approveItem(item)}
-                        >
-                          {actionLoading === `approve:${item.id}`
-                            ? "Approving…"
-                            : "Approve"}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={actionLoading !== null}
+                            onClick={() => void approveItem(item)}
+                          >
+                            {actionLoading === `approve:${item.id}`
+                              ? "Approving…"
+                              : "Approve"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={actionLoading !== null}
+                            onClick={() => void deleteClip(item)}
+                          >
+                            {actionLoading === `delete:${item.id}`
+                              ? "Deleting…"
+                              : "Delete clip"}
+                          </button>
+                        </>
                       )}
                       {item.state === "scheduled" && (
                         <>

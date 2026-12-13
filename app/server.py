@@ -1761,6 +1761,50 @@ def reject_clip(
     return {"jobId": job["id"], "clipId": clip["id"], "rejected": True}
 
 
+@fastapi_app.delete("/api/jobs/{jid}/clips/{cid}")
+def delete_clip(jid: str, cid: str) -> dict[str, Any]:
+    job = _job_or_404(jid)
+    _clip_or_404(job, cid)
+    with db.engine.begin() as conn:
+        deliveries = conn.execute(
+            db.posts.select().where(
+                sa.and_(
+                    db.posts.c.user_id == ctx.uid(),
+                    db.posts.c.job_id == job["id"],
+                    db.posts.c.clip_id == cid,
+                )
+            )
+        ).fetchall()
+        active = any(
+            row.state in (posting.UPLOADING, posting.PROCESSING, posting.PUBLISHED)
+            for row in deliveries
+        )
+        if active:
+            raise ContractHTTPError(
+                409,
+                "DELIVERY_ALREADY_QUEUED",
+                "This clip has an active or published delivery and cannot be deleted.",
+            )
+        conn.execute(
+            db.posts.update()
+            .where(
+                sa.and_(
+                    db.posts.c.user_id == ctx.uid(),
+                    db.posts.c.job_id == job["id"],
+                    db.posts.c.clip_id == cid,
+                    db.posts.c.state.in_((posting.SCHEDULED, posting.PENDING_REVIEW)),
+                )
+            )
+            .values(state=posting.CANCELLED, updated_at=time.time())
+        )
+    try:
+        if not account.delete_clip(job["id"], cid):
+            raise HTTPException(404, "Clip not found.")
+    except account.Busy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"jobId": job["id"], "clipId": cid, "deleted": True}
+
+
 @fastapi_app.get("/api/schedule")
 def list_schedule(
     from_time: str | None = Query(default=None, alias="from"),
