@@ -230,15 +230,16 @@ export default function Discover() {
     setStartingLive(stream.key);
     setNotice("");
     setError("");
-      try {
-        const { id: creatorId } = await ensureCreator(stream);
-        const result = await apiFetch<{ jobId?: string; streamId?: string; alreadyRecording?: boolean }>(
-          `/api/creators/${encodeURIComponent(creatorId)}/clip-live`,
-          {
-            method: "POST",
-            body: JSON.stringify({ url: stream.channels[stream.platform] }),
-          },
-        );
+    try {
+      const { id: creatorId } = await ensureCreator(stream);
+      const result = await apiFetch<{
+        jobId?: string;
+        streamId?: string;
+        alreadyRecording?: boolean;
+      }>(`/api/creators/${encodeURIComponent(creatorId)}/clip-live`, {
+        method: "POST",
+        body: JSON.stringify({ url: stream.channels[stream.platform] }),
+      });
 
       if (result.alreadyRecording) {
         setNotice(`${stream.name} is already being recorded.`);
@@ -247,7 +248,7 @@ export default function Discover() {
       }
       const id = result.streamId || result.jobId;
       if (id) {
-        navigate(`/app/live?streamId=${encodeURIComponent(id)}`);
+        navigate(`/app/live-console?streamId=${encodeURIComponent(id)}`);
       }
     } catch (err) {
       setError(
@@ -451,21 +452,21 @@ export default function Discover() {
               Clear
             </button>
           </div>
-              {visibleSearch.length ? (
-                <div className="discover-grid">
-                  {visibleSearch.map((stream) => (
-                    <StreamCard
-                      key={stream.key}
-                      stream={stream}
-                      onSelect={() => selectStream(stream)}
-                      onAdd={() => void addCreator(stream)}
-                      onStartLive={() => void startLiveRecording(stream)}
-                      adding={adding === stream.key}
-                      startingLive={startingLive === stream.key}
-                    />
-                  ))}
-                </div>
-              ) : (
+          {visibleSearch.length ? (
+            <div className="discover-grid">
+              {visibleSearch.map((stream) => (
+                <StreamCard
+                  key={stream.key}
+                  stream={stream}
+                  onSelect={() => selectStream(stream)}
+                  onAdd={() => void addCreator(stream)}
+                  onStartLive={() => void startLiveRecording(stream)}
+                  adding={adding === stream.key}
+                  startingLive={startingLive === stream.key}
+                />
+              ))}
+            </div>
+          ) : (
             <p className="discover-empty">
               No matching streams. Try a channel name or game.
             </p>
@@ -496,7 +497,9 @@ export default function Discover() {
                       {platformName(selected.platform)}
                     </span>
                     {(() => {
-                      const stream = rows.find((row) => row.key === selected.key);
+                      const stream = rows.find(
+                        (row) => row.key === selected.key,
+                      );
                       if (!stream) return null;
                       return (
                         <button
@@ -505,7 +508,10 @@ export default function Discover() {
                           onClick={() => void startLiveRecording(stream)}
                           disabled={startingLive === stream.key}
                         >
-                          <PlayCircle size={16} aria-hidden="true" /> {startingLive === stream.key ? "Starting…" : "Record Live"}
+                          <PlayCircle size={16} aria-hidden="true" />{" "}
+                          {startingLive === stream.key
+                            ? "Starting…"
+                            : "Record Live"}
                         </button>
                       );
                     })()}
@@ -647,7 +653,10 @@ export default function Discover() {
                             const stream: Stream = {
                               key: person.key,
                               name: person.name,
-                              platform: live.platform.toLowerCase() as "kick" | "twitch" | "youtube",
+                              platform: live.platform.toLowerCase() as
+                                | "kick"
+                                | "twitch"
+                                | "youtube",
                               channels: person.channels,
                               viewers: live.viewers,
                               title: "",
@@ -662,7 +671,10 @@ export default function Discover() {
                           }}
                           disabled={startingLive === person.key}
                         >
-                          <PlayCircle size={16} aria-hidden="true" /> {startingLive === person.key ? "Starting…" : "Record Live"}
+                          <PlayCircle size={16} aria-hidden="true" />{" "}
+                          {startingLive === person.key
+                            ? "Starting…"
+                            : "Record Live"}
                         </button>
                       )}
                     </div>
@@ -807,7 +819,8 @@ function StreamCard({
           disabled={startingLive}
           aria-label={`Start live recording for ${stream.name}`}
         >
-          <PlayCircle size={16} aria-hidden="true" /> {startingLive ? "Starting…" : "Record Live"}
+          <PlayCircle size={16} aria-hidden="true" />{" "}
+          {startingLive ? "Starting…" : "Record Live"}
         </button>
       </div>
     </article>

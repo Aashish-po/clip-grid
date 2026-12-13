@@ -9,7 +9,6 @@ import {
   Menu,
   MonitorPlay,
   Moon,
-  Radio,
   Scissors,
   Settings,
   Sun,
@@ -41,7 +40,6 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/app/inbox", label: "Inbox", icon: Inbox },
-      { to: "/app/live", label: "Live", icon: Radio },
       { to: "/app/live-console", label: "Live Console", icon: MonitorPlay },
       { to: "/app/discover", label: "Live now", icon: Telescope },
       { to: "/app/library", label: "Library", icon: Library },
@@ -293,8 +291,15 @@ export default function Layout() {
         </main>
       </div>
       {blocker.state === "blocked" && (
-        <Dialog title="Leave without saving?" description="Your clip or style edits have not been saved. Leave this workspace and lose those changes?"
-          cancelLabel="Keep editing" confirmLabel="Discard changes" destructive onCancel={keepEditing} onConfirm={confirmDiscard}>
+        <Dialog
+          title="Leave without saving?"
+          description="Your clip or style edits have not been saved. Leave this workspace and lose those changes?"
+          cancelLabel="Keep editing"
+          confirmLabel="Discard changes"
+          destructive
+          onCancel={keepEditing}
+          onConfirm={confirmDiscard}
+        >
           <p>Save your changes before leaving if you want to keep them.</p>
         </Dialog>
       )}

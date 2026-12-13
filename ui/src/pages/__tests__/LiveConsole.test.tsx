@@ -1,9 +1,20 @@
-import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  act,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import LiveConsole from "../LiveConsole";
 import { apiFetch } from "../../lib/api";
-import { fetchLiveStatus, requestLiveClip, type ManualRequestState } from "../../lib/live";
+import {
+  fetchLiveStatus,
+  requestLiveClip,
+  type ManualRequestState,
+} from "../../lib/live";
 import type { LiveStream } from "../../types/live";
 
 vi.mock("../../lib/api", () => ({
@@ -87,7 +98,6 @@ function renderConsole(initialEntry = "/app/live-console?streamId=stream-1") {
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/app/live-console" element={<LiveConsole />} />
-        <Route path="/app/live" element={<div>Live Directory</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -181,7 +191,10 @@ describe("LiveConsole", () => {
     const hls = MockHls.instances[0];
     const video = container.querySelector("video");
     if (!video) throw new Error("Video element not found");
-    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+    Object.defineProperty(video, "readyState", {
+      value: 4,
+      configurable: true,
+    });
     video.currentTime = 118.2;
     hls.liveSyncPosition = 120.0;
 
@@ -282,13 +295,17 @@ describe("LiveConsole", () => {
 
     renderConsole("/app/live-console?streamId=stream-1");
 
-    const clip30Btn = await screen.findByRole("button", { name: "Clip Last 30s" });
+    const clip30Btn = await screen.findByRole("button", {
+      name: "Clip Last 30s",
+    });
     const clip60Btn = screen.getByRole("button", { name: "Clip Last 60s" });
     const clip90Btn = screen.getByRole("button", { name: "Clip Last 90s" });
 
     fireEvent.click(clip60Btn);
 
-    expect(await screen.findByRole("button", { name: "Capturing..." })).toBeDisabled();
+    expect(
+      await screen.findByRole("button", { name: "Capturing..." }),
+    ).toBeDisabled();
     expect(clip30Btn).toBeDisabled();
     expect(clip90Btn).toBeDisabled();
 
@@ -492,7 +509,9 @@ describe("LiveConsole", () => {
     });
 
     expect(fetchLiveStatus).toHaveBeenCalledTimes(2);
-    expect(await screen.findByText("Last 45s (processing)")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Last 45s (processing)"),
+    ).toBeInTheDocument();
     expect(screen.getByText("1 pending clip")).toBeInTheDocument();
 
     await act(async () => {
@@ -501,12 +520,17 @@ describe("LiveConsole", () => {
 
     expect(fetchLiveStatus).toHaveBeenCalledTimes(3);
     expect(screen.queryByText("1 pending clip")).not.toBeInTheDocument();
-    expect(screen.getByText(/Buffer: 68s • Words: 350 • AI Checks: 0/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Buffer: 68s • Words: 350 • AI Checks: 0/i),
+    ).toBeInTheDocument();
 
     const reviewLink = await screen.findByRole("link", {
       name: /Last 45s.*#clip_poll_42.*Review/i,
     });
-    expect(reviewLink).toHaveAttribute("href", "/app/inbox?clipId=clip_poll_42");
+    expect(reviewLink).toHaveAttribute(
+      "href",
+      "/app/inbox?clipId=clip_poll_42",
+    );
 
     unmount();
     await act(async () => {

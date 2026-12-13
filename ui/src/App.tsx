@@ -14,7 +14,6 @@ import PageBoundary from "./components/PageBoundary";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Inbox = lazy(() => import("./pages/Inbox"));
 const LiveConsole = lazy(() => import("./pages/LiveConsole"));
-const LiveSection = lazy(() => import("./pages/LiveSection"));
 const Studio = lazy(() => import("./pages/Studio"));
 const Library = lazy(() => import("./pages/Library"));
 const Scheduler = lazy(() => import("./pages/Scheduler"));
@@ -74,7 +73,7 @@ const router = createBrowserRouter(
         <Route index element={<Dashboard />} />
         <Route path="dashboard" element={<PageRedirect to="/app" />} />
         <Route path="inbox" element={<Inbox />} />
-        <Route path="live" element={<LiveSection />} />
+        <Route path="live" element={<PageRedirect to="/app/live-console" />} />
         <Route path="live-console" element={<LiveConsole />} />
         <Route path="discover" element={<Discover />} />
         <Route path="campaigns" element={<Campaigns />} />
