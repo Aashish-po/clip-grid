@@ -10,8 +10,8 @@ ClipGrid is a local-first video clipping engine that converts long-form videos a
 
 | Layer | Technology / Specification |
 | --- | --- |
-| **Backend & Pipeline** | Python 3.10+ |
-| **Frontend UI** | Vanilla HTML, CSS, and JavaScript (zero build step) |
+| **Backend & Pipeline** | Python 3.11+ |
+| **Frontend UI** | [React, TypeScript and Vite](ui/README.md). Run `npm --prefix ui run build` after installing UI dependencies |
 | **Media Processing** | `ffmpeg`, `yt-dlp` |
 | **Speech-to-Text (ASR)** | `sherpa-onnx` with the Parakeet model (~480 MB, auto-downloaded) |
 | **Persistence** | SQLite (local single-user) or PostgreSQL (multi-user server) via SQLAlchemy Core |
@@ -29,7 +29,7 @@ ClipGrid is a local-first video clipping engine that converts long-form videos a
 
 ## Supported AI Providers
 
-ClipGrid supports 8 AI backends configured via `CLIPGRID_AI_PROVIDER`. When no AI key is configured, ClipGrid falls back to acoustic loudness peak detection so the pipeline remains functional offline.
+The table lists common providers. See [the provider registry](app/ai.py) for the full list. When no AI key is configured, ClipGrid falls back to acoustic loudness peak detection so the pipeline remains functional offline.
 
 | Provider ID | Service / Backend | Notes |
 | --- | --- | --- |
@@ -158,22 +158,22 @@ Rendered using bundled SIL Open Font License typefaces located in `app/fonts/`:
 
 ## Storage Architecture
 
-All application state, media, and models reside under a single root directory (default: `./data`, configurable via `CLIPGRID_DATA`):
+The default installation keeps media, models and the SQLite database together (default: `./data`, configurable via `CLIPGRID_DATA`):
 
 ```text
 data/
 ├── users/<user-id>/
 │   ├── creators/       # Per-creator configuration and live buffer profiles
 │   ├── jobs/           # Ingested media, transcripts, and rendered clips
-│   └── accounts.json   # Encrypted OAuth tokens for connected social platforms
+│   └── accounts.json   # OAuth credentials for connected social platforms
 ├── models/             # Downloaded sherpa-onnx Parakeet speech model (~480 MB)
 ├── tmp/                # Ephemeral working directory for active FFmpeg renders
 ├── ai.json             # AI provider settings persisted from the web UI
-└── storage.json        # Storage path pointer and disk threshold metadata
+└── clipgrid.db         # Default SQLite database
 
 ```
 
-* **Disk Monitoring:** **Settings → Storage** displays available drive space and supports migrating the data directory to another volume on next startup. Ingestion automatically pauses when free disk space drops below safe thresholds.
+* **Disk Monitoring:** **Admin → Storage** shows disk usage. The project-level `storage.json` can point to a separate data folder. Ingestion automatically pauses when free disk space drops below safe thresholds.
 * **Database Engine:** Uses SQLite inside the data directory by default, or an external PostgreSQL instance when `DATABASE_URL` is set.
 
 ---
@@ -205,10 +205,10 @@ docker compose exec app python -m app.admin grant you@example.com
 
 ### 2. Reverse Proxy Integration (Nginx / Traefik)
 
-Omit `COMPOSE_PROFILES=own-https` so ClipGrid binds locally to `127.0.0.1:8765` (or `8090`):
+Without the `own-https` profile, Compose exposes `app:8090` inside its network. A host proxy needs an explicit loopback port mapping such as `127.0.0.1:8090:8090`.
 
-* **Nginx:** Route traffic using `deploy/nginx-clipgrid.conf`.
-* **Traefik:** Launch with `COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.traefik.yml`.
+* **Nginx:** Route traffic using `infra/nginx-clipforge.conf`.
+* **Traefik:** Launch with `COMPOSE_FILE=docker-compose.yml:infra/docker-compose.traefik.yml`.
 
 ### 3. Cloudflare CDN Configuration
 
@@ -220,7 +220,7 @@ Omit `COMPOSE_PROFILES=own-https` so ClipGrid binds locally to `127.0.0.1:8765` 
 
 Offload speech-to-text processing to a dedicated machine with an NVIDIA GPU:
 
-* Deploy the worker stack using `deploy/gpu/docker-compose.yml`.
+* Deploy the worker stack using `infra/gpu/docker-compose.yml`.
 * Configure `CLIPGRID_ASR_URL` and `CLIPGRID_ASR_TOKEN` on the primary server, keeping the GPU worker port firewalled from public internet access.
 * If the remote worker becomes unreachable, ClipGrid seamlessly falls back to local CPU transcription.
 
@@ -235,11 +235,11 @@ Offload speech-to-text processing to a dedicated machine with an NVIDIA GPU:
 | | `CLIPGRID_AI_KEY` | *(empty)* | API key for the selected AI provider |
 | **Auth** | `CLIPGRID_ACCOUNTS` | `0` | Set to `1` to enforce multi-user login (required for shared servers) |
 | **Storage & Web** | `CLIPGRID_DATA` | `./data` | Root directory for media, models, and local database |
-| | `CLIPGRID_PORT` | `8765` | HTTP server listening port |
+| | `CLIPGRID_PORT` | `8090` | HTTP server listening port |
 | | `CLIPGRID_HOST` | `127.0.0.1` | Network bind address (`0.0.0.0` inside Docker) |
-| | `CLIPGRID_PUBLIC_URL` | `[http://127.0.0.1:8765](http://127.0.0.1:8765)` | External base URL (set to `https://your-domain` in production) |
+| | `CLIPGRID_PUBLIC_URL` | `http://127.0.0.1:8090` | External base URL (set to `https://your-domain` in production) |
 | | `DATABASE_URL` | *(SQLite in data dir)* | Database connection string (e.g., `postgresql+psycopg://user:pass@host/db`) |
-| **Quotas** | `CLIPGRID_MAX_JOBS_PER_USER` | `5` | Maximum concurrent/stored video jobs per user |
+| **Quotas** | `CLIPGRID_MAX_JOBS_PER_USER` | `5` | Maximum concurrent video jobs per user |
 | | `CLIPGRID_MAX_UPLOAD_MB` | `0` *(unlimited)* | Maximum allowed upload file size in megabytes |
 | | `CLIPGRID_MAX_VIDEO_HOURS` | `0` *(unlimited)* | Maximum source video duration in hours |
 | **GPU Offload** | `CLIPGRID_ASR_URL` | *(unset)* | Endpoint URL of a remote GPU ASR worker |

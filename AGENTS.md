@@ -50,7 +50,7 @@ Before upgrading an existing installation, locate it, verify that it resides in 
 
 | Component | Requirement |
 | --- | --- |
-| **Python** | `3.10+` |
+| **Python** | `3.11+` |
 | **FFmpeg** | Required (`ffmpeg` & `ffprobe` on `PATH`) |
 | **Node.js & npm** | Current LTS release |
 
@@ -84,7 +84,7 @@ python -m app.server
 ### Managing Speech-to-Text Models
 
 * **English Model (`~480 MB`):** Downloads automatically on first run, or pre-fetch manually via `python -m app.fetch_model`.
-* **Additional Languages (`~107 MB` each):** Pre-download via `python -m app.fetch_model <lang>` (e.g., `python -m app.fetch_model ar`) or install inside the UI under **Settings → Speech Models**.
+* **Additional languages** are managed in **Account → Admin → Speech Models**. Arabic is about 107 MB (`python -m app.fetch_model ar`). Hindi, Urdu and Nepali require configured archives.
 
 ### Frontend Development
 
@@ -143,7 +143,7 @@ cd ui && npm run lint && npm run build
 ### Frontend Structure (`ui/`)
 
 * `ui/index.html` — Single-page application root HTML.
-* `ui/src/` — Application views (`Dashboard`, `Inbox`, `LiveConsole`, `Discover`, `Campaigns`, `Studio`, `Library`, `Autopilot`, `Settings`, `Admin`, `Logout`), reusable components, API clients, and utilities.
+* `ui/src/` — Application views (`Dashboard`, `Inbox`, `LiveConsole`, `Discover`, `Campaigns`, `Studio`, `Library`, `Scheduler`, `Creators`, `Settings`, `Admin`, `Logout`), reusable components, API clients, and utilities.
 * `ui/src/styles/` — Design tokens, CSS custom properties, and shared theme stylesheets.
 
 ---

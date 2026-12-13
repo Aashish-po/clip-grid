@@ -2,14 +2,9 @@
 
 ![ClipGrid App Preview](ui/public/preview.png)
 
-**ClipGrid** is a local-first, open-source AI video clipping engine that transforms long-form videos and live streams into `1080 × 1920` (`9:16`) vertical shorts with word-timed captions, hooks, titles, and policy-controlled publishing for **YouTube Shorts**, **Instagram Reels**, and **TikTok**.
+ClipGrid turns recordings and live streams into short vertical videos. Drop a file on the Dashboard or paste a YouTube, Twitch or Kick link. Review highlights in the Inbox, choose a caption style and download an MP4. You can do this on your own computer without a cloud AI key or a social account.
 
-Run it locally on your own machine or self-host it on a Linux server using your own AI keys and developer credentials—with zero cloud relay, zero usage markups, and complete ownership of your media.
-
-- **Ingest:** Paste a YouTube, Twitch, or Kick URL, upload local recordings, or monitor creator channels live.
-- **Transcribe & Score:** Runs local `sherpa-onnx` speech-to-text (or offloads to a remote GPU worker), extracts acoustic and unique-chatter velocity signals, and optionally reranks moments with your chosen LLM.
-- **Render 9:16:** Produces `1080 × 1920` vertical videos across 8 spatial layouts (including automatic facecam + gameplay split) with animated word-by-word captions (`bounce`, `hype`, `clean`).
-- **Review & Automate:** Refine trims, hooks, and captions in the **Clip Inbox**, or automate publishing under deterministic source-rights tiers, daily caps, quiet hours, and timed veto windows.
+Read the [creator guides](https://aashish-po.github.io/clip-grid/#guide) or open `index.html` locally. For a shared installation, start with the [deployment guide](DEPLOY.md).
 
 ---
 
@@ -35,37 +30,15 @@ Run it locally on your own machine or self-host it on a Linux server using your 
 
 ## Why ClipGrid?
 
-Most creators record hours of VODs and live streams, yet only a handful of shareable moments ever get published. ClipGrid automates the entire discovery, editing, and publishing pipeline on your own hardware:
-
-- **Highlight Detection:** Fuses acoustic peaks, laughter, unique-chatter velocity, and transcript scoring—with optional LLM reranking that evaluates only top candidate windows to keep token costs minimal.
-- **Offline-Capable by Design:** Works out of the box with **zero API keys** by scoring numeric acoustic and transcript signals locally.
-- **Zero-Impact Live Stream Governor:** Monitors streams with a disk-backed ring buffer and automatically defers heavy ASR/rendering while you are actively gaming so frame rates stay untouched.
-- **Safe Automation & Rights Policy:** Enforces source ownership permissions (`owned`, `authorized`, `unverified`), autonomy tiers (`L0`–`L3`), daily posting caps, minimum spacing, quiet hours, veto windows, and a global kill switch.
-- **Bring Your Own AI & Credentials:** Connect your own AI API keys and platform developer apps with zero SaaS middleman fees.
-- **Crash-Safe Resume & Idempotency:** Stage-level content-addressed caching and an idempotent outbox ensure restarts resume cleanly without duplicating posts or re-running paid AI/ASR work.
-
----
+If you missed a moment while streaming, use **Clip Last 30s** in Live Console while the recording is still running. If you already have a recording, start with a short section that has clear speech. Listen to the first and last sentences of each suggestion before you publish it.
 
 ## Core Features
 
-### 1. VOD & Live Stream Ingestion
-
-- **Supported Sources:** YouTube videos and live streams, Twitch (EventSub WebSocket + chat), Kick streams, uploaded video files (with automatic 40 MB chunked uploads for reverse proxies), and monitored creator channels.
-- **Disk-Backed Live Ring Buffer:** Captures live streams into rolling segments bounded by both byte size (`CLIPGRID_RING_BUFFER_MB`) and duration (`CLIPGRID_RING_BUFFER_MINUTES`), enforcing a free-disk safety margin (`CLIPGRID_MIN_FREE_GB`) and explicitly flagging network gaps rather than silently stitching broken footage.
-- **Bot-Resistant Live Triggers:** Combines unique-chatter velocity z-scores (counting distinct participants rather than raw messages to ignore bot/emote spam), audio loudness peaks, laughter detection, broadcaster/mod `!clip` commands, and hotkeys with a 30-second deduplication cooldown.
-
-### 2. Multi-Signal Scoring & Optional LLM Reranking
-
-- **Fast Numeric Extractors:** Scans full-length videos locally, snaps cut boundaries to sentence edges and silence gaps, and verifies that clips are self-contained without needing prior context.
-- **Targeted LLM Reranking:** Sends only candidate windows (~30/hour) to your configured LLM for hook generation, title writing, and final ranking.
-- **Ad-Break & Dead-Air Filtering (`app/quality.py`):** Computes inter-frame differences to detect black screens, freeze frames, and static sponsor overlays, ensuring clips are never cut from commercial breaks.
-- **Evaluation Gate:** Benchmarked against labeled golden sets tracking `precision@k`, recall, mid-sentence boundary rate, token cost, and latency per video-hour.
-
-### 3. Clip Inbox & Studio Refinement
-
-- Review generated highlights in the **Clip Inbox**, adjust start/end trims, customize hooks, titles, and hashtags, preview frame layouts, and export clips or queue them for publishing.
-
----
+- **Recording** keeps a rolling buffer for live captures. A longer buffer needs more space on disk.
+- **Speech recognition** runs on the host or a configured GPU worker. ClipGrid can also use available YouTube transcripts.
+- **Highlight selection** uses audio and speech cues. A local or cloud language model can help choose moments and write titles. Check suggestions for missing context and sponsor segments.
+- **Editor & Styles** lets you choose a layout, captions and opening text. Select **Update video** to render your changes.
+- **Publishing** connects to YouTube, Instagram and TikTok. Check scheduled deliveries in **Scheduler**.
 
 ## How It Works
 
@@ -114,9 +87,9 @@ sequenceDiagram
 
 ### Requirements
 
-- **Python 3.10+** (`3.11` recommended)
+- **Python 3.11+**
 - **FFmpeg** (`ffmpeg` and `ffprobe` on `PATH`; NVIDIA NVENC optional for hardware-accelerated rendering)
-- **Git** & **Node.js LTS** *(Node.js is only required if building frontend changes from source)*
+- **Git** & **Node.js LTS** with npm to build the frontend from a fresh clone
 
 > **Windows Path-Length Warning:** Always install ClipGrid into a short root path such as `C:\clipgrid` (or `~/clipgrid` on Linux/macOS). Deeply nested paths can exceed Windows' 260-character limit and cause `DLL load failed` or FFmpeg subtitle rendering errors.
 
@@ -126,39 +99,29 @@ sequenceDiagram
 # Windows (Git Bash) — install prerequisites if needed:
 # winget install Gyan.FFmpeg Python.Python.3.11 Git.Git
 
-git clone [https://github.com/Aashish-po/clip-grid.git](https://github.com/Aashish-po/clip-grid.git) C:/clipgrid
+git clone https://github.com/Aashish-po/clip-grid.git C:/clipgrid
 cd C:/clipgrid
 bash scripts/setup.sh
 
 ```
 
-The setup script creates `.venv`, installs pinned dependencies, downloads the English `sherpa-onnx` Parakeet speech model (`~480 MB`, one-time download), and runs environment self-checks (Python version, FFmpeg/NVENC availability, free disk space, path length, and writable data directory).
-
-*(Manual setup alternative: `python -m venv .venv && pip install -r requirements.txt`)*
+On macOS or Linux, use `~/clipgrid` in place of `C:/clipgrid`. The setup script prepares Python and the English speech model. Build the web app before launching the server.
 
 ### 2. Launch ClipGrid
 
 ```bash
-python -m app.server
-
+source .venv/Scripts/activate  # Windows Git Bash
+# On macOS or Linux use source .venv/bin/activate instead
+npm --prefix ui ci
+npm --prefix ui run build
+python -m app.server --open-browser
 ```
 
-Open **`http://127.0.0.1:8090`** in your browser to:
-
-1. **Configure AI (Optional):** Select a provider and API key in **Settings → AI**, or skip this step to run offline using acoustic and transcript scoring.
-2. **Connect Social Accounts (Optional):** Add Bring-Your-Own (BYO) developer credentials under **Settings → Connected Apps** for YouTube Data API v3, Instagram Content Publishing API, TikTok, or Twitch.
-3. **Set Source Rights & Autonomy:** Classify creator sources (`owned`, `authorized`, `unverified`) and choose your publishing autonomy level (`L0`–`L3`).
+Open the [Dashboard](http://127.0.0.1:8090/app) and choose **Ingest & clip** for a single video link. For a local recording, drop the file onto the page. Check the Inbox when processing finishes.
 
 ### 3. Optional Additional Speech Languages
 
-Pre-download extra `sherpa-onnx` language models (`~107 MB` each) via CLI or install them in **Settings → Speech Models**:
-
-```bash
-python -m app.fetch_model <lang>   # Example: python -m app.fetch_model ar
-
-```
-
----
+Open **Account → Admin → Speech Models** or run `python -m app.fetch_model ar` for Arabic. Hindi, Urdu and Nepali require configured model archives and checksums. Installing a language leaves the Dashboard default unchanged.
 
 ## Deployment Topologies
 
@@ -166,7 +129,7 @@ ClipGrid runs the exact same codebase across three deployment setups:
 
 | Mode | Database | Auth & Network | Best For |
 | --- | --- | --- | --- |
-| **Local Mode (Default)** | SQLite (WAL mode) | Bound to `127.0.0.1`, OS Keychain / encrypted `.env` | Individual creators running on one PC |
+| **Local Mode (Default)** | SQLite (WAL mode) | Bound to `127.0.0.1`, single owner | Individual creators running on one PC |
 | **Local + GPU ASR Worker** | SQLite (WAL mode) | Token-authenticated `asr_worker` over private LAN/VPN | Gaming PC offloading transcription to a second GPU machine |
 | **Server / Production** | PostgreSQL 16 | Multi-user auth (`CLIPGRID_ACCOUNTS=1`) + Caddy HTTPS | Dedicated Linux servers or multi-user teams (`docker compose`) |
 
@@ -176,7 +139,7 @@ For complete Linux server setup, Nginx/Traefik configs, Cloudflare CDN proxy set
 
 ## Supported AI Providers
 
-Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Settings → AI**:
+Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Settings → AI Provider & Models**:
 
 | Provider ID | Service / Backend | Notes |
 | --- | --- | --- |
@@ -236,7 +199,7 @@ Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Set
 - `L3` (**Full Autopilot**): Publishes automatically within daily caps, minimum spacing, and quiet hours.
 
 - **Hard Rights Ceilings:** Maximum autonomy is enforced in code by `(source_rights, platform)` pairs—`unverified` sources are restricted to `L0`, `authorized` sources cap at `L1` (or `L0` on TikTok), and `owned` sources unlock up to `L3` where permitted.
-- **Idempotent Outbox:** Tracks unique `idempotency_key` values and reconciles `remote_handle` states across **YouTube Shorts**, **Instagram Reels**, and **TikTok** so retries or crashes never double-post.
+- **Idempotent Outbox:** Tracks unique `idempotency_key` values and reconciles `remote_handle` states across **YouTube Shorts**, **Instagram Reels**, and **TikTok** to reduce duplicate posts during retries.
 
 ---
 
@@ -244,12 +207,10 @@ Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Set
 
 - **Local by Default:** Source videos, extracted audio, transcripts, signal tracks, and SQLite databases never leave your device unless you opt into cloud integrations.
 - **Zero Telemetry:** Collects no usage analytics, crash reports, or tracking identifiers. Optional anonymous GitHub release checks can be disabled via `CLIPGRID_UPDATE_CHECK=0`.
-- **Inspectable Privacy Ledger (`egress_log`):** Every outbound HTTP call (provider, purpose, and byte count) is recorded locally and inspectable in Settings.
-- **Credential & Prompt Hardening:**
-- API keys and OAuth tokens are encrypted at rest (Fernet AES-256 / OS Keychain) and never written to logs.
+- Keep `.env`, saved credentials, data directories and backups private. A remote speech worker receives audio. Cloud AI can receive transcript excerpts and selected frames.
 - Untrusted video and chat text passes through `brain._safe()` and `brain._text()` before and after LLM evaluation.
 - URL ingestion is restricted to `CLIPGRID_ALLOWED_SITES` with private/loopback IP ranges blocked.
-- Mutating requests (`POST`, `PUT`, `DELETE`) enforce same-origin checks via Gate middleware, and admin privileges (`users.is_admin`) can **only** be granted via server CLI (`python -m app.admin grant <email>`).
+- Mutating requests (`POST`, `PUT`, `DELETE`) enforce same-origin checks via Gate middleware, and admin privileges (admin role) can **only** be granted via server CLI (`python -m app.admin grant <email>`).
 
 *(See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for complete details and private vulnerability reporting.)*
 
@@ -273,7 +234,7 @@ clipgrid/
 ├── Dockerfile              # Application container build definition
 ├── docker-compose.yml      # Production multi-service stack (app, PostgreSQL 16, Caddy)
 ├── .env.example            # Documented environment configuration template
-├── ARCHITECTURE.md         # Internal module map, DB schema, queue & failure recovery reference
+├── architecture.md         # Internal module map, DB schema, queue & failure recovery reference
 ├── AGENTS.md               # Contributor & AI assistant engineering invariants
 ├── CODE_OF_CONDUCT.md      # Community standards and enforcement guidelines
 ├── CONTRIBUTING.md         # Branch naming, Conventional Commits, and PR checklist
@@ -281,7 +242,7 @@ clipgrid/
 ├── GAMING.md               # Gaming Mode detection, facecam heuristics & launch-night presets
 ├── PRIVACY.md              # Local-first data handling & compliance policy
 ├── SECURITY.md             # Vulnerability disclosure policy & research scope
-├── TRADEMARK.md            # Brand asset & logo usage guidelines
+├── TRADEMARKS.md            # Brand asset & logo usage guidelines
 └── LICENSE                 # MIT License (source code)
 
 ```
@@ -300,20 +261,17 @@ cp .env.example .env
 | Category | Key Variables | Default | Description |
 | --- | --- | --- | --- |
 | **Runtime & Auth** | `CLIPGRID_ACCOUNTS`, `CLIPGRID_HOST`, `CLIPGRID_PORT` | `0`, `127.0.0.1`, `8090` | Toggle multi-user login (`1` on servers) and network bind address |
-| **Storage & DB** | `CLIPGRID_DATA`, `DATABASE_URL`, `CLIPGRID_MIN_FREE_GB` | `./data`, *(SQLite)*, `10` | Data root directory, PostgreSQL URI, and free-disk safety threshold |
-| **AI Providers** | `CLIPGRID_AI_PROVIDER`, `CLIPGRID_AI_MODELS`, `CLIPGRID_AI_KEY` | `gemini`, *(empty)*, *(empty)* | Configure Gemini, OpenAI, Anthropic, xAI, Groq, OpenRouter, Ollama, or custom endpoints |
-| **Workers & Live** | `CLIPGRID_JOB_WORKERS`, `CLIPGRID_MAX_LIVE`, `CLIPGRID_ASR_URL` | `2`, `2`, *(unset)* | Concurrency limits and optional remote GPU transcription offload |
-| **Resource Governor** | `CLIPGRID_GOVERNOR_MAX_CPU`, `CLIPGRID_GOVERNOR_MAX_GPU` | `0.80`, `0.85` | Hardware utilization thresholds for throttling heavy background renders |
-| **Security & Egress** | `CLIPGRID_ALLOWED_SITES`, `CLIPGRID_UPDATE_CHECK`, `CLIPGRID_STRICT_EGRESS` | `youtube.com,...`, `1`, `0` | URL domain allowlist, update check toggle, and strict outbound host enforcement |
-| **Publishing Policy** | `CLIPGRID_DEFAULT_AUTONOMY`, `CLIPGRID_DEFAULT_DAILY_CAP`, `CLIPGRID_KILL_SWITCH` | `1`, `3`, `0` | Default autonomy level (`0`–`3`), daily post limit, and global kill switch |
+| **Storage & DB** | `CLIPGRID_DATA`, `DATABASE_URL` | `./data`, SQLite | Media root and database connection |
+| **Workers & Live** | `CLIPGRID_JOB_WORKERS`, `CLIPGRID_MAX_LIVE` | CPU dependent | Worker and stream limits |
+| **Discovery** | `CLIPGRID_DISCOVER`, `CLIPGRID_CAMPAIGNS` | `1`, `1` | Show Live now and Campaigns |
 
----
+See [app/config.py](app/config.py) for current defaults and [.env.example](.env.example) for configuration examples.
 
 ## Documentation Index
 
 | Document | Purpose |
 | --- | --- |
-| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Full internal architecture: module boundaries, database schemas, thread pools, and failure recovery |
+| **[architecture.md](architecture.md)** | Full internal architecture: module boundaries, database schemas, thread pools, and failure recovery |
 | **[DEPLOY.md](DEPLOY.md)** | Production Linux deployment with Docker Compose, PostgreSQL, Caddy HTTPS, BYO OAuth, and GPU workers |
 | **[GAMING.md](GAMING.md)** | Game detection across 25 titles, bot-resistant chat counting, facecam detection, and stream presets |
 | **[AGENTS.md](AGENTS.md)** | Core engineering priorities, path-length rules, security invariants, and AI assistant guidelines |
@@ -321,7 +279,7 @@ cp .env.example .env
 | **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** | Contributor Covenant community standards and enforcement guidelines |
 | **[PRIVACY.md](PRIVACY.md)** | Local-first data retention, opt-in cloud integrations, and GDPR/CCPA compliance |
 | **[SECURITY.md](SECURITY.md)** | Supported versions, private vulnerability reporting SLAs, and safe harbor scope |
-| **[TRADEMARK.md](TRADEMARK.md)** | Permitted and prohibited uses of the ClipGrid name, logo, and brand assets |
+| **[TRADEMARKS.md](TRADEMARKS.md)** | Permitted and prohibited uses of the ClipGrid name, logo, and brand assets |
 
 ---
 
@@ -360,7 +318,7 @@ cd ui && npm run lint && npm run build
 ## License, Brand Assets & Responsible Use
 
 - **Source Code:** Open-source under the [MIT License](https://www.google.com/search?q=LICENSE). You are free to use, modify, distribute, and self-host the software under its terms.
-- **Brand Assets:** The **ClipGrid** name, winking play-button mark, and files inside `ui/brand/` and `ui/public/brand/` are proprietary trademarks and are **not** covered by the MIT License. See [TRADEMARK.md](TRADEMARK.md) for usage rules.
+- **Brand Assets:** The **ClipGrid** name, winking play-button mark, and files inside `ui/brand/` and `ui/public/brand/` are proprietary trademarks and are **not** covered by the MIT License. See [TRADEMARKS.md](TRADEMARKS.md) for usage rules.
 - **Responsible Use:** Only clip, repurpose, or publish content that you own or have explicit authorization to use. Always comply with platform Terms of Service and copyright laws—responsibility for published content remains with the user.
 
 ---

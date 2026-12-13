@@ -146,7 +146,7 @@ Please report suspected misuse by opening a [GitHub Issue](https://github.com/Aa
 
 ## Requesting Permission
 
-To request a trademark license, open a [GitHub Issue](https://github.com/Aashish-po/clip-grid/issues/new?template=trademark-request.yml) using the **"Trademark Request"** template and provide:
+To request a trademark license, open a [GitHub issue](https://github.com/Aashish-po/clip-grid/issues/new) titled **Trademark Request**. Keep private contact details out of public issues. For the full request, provide the following information.
 
 * Your name, organization, and contact email
 * Intended use case (e.g., product integration, marketing, merchandise, event)
@@ -164,7 +164,7 @@ The ClipGrid team reviews submissions within **10 business days**. Approved requ
 Unauthorized use of ClipGrid’s brand assets may result in:
 
 1. **DMCA Takedowns** for hosted code, binaries, or documentation
-2. **Trademark Infringement Claims** (USPTO Reg. No. pending; common-law rights actively enforced)
+2. **Trademark Infringement Claims** where applicable
 3. **GitHub Repository Reports** for impersonation or confusingly similar forks
 4. **App Store Removals** across Apple, Google, Microsoft, and Steam platforms
 5. **Domain Disputes** via UDRP for confusingly similar domain names
@@ -177,30 +177,24 @@ Unauthorized use of ClipGrid’s brand assets may result in:
 
 Trademark rights and permissions are territorial; permission granted in one jurisdiction does not apply globally unless explicitly stated in writing.
 
-| Region | Status & Enforcement |
-| --- | --- |
-| **US / Canada** | Primary enforcement jurisdiction; registered and common-law marks apply. |
-| **EU / UK** | EUIPO and UKIPO registrations pending; common-law rights enforced via active use. |
-| **APAC** | Priority filings in JP, KR, SG, and AU; supported by local legal counsel. |
-| **Global** | Madrid Protocol filing planned; interim protection maintained through local use. |
+Check the relevant trademark office for the current status of the name and logo in your jurisdiction.
 
 ---
 
 ## Related Policies
 
-* **MIT License** (`LICENSE`) — Governs source code usage only
-* **Contributing Guidelines** (`CONTRIBUTING.md`) — Pull requests must not introduce unauthorized trademarked assets
-* **Privacy Policy** (`PRIVACY.md`) — Outlines data handling for official deployments
-* **Security Policy** (`SECURITY.md`) — Instructions for privately reporting vulnerabilities
+* The [MIT License](LICENSE) covers the source code.
+* The [contribution guide](CONTRIBUTING.md) covers pull requests. Only include assets you have permission to use.
+* The [privacy policy](PRIVACY.md) explains how ClipGrid handles data.
+* The [security policy](SECURITY.md) explains how to report a problem privately.
 
 ---
 
 ## Legal Information
 
 * **Governing Jurisdiction**: United States (State of Delaware)
-* **Trademark Status**: "ClipGrid" is a registered trademark; the logo is a protected design mark
 * **Code License**: MIT License (applies to source code only; see `LICENSE`)
-* **Legal Contact**: [GitHub Issues](https://github.com/Aashish-po/clip-grid/issues) or [legal@clipgrid.ai](https://www.google.com/search?q=mailto%3Alegal%40clipgrid.ai)
+* **Legal Contact**: [GitHub Issues](https://github.com/Aashish-po/clip-grid/issues) or [legal@clipgrid.ai](mailto:legal@clipgrid.ai)
 * **Registered Agent**: Registered Agent Solutions, Inc., 16192 Coastal Hwy, Lewes, DE 19958
 
 ---

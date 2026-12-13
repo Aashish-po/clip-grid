@@ -10,7 +10,7 @@
 
 ## Overview
 
-ClipGrid is built with a **local-first** architecture. By default, your videos, generated clips, transcripts, and settings remain entirely on your device. We do not collect, transmit, or store your personal data unless you explicitly enable optional cloud integrations.
+ClipGrid processes recordings on the computer running the app. With a local installation, that is your computer. On a shared instance, the operator controls the server, database and backups. Ask the operator which integrations are active before uploading sensitive footage.
 
 * **Repository:** [https://github.com/Aashish-po/clip-grid](https://github.com/Aashish-po/clip-grid)
 * **Website:** [https://aashish-po.github.io/clip-grid/](https://aashish-po.github.io/clip-grid/)
@@ -21,17 +21,17 @@ This policy outlines what data ClipGrid processes, how it is handled, and how yo
 
 ## Data Processed Locally
 
-The following information **never leaves your machine** unless you configure external integrations:
+The table describes a typical local installation. `CLIPGRID_DATA` selects the data folder. Operators can configure separate model storage and PostgreSQL.
 
 | Data Category | Description | Storage Location |
 | --- | --- | --- |
 | **Source Videos** | Original long-form video files you import | Your selected media directory |
 | **Generated Clips** | Short-form video clips produced by ClipGrid | Your configured output directory |
-| **Transcripts** | Speech-to-text outputs (Whisper / `sherpa-onnx`) | Local directory (`data/transcripts/`) |
-| **Project Metadata** | Clip timestamps, titles, descriptions, and tags | SQLite database (`storage.db`) |
-| **Application Settings** | User preferences, encrypted API keys, and UI state | `config.json`, `.env` |
-| **Usage Logs** | Local processing history and error diagnostics | `logs/` |
-| **Cache** | Video thumbnails, audio waveforms, and model files | `cache/` |
+| **Transcripts** | Speech recognition results | Job data on the host |
+| **Project Metadata** | Clip timestamps, titles, descriptions and tags | Job data and database (`clipgrid.db` by default) |
+| **Application Settings** | Preferences and provider configuration | Host environment, configuration files and database |
+| **Usage Logs** | Processing history and diagnostics | Database and server logs |
+| **Cache** | Thumbnails and model files | Job and model directories |
 
 ---
 
@@ -50,16 +50,14 @@ You may choose to enable the following features, which communicate with external
 
 **Privacy Controls:**
 
-* Configure or disable providers anytime under **Settings → AI Providers**.
-* Connect local inference engines (e.g., Ollama, LM Studio) to ensure zero external network calls.
-* API keys are stored encrypted inside `.env` and are never written to logs.
-* Token consumption is tracked strictly locally in `data/ai.json`.
+* Check **Settings → AI Provider & Models** before processing a recording. Vision features may send selected frames to the provider.
+* Run a downloaded model with Ollama or LM Studio to keep inference local. Video links, discovery, campaign listings, model downloads and updates can still use the network.
+* Protect `.env`, provider settings, webhook URLs and backups. A webhook can send recording or publishing alerts to a third party.
 
-### Speech Models (Opt-In Download)
+### Speech models and audio
 
-* The default English speech model (~480 MB) downloads upon first use.
-* Additional language packs (~107 MB each) can be downloaded via **Settings → Speech Models**.
-* All transcription runs locally via `sherpa-onnx`; no audio data ever leaves your device.
+* The English model usually downloads at first startup (about 480 MB). Install Arabic (about 107 MB) under **Account → Admin → Speech Models**. Hindi, Urdu and Nepali need configured archives.
+* Local transcription uses `sherpa-onnx`. If the operator configures a remote speech worker, ClipGrid sends audio to that worker.
 
 ### Update Checks (Opt-Out)
 
@@ -74,7 +72,7 @@ You may choose to enable the following features, which communicate with external
 * **No Telemetry:** We do not collect usage analytics, crash reports, or behavioral tracking data.
 * **No Required Accounts:** ClipGrid runs in single-user mode by default with no registration required.
 * **No Automatic Uploads:** Your videos are never uploaded anywhere unless you explicitly publish them to a connected social platform.
-* **No Personal Identifiers:** We do not collect names, email addresses, or device fingerprints.
+* The default local installation requires no email address. A shared instance stores account information as described below.
 * **No Third-Party Trackers:** ClipGrid contains zero tracking scripts (such as Google Analytics or Mixpanel).
 
 ---
@@ -85,10 +83,10 @@ When self-hosting ClipGrid with `CLIPGRID_ACCOUNTS=1` enabled:
 
 | Data Category | Handling & Storage |
 | --- | --- |
-| **Account Credentials** | Email address, bcrypt-hashed password, and user role stored in the local database. |
-| **Active Sessions** | Managed via secure, HTTP-only cookies with a 30-day expiration. |
+| **Account Credentials** | The instance database stores the email address, salted scrypt password hash and role. |
+| **Active Sessions** | HTTP-only cookies with a configurable session lifetime (30 days by default). |
 | **User Storage** | Media, clips, transcripts, and storage quotas are isolated per user account. |
-| **Admin Audit Logs** | Security events (logins, clip creation, external posts) are retained locally for 90 days. |
+| **Audit Logs** | The instance can record publishing decisions and outcomes. |
 
 No multi-user data is shared with the ClipGrid maintainers; the local server administrator retains full control over the instance.
 
@@ -98,11 +96,11 @@ No multi-user data is shared with the ClipGrid maintainers; the local server adm
 
 When you connect third-party accounts (such as YouTube, TikTok, or Instagram):
 
-* **OAuth Tokens:** Stored locally with encryption and scoped strictly to publishing permissions.
-* **Direct Uploads:** Video files are transmitted directly from your machine to the respective platform's API.
+* The instance stores the authorization needed to publish to your account. Check the requested permissions when connecting.
+* The host uploads videos to the platform or makes them available for the platform to fetch.
 * **Video Metadata:** Titles, descriptions, and tags are sent solely as required by the destination platform.
 * **Zero Developer Access:** ClipGrid developers never have access to your platform credentials or tokens.
-* **Revocation:** You can disconnect accounts and revoke tokens at any time under **Settings → Accounts**.
+* Review connections in **Settings → Connected Social Accounts**. Revoke access from the platform's account settings.
 
 ---
 
@@ -112,43 +110,38 @@ When you connect third-party accounts (such as YouTube, TikTok, or Instagram):
 | --- | --- | --- |
 | **Local Videos & Clips** | Until deleted by you | Manual deletion or automated quota cleanup |
 | **Transcripts** | Tied to source video lifecycle | Automatically deleted when the source video is removed |
-| **AI Usage Logs (`ai.json`)** | 365 days | Automatically pruned |
-| **Application Logs** | 30 days | Rolling overwrite |
+| **AI usage and server logs** | Depends on host configuration | Check with the operator |
 | **Multi-User Account Data** | Until account removal | Deleted by instance administrator |
-| **Multi-User Audit Logs** | 90 days | Automatically pruned |
 
-**Full Erasure:** Because all data resides locally, deleting your local `data/` directory permanently removes all ClipGrid databases, transcripts, and logs from your system.
+Before removing data, check the configured storage paths, database and backups. Removing local files does not remove posts or copies held by providers. On a shared server, contact the operator for help with your account.
 
 ---
 
 ## Storage Quotas (Multi-User Instances)
 
-* Administrators can configure per-user storage limits (default: **50 GB**).
-* Users receive a warning at **80%** capacity, and new uploads/renders are paused at **100%**.
-* When enabled by an administrator, the oldest clips can be automatically archived once a quota limit is reached.
+Operators can set limits on uploads and storage. Check available space and retention settings before a long recording. Keep a separate copy of any clips you want to keep.
 
 ---
 
 ## Security Practices
 
-* **Encryption at Rest:** API keys and OAuth tokens are encrypted locally using Fernet (AES-256).
-* **Encryption in Transit:** HTTPS is enforced for all outbound API requests.
+* Protect credentials with host access controls and encrypted storage. Use HTTPS for shared instances and remote services.
 * **Network Isolation:** The local server binds to `127.0.0.1` by default and is only exposed externally if explicitly configured.
-* **Authentication Hardening:** Multi-user mode enforces bcrypt password hashing, secure session cookies, and CSRF protection.
+* Multi-user mode uses salted password hashes and session cookies.
 * **Abuse Prevention:** Authentication endpoints apply per-IP and per-user rate limiting alongside strict input sanitization.
 
 ---
 
 ## Your Privacy Rights
 
-Because ClipGrid operates locally on your hardware, you have direct, immediate control over your data:
+On your own installation, you control local storage. On a shared instance, the operator handles requests involving server data.
 
 | Right | How to Exercise |
 | --- | --- |
-| **Access** | Inspect or copy your files directly from `data/`, `storage.db`, and `.env` at any time. |
-| **Rectification** | Edit clip boundaries, transcripts, and metadata directly within the ClipGrid UI. |
-| **Erasure** | Delete the `data/` directory on your machine, or delete your account in multi-user mode. |
-| **Portability** | Export your clips and associated metadata via **Library → Export**. |
+| **Access** | Review your clips in the Library. Contact the operator about stored account data. |
+| **Rectification** | Open a clip and select **Edit copy** to update its title or description. |
+| **Erasure** | Request account removal from your operator. Review external copies separately. |
+| **Portability** | Select **Download** in the Library to keep the rendered MP4. |
 | **Restriction** | Disable AI integrations, external platform connections, and update checks in Settings. |
 | **Objection** | ClipGrid performs no automated profiling or behavioral decision-making on your data. |
 
@@ -162,7 +155,7 @@ ClipGrid is not intended for or directed at children under the age of 13 (or und
 
 ## International Data Transfers
 
-* **Default Operation:** No cross-border data transfers occur during standard local usage.
+* Model downloads and update checks can contact services in other countries. The service receives connection information such as the requesting IP address.
 * **AI & Cloud Providers:** If you enable external AI providers, transcript text is processed in the server regions configured within your provider account.
 * **Social Platforms:** Publishing clips transmits data to the destination platform's servers in accordance with their privacy policies.
 * **No Central Infrastructure:** ClipGrid does not operate central cloud servers that store or route user data.
@@ -175,10 +168,10 @@ We do not sell, rent, or trade your data for advertising or marketing purposes. 
 
 | Service | Purpose | Data Shared | Privacy Policy |
 | --- | --- | --- | --- |
-| **OpenAI / Anthropic / Azure** | AI clip & text features (opt-in) | Transcript text only | [OpenAI](https://openai.com/policies/privacy-policy) · [Anthropic](https://www.anthropic.com/legal/privacy) · [Azure](https://privacy.microsoft.com/privacystatement) |
+| **OpenAI / Anthropic / Azure** | AI clip and text features | Prompt text and selected frames for vision requests | [OpenAI](https://openai.com/policies/privacy-policy) · [Anthropic](https://www.anthropic.com/legal/privacy) · [Azure](https://privacy.microsoft.com/privacystatement) |
 | **YouTube / TikTok / Instagram** | Direct video publishing (opt-in) | Video files & metadata | [YouTube](https://policies.google.com/privacy) · [TikTok](https://www.tiktok.com/legal/privacy-policy) · [Instagram](https://privacycenter.instagram.com/policy) |
-| **GitHub** | Application update checks (opt-out) | Current version string only | [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement) |
-| **Hugging Face** | Speech model downloads (opt-in) | None (direct file download) | [Hugging Face Privacy Policy](https://huggingface.co/privacy) |
+| **GitHub** | Application update checks (opt-out) | Release request and connection information | [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement) |
+| **Hugging Face** | Speech model downloads | Model request and connection information | [Hugging Face Privacy Policy](https://huggingface.co/privacy) |
 
 ---
 
@@ -221,7 +214,7 @@ We do not sell, rent, or trade your data for advertising or marketing purposes. 
 | **Data Minimization** | Only processes the specific files and text you explicitly provide. |
 | **Purpose Limitation** | Integrations perform only the exact functions you trigger. |
 | **Storage Limitation** | You dictate how long files are kept and when they are purged. |
-| **Integrity & Confidentiality** | Local encryption at rest, HTTPS in transit, and zero central operator access. |
+| **Integrity & Confidentiality** | The operator controls storage, permissions and transport configuration. |
 | **Accountability** | Fully open-source codebase — [inspect and audit the code](https://github.com/Aashish-po/clip-grid) anytime. |
 
 ---
@@ -236,8 +229,7 @@ We do not sell, rent, or trade your data for advertising or marketing purposes. 
 
 ### Contact & Requests
 
-* **General Privacy Questions:** Open a [GitHub Issue](https://github.com/Aashish-po/clip-grid/issues/new?template=privacy-request.yml) using the Privacy Request template.
-* **Data Inquiries:** Submit a GitHub Issue tagged with the `Privacy Request` label.
+* Use [GitHub Issues](https://github.com/Aashish-po/clip-grid/issues/new) for general questions. Keep personal information and private recordings out of public issues. Contact your instance operator privately about account data.
 * **Security Vulnerabilities:** Report privately via a [GitHub Security Advisory](https://github.com/Aashish-po/clip-grid/security/advisories/new) (refer to `SECURITY.md`).
 
 ---

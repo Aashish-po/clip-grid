@@ -23,7 +23,7 @@ Please **do not** disclose security vulnerabilities through public GitHub issues
 ### Submission Channels
 
 1. **GitHub Security Advisories (Preferred):** Navigate to the **Security** tab of the [ClipGrid repository](https://github.com/Aashish-po/clip-grid/security/advisories/new) and select **Report a vulnerability** to submit your findings privately.
-2. **Direct Email:** If you are unable to use GitHub's private reporting flow, email `security@clipgrid.example.com` with the subject line `[SECURITY] <brief summary>`.
+2. If private reporting is unavailable, ask a maintainer for a private channel. Keep technical details out of public issues.
 
 ### What to Include in Your Report
 

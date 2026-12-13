@@ -155,9 +155,9 @@ Admin privileges can **only** be granted via direct server CLI execution—never
 
 ## AI, Rights & Publishing Policies
 
-* **AI & Egress Ledger:** Administrators can manage providers and models under **Settings → AI** (or via `.env`). All outbound transcript excerpts and byte counts are logged locally in `egress_log`.
+* **AI & Egress Ledger:** Administrators can manage providers and models under **Settings → AI Provider & Models** (or via `.env`). All outbound transcript excerpts and byte counts are logged locally in `egress_log`.
 * **Rights & Autonomy Controls:** ClipGrid enforces content ownership tiers (`owned`, `authorized`, `unverified`) alongside autonomy levels (`L0` manual library-only up to `L3` full autopilot), daily posting caps, quiet hours, veto windows, and a global kill switch.
-* **Idempotent Publishing:** Automated decisions are recorded in `audit_log`, and outbound posts use idempotency keys plus `remote_handle` reconciliation to prevent duplicate uploads. Users link accounts under **Settings → Connected Apps** using Bring-Your-Own (BYO) developer apps.
+* **Idempotent Publishing:** Automated decisions are recorded in `audit_log`, and outbound posts use idempotency keys plus `remote_handle` reconciliation to prevent duplicate uploads. Users link accounts under **Settings → Connected Social Accounts** using Bring-Your-Own (BYO) developer apps.
 
 ---
 
@@ -290,9 +290,9 @@ When `CLIPGRID_ACCOUNTS=1` is enabled, open registration is available unless res
 
 ### Using an Existing Nginx or Traefik Proxy
 
-If another reverse proxy on the host already terminates TLS, omit `COMPOSE_PROFILES=own-https` so ClipGrid binds locally (`127.0.0.1:8090`), then route traffic using:
+For an existing reverse proxy, omit `COMPOSE_PROFILES=own-https`. Compose exposes `app:8090` to its network. For a host proxy, publish `127.0.0.1:8090:8090` under the app service’s `ports` first.
 
-* **Nginx:** `infra/nginx-clipgrid.conf`
+* **Nginx:** `infra/nginx-clipforge.conf`
 * **Traefik:** `infra/docker-compose.traefik.yml`
 
 ### Proxying Behind Cloudflare
@@ -344,7 +344,7 @@ CLIPGRID_ASR_TOKEN=replace-with-shared-secret
 * [ ] DNS `A` record points to the server's public IP
 * [ ] HTTPS active (Caddy `own-https` or external proxy + Cloudflare Full (Strict))
 * [ ] PostgreSQL running with a strong `POSTGRES_PASSWORD`
-* [ ] AI provider configured and verified in **Settings → AI**
+* [ ] AI provider configured and verified in **Settings → AI Provider & Models**
 * [ ] SMTP configured and tested (`CLIPGRID_VERIFY_EMAIL=1`)
 * [ ] Automated daily backups configured and test-restored
 * [ ] Initial administrator promoted via `python -m app.admin grant`

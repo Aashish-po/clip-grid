@@ -32,23 +32,30 @@ bash scripts/setup.sh
 
 ```
 
-1. **Start the backend server:**
+### Start the backend
 
 ```bash
+source .venv/bin/activate  # In Windows Git Bash use .venv/Scripts/activate
 python -m app.server
 
 ```
 
-1. **Install dependencies and start the frontend dev server:**
+### Start Vite in a second terminal
 
 ```bash
 cd ui
-npm install
+npm ci
 npm run dev
 
 ```
 
 ---
+
+## Update the documentation site
+
+Edit the original Markdown for repository pages or the corresponding `handbook/*.inc` fragment for a creator guide. The page list and home page live in `scripts/build_handbook.py`. The shared styles live in `handbook/site.css`.
+
+From the project root, install the documentation dependency with `python -m pip install markdown-it-py==4.3.0`. Run `python scripts/build_handbook.py` to regenerate `index.html` and `handbook/*.html`. Open `index.html` directly to preview the result. Include the generated pages with your changes. Run `python scripts/build_handbook.py --check` to check for stale pages and broken local links.
 
 ## Git & Code Conventions
 
