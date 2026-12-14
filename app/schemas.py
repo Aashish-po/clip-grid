@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import config
+
 
 class JobOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -43,7 +45,7 @@ class CreatorUpdate(BaseModel):
     autonomy: int | None = Field(default=None, ge=0, le=3)
     post_gap_min: int | None = Field(default=None, ge=5)
     post_min_score: float | None = Field(default=None, ge=0)
-    min_score: float | None = Field(default=None, ge=0, le=100)
+    min_score: float | None = Field(default=None, ge=config.CLIP_SCORE_FLOOR, le=100)
     lang: str | None = None
     template: str | None = None
     style: str | None = None

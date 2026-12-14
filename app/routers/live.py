@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, update
 
-from app import auth, creators, ctx, jobs, media
+from app import auth, config, creators, ctx, jobs, media
 from app import live as live_mod
 from app.db import engine, live_streams_table
 
@@ -110,7 +110,7 @@ class LiveAiSettingsRequest(BaseModel):
     )
     minScore: int | None = Field(
         default=None,
-        ge=0,
+        ge=config.CLIP_SCORE_FLOOR,
         le=100,
         validation_alias=AliasChoices("minScore", "min_score"),
     )

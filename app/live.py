@@ -798,7 +798,9 @@ class Session:
             return
         self.checks += 1
         self.tokens += int(tok)
-        threshold = 40.0 if must else float(st["min_score"])
+        threshold: float = config.CLIP_SCORE_FLOOR
+        if not must:
+            threshold = max(threshold, float(st["min_score"]))
         keep = [c for c in cands if float(c["score"]) >= threshold]
         verdict["transcript"] = max((float(c["score"]) for c in cands), default=0.0)
         if not keep:

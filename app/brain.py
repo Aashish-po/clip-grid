@@ -15,31 +15,14 @@ from numpy.typing import NDArray
 
 from . import ai, config, games, roman, usage
 
-
-def _fallback_fuse(
-    lz: float,
-    cz: float,
-    has_speech: bool = False,
-    laughter: bool = False,
-) -> float:
-    """Simple fusion when scoring module is unavailable."""
-    return 0.5 * lz + 0.5 * cz
-
-
 _sc_self_contained: (
     Callable[[float, float, Sequence[Mapping[str, Any]]], bool] | None
 ) = None
-_loud_zscore_mod: Callable[[NDArray[Any]], NDArray[Any]] | None = None
-_fuse: Callable[[float, float, bool, bool], float] = _fallback_fuse
 
 try:
-    from .scoring.fusion import fuse as _imported_fuse
-    from .scoring.normalize import loud_zscore as _imported_loud_zscore
     from .scoring.normalize import self_contained as _imported_self_contained
 
     _sc_self_contained = _imported_self_contained
-    _loud_zscore_mod = _imported_loud_zscore
-    _fuse = _imported_fuse
     _SCORING_AVAILABLE = True
 except ModuleNotFoundError:
     _SCORING_AVAILABLE = False
@@ -562,26 +545,10 @@ def find_clips(
         os.environ.get("CLIPGRID_SCORING", "").strip() in ("1", "true", "yes")
     )
 
-    duration_int = int(duration) + 1
-    loud = np.zeros(duration_int, dtype=float)
-    for w in words:
-        idx = int(float(w["s"]))
-        if idx < duration_int:
-            loud[idx] = max(loud[idx], float(w.get("loud", 0)))
-    if float(np.max(np.abs(loud))) < 0.1:
-        for ln in make_lines(words):
-            if ln.get("loud"):
-                for sec_idx in range(int(float(ln["s"])), int(float(ln["e"])) + 1):
-                    if sec_idx < duration_int:
-                        loud[sec_idx] = max(loud[sec_idx], 1.0)
-    loud_z = (
-        (_loud_zscore_mod(loud) if _loud_zscore_mod is not None else loud_zscore(loud))
-        if np.any(loud)
-        else np.zeros(duration_int, dtype=float)
-    )
-
     clips: list[dict[str, Any]] = []
     for c in sorted(found, key=lambda item: -_num(item.get("score"))):
+        if _num(c.get("score")) < config.CLIP_SCORE_FLOOR:
+            continue
         start, end = _snap(c, lines, words, min_len, max_len, duration)
         if end - start < min(min_len, duration) - 1:
             continue
@@ -593,12 +560,6 @@ def find_clips(
             and not _sc_self_contained(start, end, words)
         ):
             continue
-        lz = float(loud_z[int(start) : int(end)].max()) if len(loud_z) else 0.0
-        # VOD scoring has no chat signal; the live path (find_live_clips) does.
-        c_score = _fuse(lz, 0.0, True, False)
-        ai_score = _num(c.get("score"))
-        if ai_score:
-            c["score"] = round((ai_score * 0.5 + c_score * 0.5), 1)
         clips.append(_tidy(c, start, end, game))
         if len(clips) >= max_clips:
             break
@@ -642,6 +603,8 @@ def find_live_clips(
         (item for item in raw_items if isinstance(item, Mapping)),
         key=lambda item: -_num(item.get("score")),
     ):
+        if _num(c.get("score")) < config.CLIP_SCORE_FLOOR:
+            continue
         s, e = _snap(c, lines, words, min_len, max_len, now)
         if e - s < min_len - 1 or _overlaps(s, e, [*combined_existing, *clips]):
             continue

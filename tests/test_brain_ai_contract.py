@@ -161,6 +161,13 @@ class BrainAiContractTests(unittest.TestCase):
             ["A great play", "A bad fail", "Shocking moment"],
         )
 
+        candidates = [dict(c, score=s) for c, s in zip(clips, (39, 40, 60))]
+        with patch.object(brain, "ask_ai", return_value=(candidates, "test", 0)):
+            selected, _ = brain.find_clips(
+                words, db, duration, "Test video", "Uploader", 3, 3, 60, notes.append
+            )
+        self.assertEqual([c["score"] for c in selected], [40, 60])
+
 
 if __name__ == "__main__":
     unittest.main(argv=[__file__], verbosity=2)
