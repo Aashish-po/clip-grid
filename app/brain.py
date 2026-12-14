@@ -337,10 +337,23 @@ def ask_ai(
     if not config.ai_ready():
         raise RuntimeError("The AI is not set up on this server.")
     last: Exception | None = None
-    for model in ai.models():
+    if purpose.startswith("Caption "):
+        task = "captions"
+    elif purpose.startswith(("Video:", "Live")):
+        task = "scoring"
+    else:
+        task = "chat"
+    for index, model in enumerate(ai.models()):
         for attempt in range(TRIES):
             try:
-                out, sent, wrote = ai.call(model, prompt, schema or SCHEMA, timeout)
+                out, sent, wrote = ai.call(
+                    model,
+                    prompt,
+                    schema or SCHEMA,
+                    timeout,
+                    task=task,
+                    is_fallback=index > 0,
+                )
                 usage.record(sent, wrote, purpose)
                 ai.clear_problem()
                 return out, model, sent + wrote

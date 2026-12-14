@@ -8,6 +8,8 @@ export interface ModelUsageSummary {
   provider: string;
   model_id: string;
   requests: number;
+  failed_requests?: number;
+  fallback_requests?: number;
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number;
@@ -67,15 +69,14 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
   refreshKey = 0,
 }) => {
   const [selectedTask, setSelectedTask] = useState<UsageTaskFilter>("all");
-  const [manualRefreshCount, setManualRefreshCount] = useState<number>(0);
-  const requestSignature = `${selectedTask}:${refreshKey}:${manualRefreshCount}`;
+  const [revision, setRevision] = useState(0);
 
   const [fetchState, setFetchState] = useState<{
-    resolvedSignature: string;
+    task: UsageTaskFilter | null;
     rows: ModelUsageSummary[];
     error: string | null;
   }>({
-    resolvedSignature: "",
+    task: null,
     rows: [],
     error: null,
   });
@@ -85,39 +86,75 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
     const query =
       selectedTask === "all" ? "" : `?task=${encodeURIComponent(selectedTask)}`;
 
-    apiFetch<UsageApiResponse>(`/api/ai/usage${query}`, {
-      signal: controller.signal,
-    })
-      .then((data) => {
-        const sorted = [...(data.usage ?? [])].sort(
+    let pending = false;
+    async function refresh() {
+      if (document.hidden || pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const data = await apiFetch<UsageApiResponse>(`/api/ai/usage${query}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (controller.signal.aborted) return;
+        if (
+          !Array.isArray(data?.usage) ||
+          data.usage.some(
+            (row) =>
+              typeof row?.provider !== "string" ||
+              typeof row.model_id !== "string" ||
+              [row.failed_requests, row.fallback_requests].some(
+                (count) => count !== undefined && !Number.isFinite(count),
+              ) ||
+              ![
+                row.requests,
+                row.input_tokens,
+                row.output_tokens,
+                row.cached_tokens,
+                row.avg_latency_ms,
+              ].every(Number.isFinite),
+          )
+        )
+          throw new Error("Invalid AI usage data. Try refreshing.");
+        const sorted = [...data.usage].sort(
           (a, b) =>
             b.input_tokens +
             b.output_tokens -
             (a.input_tokens + a.output_tokens),
         );
         setFetchState({
-          resolvedSignature: requestSignature,
+          task: selectedTask,
           rows: sorted,
           error: null,
         });
-      })
-      .catch((err: unknown) => {
-        if (err instanceof Error && err.name === "AbortError") return;
-        setFetchState({
-          resolvedSignature: requestSignature,
-          rows: [],
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setFetchState((previous) => ({
+          task: selectedTask,
+          rows: previous.task === selectedTask ? previous.rows : [],
           error:
             err instanceof Error
               ? err.message
               : "Unable to load AI usage metrics",
-        });
-      });
+        }));
+      } finally {
+        pending = false;
+      }
+    }
 
-    return () => controller.abort();
-  }, [selectedTask, requestSignature]);
+    void refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      controller.abort();
+    };
+  }, [selectedTask, refreshKey, revision]);
 
-  const loading = fetchState.resolvedSignature !== requestSignature;
-  const { rows, error } = fetchState;
+  const loading = fetchState.task !== selectedTask;
+  const { rows } = fetchState;
+  const error = loading ? null : fetchState.error;
+  const unavailable = error && rows.length === 0;
 
   const totals = useMemo(() => {
     let requests = 0;
@@ -175,11 +212,14 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
   }, [rows]);
 
   return (
-    <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+    <section
+      aria-busy={loading}
+      className="min-w-0 space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5"
+    >
       {/* Header & Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-zinc-100">
               AI Usage &amp; Latency Telemetry
             </h3>
@@ -188,8 +228,10 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Per-model token volume and upstream response latency. Prompt
-            contents and API keys are never recorded.
+            Latency is the average time per provider attempt over the last 30 days,
+            including failed attempts. Each retry or fallback counts as a separate
+            request, so one task can generate several requests. Prompt contents
+            and API keys are never recorded.
           </p>
         </div>
 
@@ -198,7 +240,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
           <div
             role="group"
             aria-label="Filter AI usage by task"
-            className="inline-flex h-8 items-stretch rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
+            className="inline-flex min-h-8 flex-wrap items-stretch rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5"
           >
             {TASK_FILTER_OPTIONS.map((option) => {
               const active = selectedTask === option.value;
@@ -208,7 +250,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setSelectedTask(option.value)}
-                  className={`flex h-full items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium leading-none transition ${
+                  className={`flex min-h-7 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium leading-none transition ${
                     active
                       ? "bg-indigo-600 text-white shadow-sm"
                       : "text-zinc-400 hover:text-zinc-200"
@@ -222,12 +264,12 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
 
           <button
             type="button"
-            onClick={() => setManualRefreshCount((c) => c + 1)}
+            onClick={() => setRevision((n) => n + 1)}
             disabled={loading}
             className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className={loading ? "animate-spin" : ""}>↻</span>
-            {loading ? "Refreshing..." : "Refresh"}
+            {loading ? "Refreshing..." : error ? "Retry" : "Refresh"}
           </button>
         </div>
       </div>
@@ -243,7 +285,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
       )}
 
       {/* Aggregate KPI Strip */}
-      {!error && (
+      {!loading && !unavailable && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <div className="rounded-lg border border-zinc-800/90 bg-zinc-950/60 p-3">
             <div className="text-[11px] font-medium text-zinc-400">
@@ -292,7 +334,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                 : formatLatency(totals.weightedAvgLatency).label}
             </div>
             <div className="mt-0.5 text-[11px] text-zinc-500">
-              End-to-end provider
+              Per provider attempt
             </div>
           </div>
 
@@ -313,7 +355,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
       )}
 
       {/* Per-Model Breakdown Table */}
-      {!loading && !error && rows.length === 0 ? (
+      {unavailable ? null : !loading && rows.length === 0 ? (
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 px-4 py-6 text-center text-xs text-zinc-400">
           {selectedTask === "all"
             ? "No AI calls recorded in the last 30 days. Run a clip scoring job or model test to populate usage metrics."
@@ -329,6 +371,12 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                 </th>
                 <th scope="col" className="px-3.5 py-2.5 text-right">
                   Requests
+                </th>
+                <th scope="col" className="px-3.5 py-2.5 text-right">
+                  Failed
+                </th>
+                <th scope="col" className="px-3.5 py-2.5 text-right">
+                  Fallbacks
                 </th>
                 <th scope="col" className="px-3.5 py-2.5 text-right">
                   Input
@@ -354,7 +402,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                       <td className="px-3.5 py-3">
                         <div className="h-3.5 w-36 rounded bg-zinc-800" />
                       </td>
-                      <td className="px-3.5 py-3 text-right">
+                      <td colSpan={3} className="px-3.5 py-3 text-right">
                         <div className="ml-auto h-3.5 w-10 rounded bg-zinc-800" />
                       </td>
                       <td className="px-3.5 py-3 text-right">
@@ -374,7 +422,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                       </td>
                     </tr>
                   ))
-                : rows.map((row, idx) => {
+                : rows.map((row) => {
                     const latency = formatLatency(row.avg_latency_ms);
                     const rowCost = estimateRowCostUsd({
                       provider: row.provider,
@@ -385,7 +433,7 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                     });
                     return (
                       <tr
-                        key={`${row.provider}:${row.model_id}:${idx}`}
+                        key={`${row.provider}:${row.model_id}`}
                         className="transition hover:bg-zinc-900/60"
                       >
                         <td className="px-3.5 py-2.5">
@@ -400,6 +448,12 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
                           {formatCompactNumber(row.requests)}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
+                          {row.failed_requests == null ? "—" : formatCompactNumber(row.failed_requests)}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
+                          {row.fallback_requests == null ? "—" : formatCompactNumber(row.fallback_requests)}
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
                           {formatCompactNumber(row.input_tokens)}
