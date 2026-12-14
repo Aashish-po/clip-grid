@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -13,6 +13,8 @@ from sqlalchemy.pool import StaticPool
 from app import ai, brain, config, ctx, db, usage
 from app import ai_telemetry as telemetry
 
+Provider = tuple[dict[str, object], Mock]
+
 
 @pytest.fixture
 def usage_record(monkeypatch: pytest.MonkeyPatch) -> Mock:
@@ -22,14 +24,14 @@ def usage_record(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 
 @pytest.fixture
-def provider(monkeypatch, usage_record):
+def provider(monkeypatch: pytest.MonkeyPatch, usage_record: Mock) -> Iterator[Provider]:
     # Share the isolated in-memory database with FastAPI's worker thread.
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
     telemetry.TelemetryBase.metadata.create_all(engine)
     monkeypatch.setattr(db, "engine", engine)
-    settings = {
+    settings: dict[str, object] = {
         "provider": "custom",
         "protocol": "openai_chat",
         "key": "",
@@ -67,7 +69,9 @@ def chat() -> httpx.Response:
     )
 
 
-def test_model_test_and_vision_are_scoped(provider, monkeypatch, usage_record: Mock):
+def test_model_test_and_vision_are_scoped(
+    provider: Provider, monkeypatch: pytest.MonkeyPatch, usage_record: Mock
+) -> None:
     _, post = provider
     post.return_value = chat()
     clock = Mock(side_effect=[1, 1.125, 2, 2.25])
@@ -100,7 +104,9 @@ def test_model_test_and_vision_are_scoped(provider, monkeypatch, usage_record: M
     usage_record.assert_not_called()
 
 
-def test_protocol_retry_and_model_fallback(provider, usage_record: Mock):
+def test_protocol_retry_and_model_fallback(
+    provider: Provider, usage_record: Mock
+) -> None:
     _, post = provider
     post.side_effect = [httpx.Response(400), httpx.Response(404), chat()]
     assert brain.ask_ai("private", purpose="Caption translation") == (["ok"], "b", 13)
@@ -247,7 +253,9 @@ def test_usage_route_attempts(provider, monkeypatch, accounts):
     ) == (6, 4, 2)
 
 
-def test_anthropic_cache_preserves_legacy_counts(provider, usage_record: Mock):
+def test_anthropic_cache_preserves_legacy_counts(
+    provider: Provider, usage_record: Mock
+) -> None:
     settings, post = provider
     settings["protocol"] = "anthropic"
     post.return_value = httpx.Response(
