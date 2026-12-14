@@ -440,23 +440,35 @@ def download_audio(
     on_progress: Callable[[float], Any] | None = None,
 ) -> Path:
     """Download the audio stream for url into job_dir and return the resulting file path."""
+    from yt_dlp.utils import DownloadError
 
     def hook(d: Mapping[str, Any]) -> None:
         total = d.get("total_bytes") or d.get("total_bytes_estimate")
         if on_progress and d.get("status") == "downloading" and total:
             on_progress(float(d.get("downloaded_bytes") or 0) / float(total))
 
-    with (
-        _youtube_guard(url),
-        _ydl(
-            {
-                "format": "ba[ext=m4a]/ba/worst",
-                "outtmpl": str(job_dir / "audio_src.%(ext)s"),
-                "progress_hooks": [hook],
-            }
-        ) as ydl,
-    ):
-        ydl.download([url])
+    opts = {
+        "format": "ba[ext=m4a]/ba/worst",
+        "outtmpl": str(job_dir / "audio_src.%(ext)s"),
+        "progress_hooks": [hook],
+    }
+    try:
+        with _youtube_guard(url), _ydl(opts) as ydl:
+            ydl.download([url])
+    except DownloadError as exc:
+        if "unable to download video data: HTTP Error 403" not in str(exc):
+            raise
+        # Refresh expired URLs and probe candidates before selecting a stream.
+        # A different format must never resume the first transfer's partial file.
+        retry_opts = {
+            **opts,
+            "check_formats": True,
+            "continuedl": False,
+            "outtmpl": str(job_dir / "audio_retry.%(ext)s"),
+        }
+        with _youtube_guard(url), _ydl(retry_opts) as ydl:
+            ydl.download([url])
+        return _biggest(job_dir, "audio_retry")
     return _biggest(job_dir, "audio_src")
 
 
