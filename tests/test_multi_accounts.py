@@ -2,13 +2,16 @@
 
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture
@@ -158,6 +161,23 @@ def test_instagram_choice(backend, monkeypatch):
     assert accounts.get("ig_1") is None
     with pytest.raises(ValueError):
         accounts.choose_instagram(state, "ig_1")
+
+
+def test_instagram_choice_referrer_policy(backend, monkeypatch):
+    monkeypatch.setattr(backend.config, "ACCOUNTS", False)
+    monkeypatch.setattr(
+        backend.auth, "local_user", lambda: SimpleNamespace(id="user_one")
+    )
+    monkeypatch.setattr(backend.auth, "throttle", lambda *args: None)
+    monkeypatch.setattr(
+        backend.accounts,
+        "connect_finish",
+        lambda *args: {"state": "choice", "choices": {"ig_1": "One", "ig_2": "Two"}},
+    )
+    with closing(TestClient(backend.app, base_url="http://localhost")) as client:
+        response = client.get("/oauth/instagram/callback?code=test&state=test")
+    assert response.status_code == 200 and "/oauth/instagram/choose" in response.text
+    assert response.headers.get_list("Referrer-Policy") == ["no-referrer"]
 
 
 def test_disconnect(backend):

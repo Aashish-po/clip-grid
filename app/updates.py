@@ -80,7 +80,7 @@ def current() -> str:
                 if len(parts) == 2 and parts[1] == ref:
                     return parts[0]
     except (OSError, IndexError, ValueError):
-        pass
+        return ""
     return ""
 
 

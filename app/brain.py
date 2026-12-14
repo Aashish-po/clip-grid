@@ -334,7 +334,7 @@ def ask_ai(
 ) -> tuple[Any, str, int]:
     """Try each model in order, with retries for rate limits and overloads (see retry_wait).
     Returns (the answer, the model that gave it, tokens used) and notes the tokens in the usage record."""
-    if not config.ai_ready():
+    if not ai.ready():
         raise RuntimeError("The AI is not set up on this server.")
     last: Exception | None = None
     if purpose.startswith("Caption "):

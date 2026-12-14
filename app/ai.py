@@ -29,6 +29,7 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy.orm import Session
 
 from . import ai_telemetry, config, ctx
 
@@ -1154,12 +1155,19 @@ _attempt: ContextVar[tuple[str, bool]] = ContextVar(
 )
 
 
+def _telemetry_session() -> Session:
+    from . import db
+
+    return Session(db.engine)
+
+
 def _provider_post(model: str, url: str, **kwargs: Any) -> httpx.Response:
     user = ctx.uid_or_none()
     if not user:
         return httpx.post(url, **kwargs)
     task, fallback = _attempt.get()
     with ai_telemetry.track_ai_call(
+        session_factory=_telemetry_session,
         user_id=user,
         task=task,
         provider=provider(),

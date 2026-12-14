@@ -465,10 +465,11 @@ class Gate:
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
                 h = message.setdefault("headers", [])
+                if not any(name.lower() == b"referrer-policy" for name, _ in h):
+                    h.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
                 h += [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"DENY"),
-                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
                     (b"content-security-policy", CSP.encode()),
                     (
                         b"permissions-policy",

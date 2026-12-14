@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -153,6 +153,7 @@ class AIRequestMetrics:
 @contextmanager
 def track_ai_call(
     *,
+    session_factory: Callable[[], Session],
     user_id: str,
     task: str,
     provider: str,
@@ -184,9 +185,7 @@ def track_ai_call(
     finally:
         metrics.latency_ms = round((time.perf_counter() - start) * 1000, 2)
         try:
-            from . import db
-
-            persist_ai_metrics(lambda: Session(db.engine), metrics)
+            persist_ai_metrics(session_factory, metrics)
         except Exception:  # noqa: BLE001 - preserve provider results and errors
             telemetry_logger.warning("AI telemetry unavailable")
         telemetry_logger.info(
@@ -210,12 +209,11 @@ def track_ai_call(
 
 
 def persist_ai_metrics(
-    session_factory: Any,
+    session_factory: Callable[[], Session],
     metrics: AIRequestMetrics,
 ) -> None:
     """
-    Writes a telemetry row using the provided session factory. The factory is
-    expected to return a context-managed SQLAlchemy session (sync or async).
+    Writes a telemetry row using a synchronous SQLAlchemy session.
     """
     try:
         with session_factory() as session:

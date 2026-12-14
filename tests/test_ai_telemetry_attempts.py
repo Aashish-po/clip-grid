@@ -40,7 +40,6 @@ def provider(monkeypatch: pytest.MonkeyPatch, usage_record: Mock) -> Iterator[Pr
     }
     monkeypatch.setattr(ai, "current", lambda: settings)
     monkeypatch.setattr(ai, "ready", lambda: True)
-    monkeypatch.setattr(config, "ai_ready", lambda: True)
     post = Mock()
     monkeypatch.setattr(httpx, "post", post)
     with ctx.as_user("first"):

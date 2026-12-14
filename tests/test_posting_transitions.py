@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from typing import Any
 from unittest import TestCase
 from unittest.mock import patch
@@ -94,8 +96,10 @@ def test_post_without_creator() -> None:
                     },
                 )
                 assert replay.json()["items"][0]["replayed"]
-            assert client.delete(delivery).status_code == 204
-            assert client.delete(delivery).status_code == 204
+            deleted = client.delete(delivery)
+            assert deleted.status_code == 204
+            repeated = client.delete(delivery)
+            assert repeated.status_code == 204
 
 
 def test_manual_batch() -> None:
@@ -241,7 +245,6 @@ def test_manual_destinations() -> None:
                 ) == (15 if later else 0)
             for delivery in deliveries:
                 posting._run_post(int(delivery["id"]))
-                posting._run_post(int(delivery["id"]))
 
         with engine.connect() as conn:
             rows = conn.execute(db.posts.select()).all()
@@ -258,7 +261,6 @@ def test_manual_destinations() -> None:
         with patch.object(time, "time", return_value=future.timestamp() + 1):
             for row in rows:
                 posting._run_post(row.id)
-                posting._run_post(row.id)
         for platform, adapter in [
             ("youtube", youtube),
             ("instagram", instagram),
@@ -268,6 +270,87 @@ def test_manual_destinations() -> None:
             assert [
                 call.args[0]["id"] for call in adapter.call_args_list
             ] == expected * 2
+
+
+def test_dispatch_serializes_each_account() -> None:
+    engine = sa.create_engine("sqlite://")
+    db.posts.create(engine)
+    started, release = Event(), Event()
+    workers: list[Thread] = []
+    uploads: list[int] = []
+
+    def queue(post_id: int, account: str) -> None:
+        with engine.begin() as conn:
+            conn.execute(
+                db.posts.insert().values(
+                    id=post_id,
+                    user_id="owner",
+                    job_id="job",
+                    clip_id=str(post_id),
+                    creator_id="",
+                    account_id=account,
+                    account_name=account,
+                    platform="youtube",
+                    idempotency_key=str(post_id),
+                    state=posting.SCHEDULED,
+                    scheduled_at=1,
+                    created_at=1,
+                    updated_at=1,
+                )
+            )
+
+    def upload(post_id: int) -> None:
+        uploads.append(post_id)
+        if post_id == 1:
+            started.set()
+            release.wait(10)
+
+    def worker(**kwargs: Any) -> Thread:
+        thread = Thread(**kwargs)
+        workers.append(thread)
+        return thread
+
+    # Advance the real dispatcher one scan at a time. Only the dispatcher touches SQLite.
+    def scans() -> Iterator[None]:
+        queue(1, "A")
+        yield
+        assert started.wait(5)
+        with engine.begin() as conn:
+            conn.execute(db.posts.update().values(state=posting.UPLOADING))
+        queue(2, "A")
+        queue(3, "B")
+        yield
+        assert len(workers) == 2
+        workers[1].join(5)
+        assert uploads == [1, 3] and workers[0].is_alive()
+        release.set()
+        workers[0].join(5)
+        with engine.begin() as conn:
+            conn.execute(
+                db.posts.update()
+                .where(db.posts.c.id != 2)
+                .values(state=posting.PUBLISHED)
+            )
+        yield
+
+    with (
+        patch.object(db, "engine", engine),
+        patch.object(accounts, "settings", return_value={"paused": False}),
+        patch.object(posting, "_run_post", upload),
+        patch.object(posting, "threading") as threads,
+        patch.object(posting, "_wake") as wake,
+    ):
+        threads.Thread.side_effect = worker
+        wake.wait.side_effect = scans()
+        try:
+            with TestCase().assertRaises(StopIteration):
+                posting._run()
+        finally:
+            release.set()
+            for thread in workers:
+                thread.join(5)
+            engine.dispose()
+        assert uploads == [1, 3, 2]
 
 
 def main() -> int:
@@ -283,6 +366,7 @@ def main() -> int:
     test_post_without_creator()
     test_manual_batch()
     test_manual_destinations()
+    test_dispatch_serializes_each_account()
     checks.append(("Manual batches keep 15 destinations independent", True))
     checks.append(("Standalone clips post once and keep their titles", True))
 

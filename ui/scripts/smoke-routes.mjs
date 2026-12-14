@@ -50,7 +50,8 @@ const redirectCases = [
 const unroutedPages = ["Autopilot"];
 const routedPages = [...new Set([...pageCases, ...redirectCases].map(([module]) => module).filter(Boolean))];
 const sourcePages = (await readdir(join(uiRoot, "src", "pages")))
-  .filter((name) => name.endsWith(".tsx")).map((name) => name.slice(0, -4)).sort();
+  .filter((name) => name.endsWith(".tsx") && !name.endsWith(".test.tsx"))
+  .map((name) => name.slice(0, -4)).sort();
 assert.deepEqual(sourcePages, [...routedPages, ...unroutedPages].sort(),
   "Every page module must have browser route coverage or an explicit reason to remain unrouted.");
 console.log(`PASS page inventory: ${routedPages.length} routed modules; legacy module retained: ${unroutedPages.join(", ")}`);
@@ -82,7 +83,12 @@ const sampleLook = {
 };
 const ai = { ready: false, has_key: false, provider: "custom", model: "", models: [], base_url: "", key_hint: "", providers: [{ id: "custom", label: "Custom", models: "" }] };
 const fixtures = {
-  "/api/status": { features: { discover: true, campaigns: true }, ai, speech: { en: { state: "ready" } }, styles: {}, layouts: {} },
+  "/api/status": {
+    user: { is_admin: true }, connect: { youtube: true, instagram: true, tiktok: true },
+    features: { discover: true, campaigns: true }, ai, speech: { en: { state: "ready" } }, styles: {}, layouts: {},
+  },
+  "/api/accounts": [],
+  "/api/ai/usage": { usage: [] },
   "/api/jobs": [], "/api/inbox": { clips: [] }, "/api/sync": { v: "1" },
   "/api/library": { clips: [], unaddressableCount: 0 },
   "/api/schedule": { items: [], nextCursor: null, capabilities: { platforms: [], accounts: [] } }, "/api/creators": [], "/api/ai": ai,
@@ -580,11 +586,12 @@ try {
   await clickButton("Approve", "article");
   await until("document.body.innerText.includes('Delivery approved and queued.')", "delivery approval");
   assert(mutations.some((item) => item.method === "POST" && item.path === "/api/schedule/delivery-review/approve"));
-  await clickButton("Schedule a clip");
-  await until("document.querySelector('#schedule-clip') !== null", "schedule form");
-  await evaluate("document.querySelector('[role=dialog] input[type=checkbox]').click()");
-  await clickButton("Schedule", "[role=dialog]");
-  await until("document.body.innerText.includes('Added 1 delivery to the Scheduler.')", "schedule creation");
+  await clickButton("Schedule clips");
+  await until("document.querySelector('[role=dialog] .sch-choices input[type=checkbox]') !== null", "schedule form");
+  await evaluate("document.querySelector('[role=dialog] .sch-choices input[type=checkbox]').click()");
+  await evaluate("document.querySelector('[role=dialog] fieldset fieldset input[type=checkbox]').click()");
+  await clickButton("Schedule (1)", "[role=dialog]");
+  await until("document.body.innerText.includes('1 new delivery.')", "schedule creation");
   const scheduleMutation = mutations.find((item) => item.path === "/api/schedule" && item.method === "POST");
   assert.equal(scheduleMutation?.body.jobId, "smoke-job");
   assert.equal(scheduleMutation?.body.clipId, "clip-one");
@@ -598,11 +605,11 @@ try {
     String(rescheduleTime.getDate()).padStart(2, "0"),
   ].join("-") + `T${String(rescheduleTime.getHours()).padStart(2, "0")}:${String(rescheduleTime.getMinutes()).padStart(2, "0")}`;
   await clickButton("Reschedule", "article");
-  await evaluate(`(() => { const input = document.querySelector('#schedule-time'); input.value = ${JSON.stringify(localScheduleTime)}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await fill("#schedule-time", localScheduleTime);
   await clickButton("Save time", "[role=dialog]");
   await until("document.body.innerText.includes('Delivery rescheduled.')", "delivery rescheduling");
   const rescheduleMutation = mutations.find((item) => item.path === "/api/schedule/delivery-one" && item.method === "PATCH");
-  assert.match(rescheduleMutation?.body.scheduledFor, /Z$/);
+  assert.equal(rescheduleMutation?.body.scheduledFor, new Date(localScheduleTime).toISOString());
   await clickButton("Cancel", "article");
   await until("document.body.innerText.includes('Scheduled delivery cancelled.')", "schedule cancellation");
   assert(mutations.some((item) => item.method === "DELETE" && item.path === "/api/schedule/delivery-one"));
