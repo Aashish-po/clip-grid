@@ -1,72 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, apiFetch } from "../lib/api";
-import {
-  approveSchedule,
-  cancelSchedule,
-  createSchedule,
-  fetchSchedule,
-  localDatetimeToISO,
-  rescheduleDelivery,
-  type Delivery,
-  type PublishingAccount,
-} from "../lib/schedule";
+import { useState } from "react";
+import type { Delivery } from "../lib/schedule";
+import { useScheduleData } from "./useScheduleData";
+import { displayDate, useScheduleActions } from "./useScheduleActions";
+import PublishingAccounts from "../components/PublishingAccounts";
+import { accountNames } from "../components/publishingAccountNames";
 import Dialog from "../components/Dialog";
+import {
+  CalendarClock,
+  Film,
+  List,
+  ListTree,
+  Plus,
+  Search,
+  Send,
+} from "lucide-react";
+import "../styles/scheduler.css";
 import { EmptyState, PageHeader } from "../components/ui";
 
-interface SchedulerClip {
-  id: string;
-  title?: string;
-  hook?: string;
-  status?: string;
-  rejected?: boolean;
-  version?: number;
-  score?: number;
-}
-
-interface SchedulerJob {
-  id: string;
-  title?: string;
-  creator?: string | null;
-  clips?: SchedulerClip[];
-}
-
-interface SchedulerCreator {
-  id: string;
-  post_min_score?: number;
-}
-
 type DeliveryView = "list" | "grouped";
-
-function defaultScheduleTime(): string {
-  const date = new Date(Date.now() + 60 * 60 * 1000);
-  date.setSeconds(0, 0);
-  const datePart = [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-  return `${datePart}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
-function displayDate(value: string | null): string {
-  if (!value) return "Needs review";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : date.toLocaleString(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-}
-
-function dateTimeInput(value: string | null): string {
-  const date = value ? new Date(value) : new Date(Date.now() + 60 * 60 * 1000);
-  if (Number.isNaN(date.getTime())) return defaultScheduleTime();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
 
 const STATE_LABELS: Record<Delivery["state"], string> = {
   pending_review: "Needs review",
@@ -81,319 +32,67 @@ const STATE_LABELS: Record<Delivery["state"], string> = {
 };
 
 export default function SchedulerPage() {
-  const [items, setItems] = useState<Delivery[]>([]);
-  const [accounts, setAccounts] = useState<PublishingAccount[]>([]);
-  const [jobs, setJobs] = useState<SchedulerJob[]>([]);
-  const [creators, setCreators] = useState<SchedulerCreator[]>([]);
   const [deliveryView, setDeliveryView] = useState<DeliveryView>("list");
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [actionError, setActionError] = useState("");
-  const [statusMessage, setStatusMessage] = useState("");
-  const [showDialog, setShowDialog] = useState(false);
-  const [rescheduling, setRescheduling] = useState<Delivery | null>(null);
-  const [jobId, setJobId] = useState("");
-  const [clipId, setClipId] = useState("");
-  const [accountIds, setAccountIds] = useState<string[]>([]);
-  const [scheduledFor, setScheduledFor] = useState(defaultScheduleTime);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const {
+    filter, setFilter, items, capabilities, jobs, creators, counts: totals, loading, loadError,
+    jobsError, creatorsError, retryJobs, retryCreators,
+    retry, refresh, expanded, hasMore, loadingMore, loadMore,
+  } = useScheduleData();
+  const {
+    readyClips, belowMinimumClips, selectedClips, choices,
+    actionLoading, actionError, statusMessage, showDialog, rescheduling,
+    openDialog, openRescheduleDialog, closeDialog,
+    approveItem, cancelItem, deleteClip, rejectBelowMinimum, submitSchedule,
+    clipSearch, setClipSearch, selection, setSelection, postNow, setPostNow,
+    accountIds, setAccountIds, scheduledFor, setScheduledFor,
+  } = useScheduleActions(jobs, creators, capabilities, refresh);
 
-  const loadData = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const [firstPage, currentJobs, currentCreators] = await Promise.all([
-        fetchSchedule(signal, 200),
-        apiFetch<SchedulerJob[]>("/api/jobs", { signal }),
-        apiFetch<SchedulerCreator[]>("/api/creators", { signal }),
-      ]);
-      const deliveries = [...firstPage.items];
-      let nextCursor = firstPage.nextCursor;
-      while (nextCursor) {
-        const page = await fetchSchedule(signal, 200, nextCursor);
-        deliveries.push(...page.items);
-        nextCursor = page.nextCursor;
-      }
-      setItems(deliveries);
-      setAccounts(firstPage.capabilities.accounts);
-      setJobs(currentJobs);
-      setCreators(currentCreators);
-      setLoadError("");
-    } catch (reason: unknown) {
-      if (!signal?.aborted) {
-        setLoadError(
-          reason instanceof Error
-            ? reason.message
-            : "Could not load the schedule.",
-        );
-      }
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    (async () => {
-      await loadData(controller.signal);
-    })();
-    const timer = window.setInterval(() => void loadData(), 15000);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-    };
-  }, [loadData]);
-
-  const readyClips = useMemo(
-    () =>
-      jobs.flatMap((job) =>
-        (job.clips ?? [])
-          .filter((clip) => clip.id && clip.status === "done" && !clip.rejected)
-          .map((clip) => ({
-            ...clip,
-            jobId: job.id,
-            jobTitle: job.title || job.id,
-          })),
-      ),
-    [jobs],
+  const titles = new Map(
+    readyClips.map((clip) => [clip.key, clip.title || clip.hook || clip.id]),
   );
-  const selectedClip = readyClips.find(
-    (clip) => clip.jobId === jobId && clip.id === clipId,
-  );
-  const availableAccounts = accounts.filter(
-    (account) => account.publishingAvailable,
-  );
-  const belowMinimumClips = useMemo(() => {
-    const creatorThresholds = new Map(
-      creators.map((creator) => [creator.id, creator.post_min_score ?? 75]),
-    );
-    return jobs.flatMap((job) => {
-      const threshold = creatorThresholds.get(job.creator ?? "") ?? 75;
-      return (job.clips ?? [])
-        .filter(
-          (clip) =>
-            clip.id &&
-            clip.status === "done" &&
-            !clip.rejected &&
-            Number(clip.score ?? 0) < threshold,
-        )
-        .map((clip) => ({
-          jobId: job.id,
-          clipId: clip.id,
-          title: clip.title || clip.hook || clip.id,
-        }));
-    });
-  }, [creators, jobs]);
-
-  const openDialog = () => {
-    const first = readyClips[0];
-    setRescheduling(null);
-    setJobId(first?.jobId ?? "");
-    setClipId(first?.id ?? "");
-    setAccountIds([]);
-    setScheduledFor(defaultScheduleTime());
-    setActionError("");
-    setShowDialog(true);
+  const names = accountNames(capabilities.accounts);
+  const platformNames = new Map(capabilities.platforms.map(({ id, label }) => [id, label]));
+  const destination = (item: Delivery) =>
+    `${names.get(item.accountId) || item.accountId} · ${platformNames.get(item.platform) || item.platform}`;
+  const priority = {
+    uploading: 0,
+    processing: 0,
+    pending_review: 1,
+    failed: 1,
+    scheduled: 2,
+    retry_wait: 2,
+    published: 3,
+    cancelled: 4,
+    deleted: 4,
   };
-
-  const openRescheduleDialog = (item: Delivery) => {
-    setRescheduling(item);
-    setScheduledFor(dateTimeInput(item.scheduledFor));
-    setActionError("");
-    setShowDialog(true);
-  };
-
-  const submitSchedule = async () => {
-    if (!rescheduling && (!selectedClip || !accountIds.length)) {
-      setActionError(
-        "Choose a ready clip and at least one publishing account.",
-      );
-      return;
-    }
-    setActionLoading(rescheduling ? "reschedule" : "create");
-    setActionError("");
-    setStatusMessage("");
-    try {
-      if (rescheduling) {
-        await rescheduleDelivery(
-          rescheduling.id,
-          localDatetimeToISO(scheduledFor),
-        );
-        setStatusMessage("Delivery rescheduled.");
-        setShowDialog(false);
-        setRescheduling(null);
-        await loadData();
-        return;
-      }
-      if (!selectedClip || !accountIds.length) {
-        throw new Error(
-          "Choose a ready clip and at least one publishing account.",
-        );
-      }
-      const response = await createSchedule({
-        jobId,
-        clipId,
-        expectedClipVersion: selectedClip.version ?? 0,
-        accountIds,
-        scheduledFor: localDatetimeToISO(scheduledFor),
-      });
-      const effectiveTime = response.items[0]?.scheduledFor;
-      const selectedTime = new Date(scheduledFor).getTime();
-      const effectiveTimestamp = effectiveTime
-        ? new Date(effectiveTime).getTime()
-        : NaN;
-      setStatusMessage(
-        Number.isFinite(effectiveTimestamp) &&
-          Math.abs(effectiveTimestamp - selectedTime) > 60_000
-          ? `Scheduled for ${displayDate(effectiveTime)}. Posting rules adjusted the requested time.`
-          : `Added ${response.createdCount} delivery${response.createdCount === 1 ? "" : "ies"} to the Scheduler.`,
-      );
-      setShowDialog(false);
-      await loadData();
-    } catch (reason: unknown) {
-      setActionError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not create the schedule.",
-      );
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const approveItem = async (item: Delivery) => {
-    setActionLoading(`approve:${item.id}`);
-    setActionError("");
-    setStatusMessage("");
-    try {
-      try {
-        await approveSchedule(item.id);
-      } catch (reason: unknown) {
-        const isLowScoreBlock =
-          reason instanceof ApiError &&
-          (reason.code === "LOW_SCORE_CONFIRMATION_REQUIRED" ||
-            (reason.code === "POLICY_BLOCKED" &&
-              typeof reason.meta === "object" &&
-              reason.meta !== null &&
-              "reason" in reason.meta &&
-              reason.meta.reason === "score below minimum"));
-        if (!isLowScoreBlock) {
-          throw reason;
-        }
-        if (
-          !window.confirm(
-            "This clip is below the minimum score. Do you want to post it anyway?",
-          )
-        ) {
-          setStatusMessage("Delivery was not approved.");
-          return;
-        }
-        await approveSchedule(item.id, true);
-      }
-      setStatusMessage("Delivery approved and queued.");
-      await loadData();
-    } catch (reason: unknown) {
-      setActionError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not approve this delivery.",
-      );
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const cancelItem = async (item: Delivery) => {
-    setActionLoading(item.id);
-    setActionError("");
-    setStatusMessage("");
-    try {
-      await cancelSchedule(item.id);
-      setStatusMessage("Scheduled delivery cancelled.");
-      await loadData();
-    } catch (reason: unknown) {
-      setActionError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not cancel this delivery.",
-      );
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const deleteClip = async (item: Delivery) => {
-    if (
-      !window.confirm(
-        `Permanently delete ${item.clipId} from the Library and remove it from review for all accounts? The original video will stay.`,
+  const query = search.trim().toLowerCase();
+  const titleFor = (item: Delivery) =>
+    titles.get(JSON.stringify([item.jobId, item.clipId])) ||
+    `Clip ${item.clipId}`;
+  const matches = query
+    ? items.filter((item) =>
+        `${titleFor(item)} ${names.get(item.accountId) || item.accountId} ${item.platform}`
+          .toLowerCase()
+          .includes(query),
       )
-    ) {
-      return;
-    }
-    setActionLoading(`delete:${item.id}`);
-    setActionError("");
-    setStatusMessage("");
-    try {
-      await apiFetch(
-        `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}`,
-        { method: "DELETE" },
-      );
-      setStatusMessage(
-        "Clip deleted from the Library and removed from review.",
-      );
-      await loadData();
-    } catch (reason: unknown) {
-      setActionError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not delete this clip.",
-      );
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const rejectBelowMinimum = async () => {
-    if (!belowMinimumClips.length || actionLoading) return;
-    const confirmed = window.confirm(
-      `Reject ${belowMinimumClips.length} clip${belowMinimumClips.length === 1 ? "" : "s"} below the minimum score? Clips scoring at or above their creator's minimum will not be changed.`,
-    );
-    if (!confirmed) return;
-
-    setActionLoading("reject-below-minimum");
-    setActionError("");
-    setStatusMessage("");
-    let rejectedCount = 0;
-    const failures: string[] = [];
-    for (const clip of belowMinimumClips) {
-      try {
-        await apiFetch(
-          `/api/jobs/${encodeURIComponent(clip.jobId)}/clips/${encodeURIComponent(clip.clipId)}/reject`,
-          {
-            method: "POST",
-            body: JSON.stringify({}),
-          },
-        );
-        rejectedCount += 1;
-      } catch (reason: unknown) {
-        failures.push(
-          `${clip.title}: ${reason instanceof Error ? reason.message : "Could not reject this clip."}`,
-        );
-      }
-    }
-    setStatusMessage(
-      `Rejected ${rejectedCount} below-minimum clip${rejectedCount === 1 ? "" : "s"}.`,
-    );
-    if (failures.length) {
-      setActionError(failures.join(" "));
-    }
-    await loadData();
-    setActionLoading(null);
-  };
-
-  const sortedItems = [...items].sort((a, b) => {
-    if (!a.scheduledFor) return b.scheduledFor ? 1 : a.id.localeCompare(b.id);
-    if (!b.scheduledFor) return -1;
-    return a.scheduledFor.localeCompare(b.scheduledFor);
-  });
+    : items;
+  const counts = totals ?? items.reduce<Record<string, number>>((result, item) => {
+    result[item.state] = (result[item.state] ?? 0) + 1;
+    return result;
+  }, {});
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const sortedItems = matches
+    .filter((item) => !filter || item.state === filter)
+    .sort((a, b) => {
+      const difference = priority[a.state] - priority[b.state];
+      if (difference) return difference;
+      if (a.publishedAt && b.publishedAt)
+        return b.publishedAt.localeCompare(a.publishedAt);
+      if (!a.scheduledFor) return b.scheduledFor ? 1 : a.id.localeCompare(b.id);
+      if (!b.scheduledFor) return -1;
+      return a.scheduledFor.localeCompare(b.scheduledFor);
+    });
   const groupedItems = sortedItems.reduce<Record<string, Delivery[]>>(
     (groups, item) => {
       (groups[item.state] ??= []).push(item);
@@ -410,24 +109,31 @@ export default function SchedulerPage() {
         }));
 
   return (
-    <div className="page">
+    <div className="page scheduler-page">
       <PageHeader
         title="Scheduler"
-        subtitle="Choose a clip, destination, and time. Posting rules still apply."
+        subtitle={`Plan posts and review deliveries. Times shown in ${Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " ")}.`}
         actions={
-          <div className="row gap-2">
+          <div className="sch-actions">
+            {belowMinimumClips.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!belowMinimumClips.length || actionLoading !== null}
+                onClick={() => void rejectBelowMinimum()}
+              >
+                {actionLoading === "reject-below-minimum"
+                  ? "Rejecting…"
+                  : `Reject below minimum (${belowMinimumClips.length})`}
+              </button>
+            )}
             <button
               type="button"
-              className="btn-secondary"
-              disabled={!belowMinimumClips.length || actionLoading !== null}
-              onClick={() => void rejectBelowMinimum()}
+              className="btn-primary"
+              disabled={!!actionLoading}
+              onClick={openDialog}
             >
-              {actionLoading === "reject-below-minimum"
-                ? "Rejecting…"
-                : `Reject below minimum (${belowMinimumClips.length})`}
-            </button>
-            <button type="button" className="btn-primary" onClick={openDialog}>
-              Schedule a clip
+              <Plus size={17} aria-hidden /> Schedule clips
             </button>
           </div>
         }
@@ -443,6 +149,18 @@ export default function SchedulerPage() {
           {statusMessage}
         </div>
       )}
+      {jobsError && (
+        <div className="notice error" role="alert">
+          Could not refresh clip titles and ready clips. {jobsError}{" "}
+          <button className="btn-secondary" type="button" onClick={retryJobs}>Retry clips</button>
+        </div>
+      )}
+      {creatorsError && (
+        <div className="notice error" role="alert">
+          Could not refresh creator score settings. Bulk rejection is paused. {creatorsError}{" "}
+          <button className="btn-secondary" type="button" onClick={retryCreators}>Retry creators</button>
+        </div>
+      )}
       {loadError && (
         <div className="notice error" role="alert">
           <p>
@@ -453,45 +171,68 @@ export default function SchedulerPage() {
           <button
             type="button"
             className="btn-secondary mt-2"
-            onClick={() => {
-              setLoading(true);
-              void loadData();
-            }}
+            onClick={retry}
           >
             Retry
           </button>
         </div>
       )}
 
-      <section className="card stack">
-        <div className="row-between gap-3">
-          <div>
-            <h2 className="card-title">Deliveries</h2>
-            <p className="small muted">
-              {items.length} deliveries · {belowMinimumClips.length} clips below
-              minimum
-            </p>
-          </div>
-          <div className="row gap-1" role="group" aria-label="Delivery layout">
+      <section className="card sch-board" aria-label="Deliveries">
+        <div className="sch-tabs" role="group" aria-label="Quick filters">
+          {(
+            ["", "pending_review", "scheduled", "published", "failed"] as const
+          ).map((state) => (
+            <button
+              key={state}
+              type="button"
+              aria-pressed={filter === state}
+              onClick={() => setFilter(state)}
+            >
+              {state ? STATE_LABELS[state] : "All deliveries"}{" "}
+              <span>{state ? (counts[state] ?? 0) : total}</span>
+            </button>
+          ))}
+        </div>
+        <div className="sch-toolbar">
+          <label className="sch-search">
+            <Search size={16} aria-hidden />
+            <input
+              type="search"
+              className="input"
+              aria-label="Search deliveries"
+              placeholder="Search clips, accounts or platforms"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          <select
+            className="input"
+            aria-label="Filter by status"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          >
+            <option value="">All statuses</option>
+            {Object.entries(STATE_LABELS).filter(([state]) => state !== "deleted").map(([state, label]) => (
+              <option key={state} value={state}>
+                {label} ({counts[state] ?? 0})
+              </option>
+            ))}
+          </select>
+          <div className="sch-switch" role="group" aria-label="Delivery layout">
             <button
               type="button"
-              className={
-                deliveryView === "list" ? "btn-primary" : "btn-secondary"
-              }
               aria-pressed={deliveryView === "list"}
               onClick={() => setDeliveryView("list")}
             >
-              List
+              <List size={16} aria-hidden /> List
             </button>
             <button
               type="button"
-              className={
-                deliveryView === "grouped" ? "btn-primary" : "btn-secondary"
-              }
               aria-pressed={deliveryView === "grouped"}
               onClick={() => setDeliveryView("grouped")}
             >
-              Group by status
+              <ListTree size={16} aria-hidden /> Group by status
             </button>
           </div>
         </div>
@@ -499,7 +240,7 @@ export default function SchedulerPage() {
           <p className="muted" role="status">
             Loading scheduled deliveries…
           </p>
-        ) : !items.length && !loadError ? (
+        ) : !items.length && !loadError && !filter && !query ? (
           <EmptyState
             title="Nothing scheduled yet"
             action={
@@ -508,53 +249,86 @@ export default function SchedulerPage() {
                 className="btn-primary"
                 onClick={openDialog}
               >
-                Schedule a clip
+                Schedule clips
               </button>
             }
           >
             Scheduled posts and their delivery status will appear here.
           </EmptyState>
+        ) : !sortedItems.length ? (
+          <div className="sch-empty">
+            <p>{hasMore ? "No matches in the deliveries loaded so far." : "No deliveries match these filters."}</p>
+            <button
+              className="btn-secondary"
+              type="button"
+              onClick={() => {
+                setFilter("");
+                setSearch("");
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
         ) : (
-          <div className="stack">
+          <div>
+            <div className="sch-columns" aria-hidden="true">
+              <span>Clip and destination</span>
+              <span>Status</span>
+              <span>Local time</span>
+              <span>Actions</span>
+            </div>
             {deliveryGroups.map(({ heading, deliveries }) => (
-              <section key={heading} className="stack tight">
+              <section key={heading}>
                 {deliveryView === "grouped" && (
-                  <h3 className="small font-medium">
+                  <h3 className="sch-heading">
                     {heading} · {deliveries.length}
                   </h3>
                 )}
                 {deliveries.map((item) => (
                   <article
                     key={item.id}
-                    className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line-soft py-3"
+                    aria-label={`${titleFor(item)} · ${destination(item)}`}
+                    className="sch-delivery"
+                    data-state={item.state}
                   >
-                    <div className="min-w-0">
-                      <p className="font-medium text-fg">
-                        {item.platform}{" "}
-                        <span className="muted">
-                          ·{" "}
-                          {jobs.find((job) => job.id === item.jobId)?.title ||
-                            item.jobId}
-                        </span>
-                      </p>
-                      <p className="small muted">
-                        Clip {item.clipId} · Account{" "}
-                        {accounts.find(
-                          (account) => account.id === item.accountId,
-                        )?.displayName || item.accountId}
-                      </p>
-                      <p className="small muted">
-                        {displayDate(item.scheduledFor)} ·{" "}
-                        {STATE_LABELS[item.state] || item.state}
-                      </p>
-                      {(item.state === "pending_review" ||
-                        item.state === "failed") && (
-                        <p className="small text-danger">
-                          {item.decision.message}
+                    <div className="sch-clip">
+                      <span className="sch-film">
+                        <Film size={19} aria-hidden />
+                      </span>
+                      <div>
+                        <p className="font-medium text-fg wrap-break-word">
+                          {titleFor(item)}
                         </p>
-                      )}
+                        <p className="small muted wrap-break-word">
+                          {destination(item)}
+                        </p>
+                        {(item.state === "pending_review" ||
+                          item.state === "failed") && (
+                          <p className="small sch-reason">
+                            {item.decision.message === "posting too soon"
+                              ? "Approve to post without the automatic wait."
+                              : item.decision.message}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <div className="row gap-2">
+                    <span className="sch-status">
+                      {STATE_LABELS[item.state]}
+                    </span>
+                    <span className="sch-time small muted tabular-nums">
+                      {item.publishedAt || item.scheduledFor ? (
+                        <time
+                          dateTime={
+                            item.publishedAt || item.scheduledFor || undefined
+                          }
+                        >
+                          {displayDate(item.publishedAt || item.scheduledFor)}
+                        </time>
+                      ) : (
+                        "No time set"
+                      )}
+                    </span>
+                    <div className="sch-actions">
                       {item.state === "pending_review" && (
                         <>
                           <button
@@ -591,7 +365,7 @@ export default function SchedulerPage() {
                           <button
                             type="button"
                             className="btn-secondary"
-                            disabled={actionLoading === item.id}
+                            disabled={!!actionLoading}
                             onClick={() => void cancelItem(item)}
                           >
                             {actionLoading === item.id
@@ -607,23 +381,43 @@ export default function SchedulerPage() {
             ))}
           </div>
         )}
+        {(hasMore || expanded) && (
+          <div className="sch-toolbar">
+            <p className="small muted" role="status">
+              {hasMore && <>Search covers the {items.length} deliveries loaded so far. </>}
+              {expanded && "Live updates paused while browsing history."}
+            </p>
+            {hasMore && (
+              <button type="button" className="btn-secondary" disabled={loadingMore} onClick={loadMore}>
+                {loadingMore ? "Loading…" : "Load more deliveries"}
+              </button>
+            )}
+            {expanded && (
+              <button type="button" className="btn-secondary" onClick={refresh}>Resume live updates</button>
+            )}
+          </div>
+        )}
       </section>
 
       {showDialog && (
         <Dialog
-          title={rescheduling ? "Reschedule delivery" : "Schedule a clip"}
+          title={rescheduling ? "Reschedule delivery" : "Schedule clips"}
           description={
             rescheduling
-              ? "Choose a new time in your local timezone. Posting rules still apply."
-              : "Pick a ready clip, connected publishing accounts, and a time in your local timezone."
+              ? `${destination(rescheduling)}. Choose a new time in your local timezone. Posting rules still apply.`
+              : "Each clip goes to every checked account. Daily limits and review rules still apply."
           }
           cancelLabel="Cancel"
-          confirmLabel={rescheduling ? "Save time" : "Schedule"}
+          confirmDisabled={
+            !rescheduling && (!selectedClips.length || !accountIds.length)
+          }
+          confirmLabel={
+            rescheduling
+              ? "Save time"
+              : `${postNow ? "Post now" : "Schedule"} (${selectedClips.length * accountIds.length})`
+          }
           busy={actionLoading === "create" || actionLoading === "reschedule"}
-          onCancel={() => {
-            setShowDialog(false);
-            setRescheduling(null);
-          }}
+          onCancel={closeDialog}
           onConfirm={() => void submitSchedule()}
         >
           {rescheduling ? (
@@ -644,78 +438,78 @@ export default function SchedulerPage() {
             <p className="muted">There are no ready clips to schedule.</p>
           ) : (
             <>
-              <div>
-                <label htmlFor="schedule-clip" className="block small mb-1">
-                  Ready clip
-                </label>
-                <select
-                  id="schedule-clip"
-                  className="input"
-                  value={selectedClip ? JSON.stringify([jobId, clipId]) : ""}
-                  onChange={(event) => {
-                    const selected = readyClips.find(
-                      (clip) =>
-                        JSON.stringify([clip.jobId, clip.id]) ===
-                        event.target.value,
-                    );
-                    if (selected) {
-                      setJobId(selected.jobId);
-                      setClipId(selected.id);
-                    }
-                  }}
-                >
-                  {readyClips.map((clip) => (
-                    <option
-                      key={`${clip.jobId}:${clip.id}`}
-                      value={JSON.stringify([clip.jobId, clip.id])}
-                    >
-                      {clip.title || clip.hook || "Untitled clip"} ·{" "}
-                      {clip.jobTitle}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <fieldset className="stack tight">
+              <fieldset disabled={!!actionLoading} className="min-w-0">
                 <legend className="small font-medium">
-                  Publishing accounts
+                  Ready clips · {selectedClips.length} selected
                 </legend>
-                {accounts.map((account) => (
-                  <label key={account.id} className="row gap-2">
-                    <input
-                      type="checkbox"
-                      checked={accountIds.includes(account.id)}
-                      disabled={!account.publishingAvailable}
-                      onChange={() =>
-                        setAccountIds((previous) =>
-                          previous.includes(account.id)
-                            ? previous.filter((id) => id !== account.id)
-                            : [...previous, account.id],
-                        )
-                      }
-                    />
-                    <span>
-                      {account.displayName}{" "}
-                      <span className="muted">({account.platform})</span>
-                      {!account.publishingAvailable && account.reason && (
-                        <span className="block small muted">
-                          {account.reason}
+                <input
+                  type="search"
+                  className="input"
+                  aria-label="Search ready clips"
+                  placeholder="Find a clip or source video"
+                  value={clipSearch}
+                  onChange={(event) => setClipSearch(event.target.value)}
+                />
+                <div className="sch-choices">
+                  {!choices.length && (
+                    <p className="small muted">No matching clips.</p>
+                  )}
+                  {choices.map((clip) => (
+                    <label
+                      key={clip.key}
+                      className="row gap-3 py-2 border-b border-line-soft cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selection.includes(clip.key)}
+                        onChange={(event) =>
+                          setSelection(
+                            event.target.checked
+                              ? [...selection, clip.key]
+                              : selection.filter((key) => key !== clip.key),
+                          )
+                        }
+                      />
+                      <span className="min-w-0 wrap-break-word">
+                        {clip.title || clip.hook || clip.id}
+                        <span className="block small muted truncate">
+                          {clip.jobTitle}
                         </span>
-                      )}
-                    </span>
-                  </label>
-                ))}
-                {!accounts.length && (
-                  <p className="small muted">
-                    Connect a publishing account in Settings first.
-                  </p>
-                )}
-                {accounts.length > 0 && availableAccounts.length === 0 && (
-                  <p className="small text-danger">
-                    No connected accounts are ready to publish.
-                  </p>
-                )}
+                      </span>
+                    </label>
+                  ))}
+                </div>
               </fieldset>
-              <div>
+              <PublishingAccounts
+                capabilities={capabilities}
+                selected={accountIds}
+                clipCount={selectedClips.length}
+                disabled={!!actionLoading}
+                onChange={setAccountIds}
+              />
+              <div
+                className="sch-switch"
+                role="group"
+                aria-label="Posting time"
+              >
+                <button
+                  type="button"
+                  disabled={!!actionLoading}
+                  aria-pressed={!postNow}
+                  onClick={() => setPostNow(false)}
+                >
+                  <CalendarClock size={16} aria-hidden /> Schedule later
+                </button>
+                <button
+                  type="button"
+                  disabled={!!actionLoading}
+                  aria-pressed={postNow}
+                  onClick={() => setPostNow(true)}
+                >
+                  <Send size={16} aria-hidden /> Post now
+                </button>
+              </div>
+              <div hidden={postNow}>
                 <label htmlFor="schedule-time" className="block small mb-1">
                   Local date and time
                 </label>
@@ -729,6 +523,11 @@ export default function SchedulerPage() {
                 />
               </div>
             </>
+          )}
+          {statusMessage && actionError && (
+            <p className="small" role="status">
+              {statusMessage}
+            </p>
           )}
           {actionError && (
             <p className="small text-danger" role="alert">

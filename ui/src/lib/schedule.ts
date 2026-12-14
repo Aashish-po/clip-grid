@@ -45,6 +45,7 @@ export interface ScheduleCapabilities {
 export interface ScheduleResponse {
   items: Delivery[];
   nextCursor: string | null;
+  counts?: Record<string, number>;
   capabilities: ScheduleCapabilities;
 }
 
@@ -60,8 +61,11 @@ export async function fetchSchedule(
   signal?: AbortSignal,
   limit = 100,
   cursor?: string,
+  options?: { view: "priority"; state?: string },
 ): Promise<ScheduleResponse> {
   const query = new URLSearchParams({ limit: String(limit) });
+  if (options) query.set("view", options.view);
+  if (options?.state) query.set("state", options.state);
   if (cursor) query.set("cursor", cursor);
   return apiFetch<ScheduleResponse>(`/api/schedule?${query}`, { signal });
 }
