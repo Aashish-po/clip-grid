@@ -6,15 +6,19 @@ Usage: test_posting_transitions.py <base url>
 from __future__ import annotations
 
 import sys
+import time
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from tempfile import TemporaryDirectory
+from typing import Any
+from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from app import accounts, ctx, db, jobs, server
+from app import accounts, creators, ctx, db, jobs, posting, server
 
 
 def test_post_without_creator() -> None:
@@ -66,6 +70,204 @@ def test_post_without_creator() -> None:
             posts = clip["posts"]
             assert isinstance(posts, dict)
             assert posts[str(row.id)]["state"] == state
+            delivery = f"/api/schedule/{row.id}"
+            if state == "pending_review":
+                blocked = client.post(f"{delivery}/approve", json={})
+                assert blocked.json()["code"] == "LOW_SCORE_CONFIRMATION_REQUIRED"
+                approved = client.post(
+                    f"{delivery}/approve", json={"allowBelowMinimum": True}
+                )
+                assert approved.json()["state"] == "scheduled"
+            else:
+                future = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+                moved = client.patch(delivery, json={"scheduledFor": future})
+                assert datetime.fromisoformat(
+                    moved.json()["scheduledFor"]
+                ) == datetime.fromisoformat(future)
+                replay = client.post(
+                    "/api/schedule",
+                    json={
+                        **body,
+                        "jobId": "test-job",
+                        "clipId": clip["id"],
+                        "scheduledFor": future,
+                    },
+                )
+                assert replay.json()["items"][0]["replayed"]
+            assert client.delete(delivery).status_code == 204
+            assert client.delete(delivery).status_code == 204
+
+
+def test_manual_batch() -> None:
+    engine = sa.create_engine("sqlite://")
+    db.posts.create(engine)
+    account = {
+        "id": "test",
+        "name": "Test",
+        "platform": "youtube",
+        "access_token": "fake",
+        "refresh_token": "fake",
+    }
+    clips = [
+        {"id": str(i), "status": "done", "score": 99, "file": "test.mp4"}
+        for i in range(4)
+    ]
+    job = {"id": "batch", "dir": ".", "clips": clips}
+    with (
+        ctx.as_user("batch-owner"),
+        patch.object(db, "engine", engine),
+        patch.object(accounts, "get", return_value=account),
+        patch.object(accounts, "settings", return_value={"paused": False}),
+        patch.object(accounts, "youtube_upload", return_value=("fake", "")) as upload,
+        patch.object(
+            creators, "get", return_value=dict(creators.DEFAULTS, daily_cap=2)
+        ),
+        patch.object(creators, "log"),
+        patch.object(jobs, "get", return_value=job),
+        patch.object(jobs, "save"),
+    ):
+        for clip in clips[:2]:
+            result = posting.enqueue_with_results(job, clip, ["test"], now=True)[0]
+            assert result["state"] == posting.SCHEDULED
+            posting._run_post(result["id"])
+            posting._run_post(result["id"])
+            if clip is clips[0]:
+                auto = posting.enqueue_with_results(job, clips[2], ["test"])[0]
+                assert auto["decisionReason"] == "posting too soon"
+        assert upload.call_count == 2
+        capped = posting.enqueue_with_results(job, clips[3], ["test"], now=True)[0]
+        assert capped["decisionReason"] == "daily cap reached"
+
+
+def test_manual_destinations() -> None:
+    engine = sa.create_engine(
+        "sqlite://",
+        poolclass=sa.pool.StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    db.posts.create(engine)
+    destinations = {
+        f"{platform}-{i}": {
+            "id": f"{platform}-{i}",
+            "platform": platform,
+            "name": "Shared label",
+            "token": "fake",
+            "access_token": "fake",
+            "refresh_token": "fake",
+        }
+        for platform in ("instagram", "youtube", "tiktok")
+        for i in range(5)
+    }
+    ids = list(destinations)
+    destinations["extra"] = dict(destinations[ids[0]], id="extra")
+    destinations["expired"] = dict(
+        destinations[ids[0]], id="expired", status="needs_reauth"
+    )
+    clips: list[dict[str, Any]] = [
+        {"id": cid, "version": 2, "score": 99, "status": "done", "file": "clip.mp4"}
+        for cid in ("immediate", "later")
+    ]
+    with (
+        TemporaryDirectory() as folder,
+        ctx.as_user("batch-owner"),
+        patch.object(db, "engine", engine),
+        patch.object(accounts, "_all", return_value=list(destinations.values())),
+        patch.object(accounts, "settings", return_value={}),
+        patch.object(accounts, "youtube_upload", return_value=("yt", "")) as youtube,
+        patch.object(
+            accounts, "instagram_upload", return_value=("ig", "")
+        ) as instagram,
+        patch.object(accounts, "tiktok_upload", return_value=("tt", "")) as tiktok,
+        patch.object(creators, "get", return_value=None),
+        patch.object(creators, "log"),
+        patch.dict(jobs._jobs),
+        closing(TestClient(server.fastapi_app)) as client,
+    ):
+        job: dict[str, Any] = {
+            "id": "many-accounts",
+            "user": ctx.uid(),
+            "dir": folder,
+            "clips": clips,
+        }
+        jobs._jobs[job["id"]] = job
+        future = datetime.now(UTC) + timedelta(days=1)
+        for invalid in (
+            [*ids, "extra"],
+            [*ids[:5], "extra"],
+            [ids[0], ids[0]],
+            [ids[0], "missing"],
+            [ids[0], "expired"],
+        ):
+            with TestCase().assertRaises(posting.InvalidSelection):
+                posting.enqueue(job, clips[0], invalid, now=True)
+            with TestCase().assertRaises(posting.InvalidSelection):
+                posting.enqueue(
+                    job, clips[1], invalid, scheduled_for=future.timestamp()
+                )
+        with engine.connect() as conn:
+            assert conn.execute(db.posts.select()).first() is None
+
+        for clip in clips:
+            later = clip["id"] == "later"
+            url = f"/api/jobs/{job['id']}/clips/{clip['id']}/post"
+            body = {"accountIds": ids, "expectedClipVersion": 2}
+            if later:
+                url = "/api/schedule"
+                body.update(
+                    jobId=job["id"], clipId="later", scheduledFor=future.isoformat()
+                )
+            for invalid in ([*ids[:5], "extra"], [*ids, "extra"]):
+                rejected = client.post(url, json={**body, "accountIds": invalid})
+                assert rejected.status_code == 422, rejected.text
+                assert rejected.json()["code"] == "INVALID_ACCOUNTS"
+            first = client.post(url, json=body)
+            assert first.status_code == (201 if later else 202), first.text
+            assert first.json()["createdCount"] == 15
+            key = "items" if later else "deliveries"
+            deliveries = first.json()[key]
+            assert [item["accountId"] for item in deliveries] == ids
+            assert set(clip["posts"]) == {item["id"] for item in deliveries}
+            retry = client.post(url, json={**body, "accountIds": ids[::-1]})
+            assert retry.status_code == 200 and retry.json()["replayedCount"] == 15
+            assert [d["id"] for d in retry.json()[key]] == [
+                d["id"] for d in deliveries[::-1]
+            ]
+            with ctx.as_user("other-owner"):
+                with TestCase().assertRaises(posting.InvalidSelection):
+                    posting.enqueue(job, clip, ids, now=True)
+                posting._run_post(int(deliveries[0]["id"]))
+                assert sum(
+                    mock.call_count for mock in (youtube, instagram, tiktok)
+                ) == (15 if later else 0)
+            for delivery in deliveries:
+                posting._run_post(int(delivery["id"]))
+                posting._run_post(int(delivery["id"]))
+
+        with engine.connect() as conn:
+            rows = conn.execute(db.posts.select()).all()
+        assert len(rows) == len({row.idempotency_key for row in rows}) == 30
+        for row in rows:
+            assert row.manual and row.user_id == ctx.uid()
+            if row.clip_id == "later":
+                assert (
+                    row.state == posting.SCHEDULED
+                    and row.scheduled_at == future.timestamp()
+                )
+            else:
+                assert row.state == posting.PUBLISHED
+        with patch.object(time, "time", return_value=future.timestamp() + 1):
+            for row in rows:
+                posting._run_post(row.id)
+                posting._run_post(row.id)
+        for platform, adapter in [
+            ("youtube", youtube),
+            ("instagram", instagram),
+            ("tiktok", tiktok),
+        ]:
+            expected = [f"{platform}-{i}" for i in range(5)]
+            assert [
+                call.args[0]["id"] for call in adapter.call_args_list
+            ] == expected * 2
 
 
 def main() -> int:
@@ -79,6 +281,9 @@ def main() -> int:
     checks = []
 
     test_post_without_creator()
+    test_manual_batch()
+    test_manual_destinations()
+    checks.append(("Manual batches keep 15 destinations independent", True))
     checks.append(("Standalone clips post once and keep their titles", True))
 
     with httpx.Client(base_url=base, timeout=60) as user:
