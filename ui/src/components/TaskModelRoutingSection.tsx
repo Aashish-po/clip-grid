@@ -102,8 +102,8 @@ export const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = (
 
   return (
     <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_20rem]">
           <h3 className="text-sm font-semibold text-zinc-100">
             Per-Task Model Routing &amp; Failover
           </h3>

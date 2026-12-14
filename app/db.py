@@ -277,6 +277,7 @@ posts = sa.Table(  # posting outbox with exactly-once guarantees
     sa.Column("attempt", sa.Integer, nullable=False, server_default="0"),
     sa.Column("error_class", sa.String(20)),  # transient | permanent
     sa.Column("decision_reason", sa.String(300), server_default=""),
+    sa.Column("manual", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("title", sa.String(200)),
     sa.Column("score", sa.Float, nullable=False, server_default="0"),
     sa.Column("views", sa.Integer),
@@ -360,6 +361,13 @@ def init() -> None:
     meta.create_all(engine)
     TelemetryBase.metadata.create_all(engine)
     _migrate_to(SCHEMA_VERSION)
+    if "manual" not in {c["name"] for c in sa.inspect(engine).get_columns("posts")}:
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "ALTER TABLE posts ADD COLUMN manual BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )
 
     insp = sa.inspect(engine)
     with engine.begin() as conn:

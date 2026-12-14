@@ -8,9 +8,11 @@ import json
 import logging
 import re
 import secrets
+import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -69,6 +71,7 @@ IG_GRAPH = "https://graph.facebook.com/v27.0"
 TT = "https://open.tiktokapis.com/v2"
 TT_SCOPES = "user.info.basic,video.publish"
 PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}
+MAX_ACCOUNTS_PER_PLATFORM = 5
 
 
 def _dir() -> Path:
@@ -253,21 +256,25 @@ def save_app(
 
 def _new_state(platform: str) -> str:
     state = secrets.token_urlsafe(16)
-    for k in [k for k, v in list(_states.items()) if time.time() - v[1] > 900]:
-        _states.pop(k, None)
-    _states[state] = (ctx.uid(), time.time(), platform)
+    with _lock:
+        for k in [k for k, v in list(_states.items()) if time.time() - v[1] > 900]:
+            _states.pop(k, None)
+            _instagram_choices.pop(k, None)
+        _states[state] = (ctx.uid(), time.time(), platform)
     return state
 
 
 def _take_state(state: str, platform: str) -> None:
-    got = _states.pop(state or "", None)
-    if (
-        not got
-        or got[0] != ctx.uid()
-        or got[2] != platform
-        or time.time() - got[1] > 900
-    ):
-        raise ValueError("This sign-in has expired. Press Connect again.")
+    with _lock:
+        got = _states.get(state)
+        if (
+            not got
+            or got[0] != ctx.uid()
+            or got[2] != platform
+            or time.time() - got[1] > 900
+        ):
+            raise ValueError("This sign-in has expired. Press Connect again.")
+        del _states[state]
 
 
 def connect_url(platform: str) -> str:
@@ -292,7 +299,7 @@ def connect_url(platform: str) -> str:
                 "response_type": "code",
                 "scope": YT_SCOPES,
                 "access_type": "offline",
-                "prompt": "consent",
+                "prompt": "select_account consent",
                 "state": state,
             }
         )
@@ -313,6 +320,7 @@ def connect_url(platform: str) -> str:
             "redirect_uri": redirect,
             "response_type": "code",
             "scope": TT_SCOPES,
+            "disable_auto_auth": "1",
             "state": state,
         }
     )
@@ -511,15 +519,69 @@ def list_accounts() -> list[dict[str, Any]]:
     ]
 
 
-def _put(acc: dict[str, Any]) -> None:
-    with _lock:
-        rest = [a for a in _all() if a["id"] != acc["id"]]
-        _write("accounts.json", rest + [acc])
+@contextmanager
+def _editing_accounts() -> Iterator[list[dict[str, Any]]]:
+    # Lock a stable file because the JSON itself is replaced on each write.
+    with _lock, (_dir() / "accounts.lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        path = _dir() / "accounts.json"
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            rows = []
+        except ValueError as exc:
+            raise ValueError(
+                "Could not read saved accounts. No changes were made."
+            ) from exc
+        if not isinstance(rows, list) or not all(isinstance(a, dict) for a in rows):
+            raise ValueError("Could not read saved accounts. No changes were made.")
+        yield rows
 
 
-def remove(aid: str) -> None:
-    with _lock:
-        _write("accounts.json", [a for a in _all() if a["id"] != aid])
+def _put(acc: dict[str, Any], *, previous: dict[str, Any] | None = None) -> None:
+    platform, aid = acc["platform"], acc["id"]
+    if platform not in PLATFORM_NAMES or not aid:
+        raise ValueError("Unknown publishing account.")
+    with _editing_accounts() as rows:
+        old = next((a for a in rows if a.get("id") == aid), None)
+        if previous is not None and old != previous:
+            # A refresh started before a disconnect or a newer sign-in.
+            return
+        if old is not None:
+            if old.get("platform") != platform:
+                raise ValueError("That account ID belongs to another platform.")
+            acc["added"] = old.get("added", acc["added"])
+            rows[rows.index(old)] = acc
+        else:
+            ids = {a.get("id") for a in rows if a.get("platform") == platform}
+            if len(ids) >= MAX_ACCOUNTS_PER_PLATFORM:
+                raise ValueError(
+                    f"You can connect up to {MAX_ACCOUNTS_PER_PLATFORM} {PLATFORM_NAMES[platform]} accounts. "
+                    "Disconnect one before adding another, or reconnect an existing account."
+                )
+            rows.append(acc)
+        _write("accounts.json", rows)
+
+
+def remove(aid: str) -> bool:
+    with _editing_accounts() as rows:
+        rest = [
+            a
+            for a in rows
+            if a.get("id") != aid or a.get("platform") not in PLATFORM_NAMES
+        ]
+        if len(rest) == len(rows):
+            return False
+        _write("accounts.json", rest)
+        return True
 
 
 def account_ready(acc: dict[str, Any] | None) -> tuple[bool, str]:
@@ -601,9 +663,10 @@ def _mark_needs_reauth(acc: dict[str, Any], platform: str) -> None:
     Persisted in the same locked write as the rest of the account record, so the
     reconnect prompt can be surfaced straight away.
     """
+    previous = acc.copy()
     acc["status"] = "needs_reauth"
     acc.pop("access_token", None)
-    _put(acc)
+    _put(acc, previous=previous)
 
 
 # ------------------------------------------------------------------ YouTube
@@ -644,7 +707,11 @@ def _youtube_finish(code: str) -> dict[str, Any]:
         raise ValueError(
             "That Google account has no YouTube channel. Create one on YouTube, then connect again."
         )
+    if len(ch["items"]) != 1 or ch.get("nextPageToken"):
+        raise ValueError("Choose a single channel in YouTube, then connect again.")
     item = ch["items"][0]
+    if not item.get("id"):
+        raise ValueError("YouTube did not return a channel ID.")
     acc: dict[str, Any] = {
         "id": f"yt_{item['id']}",
         "platform": "youtube",
@@ -702,13 +769,14 @@ def _yt_token(acc: dict[str, Any]) -> str:
             f"YouTube token refresh returned no access token: {r.text[:300]}",
             retryable=True,
         )
+    previous = acc.copy()
     acc.update(
         access_token=tok["access_token"],
         expires=time.time() + tok.get("expires_in", 3600) - 60,
     )
     # A successful refresh clears any previous needs_reauth flag.
     acc.pop("status", None)
-    _put(acc)
+    _put(acc, previous=previous)
     return str(acc["access_token"])
 
 
@@ -784,6 +852,19 @@ def youtube_views(acc: dict[str, Any], ids: list[str]) -> dict[str, int]:
 
 
 # ------------------------------------------------------------------ Instagram (Facebook Login for Business)
+_instagram_choices: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def choose_instagram(state: str, account: str) -> dict[str, Any]:
+    with _lock:
+        _take_state(state, "instagram_choice")
+        acc = _instagram_choices.pop(state, {}).get(account)
+    if not acc:
+        raise ValueError("Choose an Instagram account offered by Meta. Connect again.")
+    _put(acc)
+    return acc
+
+
 def _instagram_finish(code: str) -> dict[str, Any]:
     cid, secret = app_keys("instagram")
     short: dict[str, Any] = _check(
@@ -821,42 +902,40 @@ def _instagram_finish(code: str) -> dict[str, Any]:
             f"{IG_GRAPH}/me/accounts",
             params={
                 "fields": "id,name,access_token,instagram_business_account{id,username}",
+                "limit": 100,
             },
             headers={"Authorization": f"Bearer {user_token}"},
             timeout=30,
         ),
         "Finding the Instagram account",
     ).json()
-    linked: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    linked: dict[str, dict[str, Any]] = {}
     page_data = pages.get("data")
     for page in page_data if isinstance(page_data, list) else []:
         instagram = page.get("instagram_business_account")
         if isinstance(instagram, dict) and instagram.get("id"):
-            linked.append((page, instagram))
+            acc = _instagram_business_account(instagram, page, user_token)
+            linked.setdefault(acc["id"], acc)
     if not linked:
         raise ValueError(
             "No Instagram professional account is linked to a Facebook Page you can access. Link a Creator or Business account to a Page, then connect again."
         )
     if len(linked) > 1:
-        raise ValueError(
-            "More than one Instagram account is linked to your Facebook Pages. Limit the Meta configuration to the Page you want to connect, then try again."
-        )
-    page, instagram = linked[0]
-    account_type = str(instagram.get("account_type") or "")
-    return _instagram_save_business(
-        instagram=instagram,
-        page=page,
-        token=str(page.get("access_token") or user_token),
-        account_type=account_type,
-    )
+        with _lock:
+            state = _new_state("instagram_choice")
+            _instagram_choices[state] = linked
+        return {"state": state, "choices": {k: a["name"] for k, a in linked.items()}}
+    acc = next(iter(linked.values()))
+    _put(acc)
+    return acc
 
 
-def _instagram_save_business(
+def _instagram_business_account(
     instagram: dict[str, Any],
     page: dict[str, Any],
-    token: str,
-    account_type: str,
+    user_token: str,
 ) -> dict[str, Any]:
+    account_type = str(instagram.get("account_type") or "")
     user_id = str(instagram["id"])
     username = str(instagram.get("username") or user_id)
     acc: dict[str, Any] = {
@@ -865,7 +944,7 @@ def _instagram_save_business(
         "name": "@" + username,
         "added": time.time(),
         "user_id": user_id,
-        "token": token,
+        "token": str(page.get("access_token") or user_token),
         "token_time": time.time(),
         "auth_type": "facebook_login_business",
         "page_id": str(page.get("id") or ""),
@@ -874,7 +953,6 @@ def _instagram_save_business(
             "MEDIA_CREATOR": "Creator account",
         }.get(account_type.upper(), "Professional account"),
     }
-    _put(acc)
     return acc
 
 
@@ -889,6 +967,8 @@ def _instagram_save(token: str) -> dict[str, Any]:
         "Reading the Instagram account",
     ).json()
     kind = str(me.get("account_type") or "")
+    if not me.get("user_id"):
+        raise ValueError("Instagram did not return an account ID.")
     acc: dict[str, Any] = {
         "id": f"ig_{me['user_id']}",
         "platform": "instagram",
@@ -928,8 +1008,9 @@ def _ig_token(acc: dict[str, Any]) -> str:
                 ),
                 "Refreshing",
             ).json()
+            previous = acc.copy()
             acc.update(token=r["access_token"], token_time=time.time())
-            _put(acc)
+            _put(acc, previous=previous)
         except Exception as exc:
             if _is_dead_grant(exc):
                 _mark_needs_reauth(acc, "instagram")
@@ -1116,6 +1197,8 @@ def _tiktok_finish(code: str) -> dict[str, Any]:
             "redirect_uri": redirect_for("tiktok"),
         }
     )
+    if not tok.get("open_id"):
+        raise ValueError("TikTok did not return an account ID.")
     if "video.publish" not in str(tok.get("scope", "")):
         raise ValueError(
             "ClipGrid needs permission to post videos. Connect again and allow posting."
@@ -1180,6 +1263,7 @@ def _tt_token(acc: dict[str, Any]) -> str:
             f"TikTok token refresh returned no access token: {tok}",
             retryable=True,
         )
+    previous = acc.copy()
     acc.update(
         access_token=tok["access_token"],
         refresh_token=tok.get("refresh_token", acc["refresh_token"]),
@@ -1187,7 +1271,7 @@ def _tt_token(acc: dict[str, Any]) -> str:
     )
     # A successful refresh clears any previous needs_reauth flag.
     acc.pop("status", None)
-    _put(acc)
+    _put(acc, previous=previous)
     return str(acc["access_token"])
 
 
@@ -1330,6 +1414,7 @@ def tiktok_upload(
     user = str(info.get("creator_username") or "")
     url = f"https://www.tiktok.com/@{user}/video/{ids[0]}" if ids and user else ""
     if note:
+        previous = acc.copy()
         acc["detail"] = "Posts are private until this server's TikTok app is reviewed"
-        _put(acc)
+        _put(acc, previous=previous)
     return str(ids[0]) if ids else str(box["publish_id"]), url

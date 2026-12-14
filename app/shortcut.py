@@ -5,11 +5,9 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 import webbrowser
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from urllib.parse import urlparse
 
 from . import config
 
@@ -20,7 +18,7 @@ _WINDOWS = r"""
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $made = @()
-foreach ($folder in $env:PC_FOLDERS.Split('|')) {
+foreach ($folder in ([string]$env:PC_FOLDERS).Split('|')) {
   if (-not $folder) { $folder = [Environment]::GetFolderPath('Desktop'); $menu = [Environment]::GetFolderPath('Programs'); $list = @($folder, $menu) } else { $list = @($folder) }
   foreach ($f in $list) {
     $path = Join-Path $f 'Clipgrid.lnk'
@@ -65,25 +63,25 @@ def _arguments(port: int) -> list[str]:
     return args
 
 
+def loopback() -> str:
+    return "[::1]" if config.HOST in ("::", "::1") else "127.0.0.1"
+
+
 def site_answering(port: int) -> bool:
-    """True when something answers HTTP on the ClipGrid port (the app is already running)."""
+    """Only reuse a healthy ClipGrid instance. Never follow redirects or proxies."""
     port_int = int(port)
     if port_int < 1 or port_int > 65535:
         raise ValueError(f"Invalid port: {port}")
 
-    url = f"http://127.0.0.1:{port_int}/"
-    parsed = urlparse(url)
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1":
-        raise ValueError(f"Unsupported local probe URL: {url}")
-
-    # Fixed local http://127.0.0.1 probe after scheme, host, and port validation
+    conn = HTTPConnection(loopback().strip("[]"), port_int, timeout=2)
     try:
-        with urllib.request.urlopen(url, timeout=2):  # nosec B310
-            return True
-    except urllib.error.HTTPError:
-        return True  # a server answered; its root page just is not a bare 200
-    except (urllib.error.URLError, OSError):
+        conn.request("GET", "/healthz")
+        with conn.getresponse() as response:
+            return response.status == 200 and response.getheader("X-ClipGrid") == "1"
+    except (HTTPException, OSError):
         return False
+    finally:
+        conn.close()
 
 
 def open_clipgrid_when_ready(port: int, url: str) -> bool:
@@ -138,9 +136,10 @@ def create(port: int, folder: str = "") -> list[str]:
         return made
     import shlex
 
-    run = f"cd {shlex.quote(str(config.ROOT))} && exec {shlex.quote(sys.executable)} {shlex.join(parts)}"
     if sys.platform == "darwin":
+        run = f"cd {shlex.quote(str(config.ROOT))} && exec {shlex.quote(sys.executable)} {shlex.join(parts)}"
         out = Path(folder or Path.home() / "Desktop") / "Clipgrid.command"
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(f"#!/bin/sh\n{run}\n", encoding="utf-8")
     else:
         out = (
@@ -148,10 +147,21 @@ def create(port: int, folder: str = "") -> list[str]:
             / "clipgrid.desktop"
         )
         out.parent.mkdir(parents=True, exist_ok=True)
+
+        # Desktop entries parse escapes twice and expand percent field codes.
+        def quote_arg(value: str) -> str:
+            for char in ("\\", '"', "`", "$"):
+                value = value.replace(char, "\\" + char)
+            return '"' + value.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+        run = " ".join(quote_arg(part) for part in [sys.executable, *parts])
+        root = str(config.ROOT).replace("\\", "\\\\")
+        if "\n" in run + root or "\r" in run + root:
+            raise RuntimeError("Unsupported newline in shortcut path.")
         out.write_text(
             "[Desktop Entry]\nType=Application\nName=Clipgrid\n"
-            f"Exec=sh -c {shlex.quote(run)}\n"
-            f"Icon={config.ROOT / 'ui/brand/favicon.svg'}\n"
+            f"Path={root}\nExec={run}\n"
+            f"Icon={root}/ui/brand/favicon.svg\n"
             "Terminal=false\n",
             encoding="utf-8",
         )

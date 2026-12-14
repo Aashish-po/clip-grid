@@ -1,5 +1,44 @@
 /* Settings page primitives. Tokens only. */
 
+.settings-page {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.settings-page > .card {
+  gap: var(--s5);
+}
+.settings-page h2.card-title + p {
+  margin-top: var(--s1);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.settings-page .form-grid,
+.settings-page .platform-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s5);
+}
+.settings-page .field {
+  gap: var(--s2);
+}
+.settings-page .input,
+.settings-page .field .row > .btn-secondary {
+  min-width: 0;
+  min-height: 40px;
+  padding-inline: var(--s3);
+}
+.settings-page .field-hint {
+  text-wrap: pretty;
+}
+.settings-page .chip {
+  max-width: 100%;
+  white-space: normal;
+}
+.settings-page .row.justify-end {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border);
+}
+
 /* Vertical stack for card/form children. :where() keeps specificity at
    (0,1,0) so .ai-provider-card/.ai-provider-form gap overrides below win. */
 :where(.page) .stack {
@@ -29,11 +68,8 @@
   color: var(--danger-text-small);
 }
 
-.ai-provider-card {
-  gap: var(--s6);
-}
 .ai-provider-form {
-  gap: var(--s6);
+  gap: var(--s5);
 }
 .ai-section-heading {
   display: flex;
@@ -141,10 +177,7 @@ button.chip:hover {
   white-space: nowrap;
 }
 
-/* Selects keep their own line-height in the UA stylesheet, which made them
-   ~1px shorter than text inputs and shifted the hint row below them.
-   Pin the height to the text-input box: padding + one 1.5 line + borders. */
-.page select.input {
+.page:not(.settings-page) select.input {
   min-height: calc(var(--s2) * 2 + 1.5em + 2px);
 }
 
@@ -176,6 +209,7 @@ button.chip:hover {
 
 .platform-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s4);
   min-width: 0;
@@ -210,7 +244,7 @@ button.chip:hover {
   background: var(--brand-tiktok-dark);
 }
 .platform-heading {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
 }
 .platform-title-row {
@@ -265,11 +299,33 @@ button.chip:hover {
 .platform-setup[hidden] {
   display: none;
 }
+.platform-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0 var(--s5) var(--s3);
+}
+.social-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--border);
+}
+.social-account,
+.card .notice {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .platform-guide {
-  max-width: 75ch;
   color: var(--text-secondary);
 }
 .platform-guide a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  vertical-align: middle;
   color: var(--primary-400);
   font-weight: 650;
   text-decoration: underline;
@@ -278,59 +334,8 @@ button.chip:hover {
 .platform-guide a:hover {
   color: var(--primary-hover);
 }
-.platform-console-link {
-  margin-top: var(--s1);
-  font-size: var(--text-sm);
-}
-.platform-console-link a,
-.platform-step-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s1);
-  color: var(--primary-400);
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.platform-console-link a:hover,
-.platform-step-link:hover {
-  color: var(--primary-hover);
-}
-.platform-step-link {
-  white-space: nowrap;
-}
-.platform-notes {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s1);
-  margin: 0;
-  padding-left: 22px;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-}
-.platform-notes li {
-  padding-left: var(--s1);
-  overflow-wrap: anywhere;
-}
-.platform-steps {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-  margin: 0;
-  padding-left: 22px;
-}
-.platform-steps li {
-  padding-left: var(--s1);
-  overflow-wrap: anywhere;
-}
 .platform-fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s4);
-}
-.platform-fields.instagram {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .platform-access-note,
 .platform-https-warning {
@@ -393,31 +398,35 @@ a.btn-primary:hover {
   text-decoration: none;
 }
 
-@media (max-width: 640px) {
-  .ai-model-input {
-    flex-direction: column;
+@container (max-width: 680px) {
+  .settings-page .form-grid,
+  .settings-page .platform-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
   }
-  .ai-model-input button {
-    align-self: flex-start;
-  }
-  .platform-header {
-    flex-wrap: wrap;
-  }
-  .platform-logo {
-    flex-basis: 48px;
-    width: 48px;
-    height: 48px;
-  }
-  .platform-heading {
-    flex-basis: calc(100% - 48px - var(--s4));
-  }
-  .platform-toggle {
-    margin-left: auto;
-  }
+  .settings-page > .card,
+  .settings-page .subcard:not(.platform-card),
+  .platform-header,
   .platform-setup {
     padding: var(--s4);
   }
-  .platform-fields {
-    grid-template-columns: minmax(0, 1fr);
+  .platform-accounts {
+    padding-inline: var(--s4);
+  }
+}
+
+@container (max-width: 480px) {
+  .platform-header,
+  .ai-model-input,
+  .settings-page .row.justify-end {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s2);
+  }
+  .platform-heading {
+    flex-basis: auto;
+  }
+  .settings-page .row-wrap > .btn-primary {
+    width: 100%;
   }
 }

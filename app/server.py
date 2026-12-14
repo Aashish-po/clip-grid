@@ -8,7 +8,6 @@ the current user meet.
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import ipaddress
 import json
@@ -20,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -60,6 +60,31 @@ from fastapi.responses import (
     Response,
 )
 
+
+def _apply_launch_arguments() -> None:
+    parser = argparse.ArgumentParser(
+        description="Run the ClipGrid server.", allow_abbrev=False
+    )
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--data")
+    parser.add_argument("--models")
+    parser.add_argument("--open-browser", action="store_true")
+    args, _ = parser.parse_known_args()
+    if args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    for name in ("port", "data", "models"):
+        value = getattr(args, name)
+        if value is not None:
+            os.environ[f"CLIPGRID_{name.upper()}"] = str(value)
+    if args.open_browser:
+        os.environ["CLIPGRID_OPEN_BROWSER"] = "1"
+
+
+# Config resolves storage and the database URL on the first app import.
+if __name__ == "__main__":
+    _apply_launch_arguments()
+
+
 from . import (
     account,
     accounts,
@@ -75,60 +100,31 @@ from . import (
     discover,
     hashtags,
     jobs,
+    launch,
     library,
     live,
+    load,
     logging_redaction,
     media,
     posting,
     profiles,
     render,
     safe,
+    scheduler,
     schemas,
+    shortcut,
     skip_ad,
     stages,
     templates,
     transcribe,
+    updates,
     usage,
 )
+from . import admin as admins
 from . import tools as _tools
+from .api_contracts import ContractHTTPError, _clip_or_404, _job_or_404, _wire_time
 from .routers import creators as creators_router
 from .routers import live as live_router
-
-
-def _apply_launch_arguments() -> None:
-    parser = argparse.ArgumentParser(description="Run the ClipGrid server.")
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--data", type=str)
-    parser.add_argument("--models", type=str)
-    parser.add_argument("--open-browser", action="store_true")
-    args, _ = parser.parse_known_args()
-    for argument, variable in (
-        (args.port, "CLIPGRID_PORT"),
-        (args.data, "CLIPGRID_DATA"),
-        (args.models, "CLIPGRID_MODELS"),
-    ):
-        if argument is not None:
-            os.environ[variable] = str(argument)
-    if args.open_browser:
-        os.environ["CLIPGRID_OPEN_BROWSER"] = "1"
-    if args.port is not None:
-        # config froze PORT/PUBLIC_URL at import, before argv was parsed --
-        # apply the CLI port now or the shortcut would serve the default port.
-        config.PORT = args.port
-        if not config.env("CLIPGRID_PUBLIC_URL"):
-            config.PUBLIC_URL = f"http://127.0.0.1:{args.port}"
-
-
-if __name__ == "__main__":
-    _apply_launch_arguments()
-
-
-from . import admin as admins
-from . import (
-    launch,
-    load,
-    shortcut,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -174,8 +170,6 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     live.start()
     posting.start()
     threading.Thread(target=lambda: _quiet(skip_ad.ensure), daemon=True).start()
-    from . import updates
-
     updates.start()
     yield
     # Graceful shutdown: signal modules to stop
@@ -218,20 +212,7 @@ logging_redaction.install_logging_security(fastapi_app)
 fastapi_app.include_router(live_router.router)
 fastapi_app.include_router(creators_router.router)
 fastapi_app.include_router(library.router)
-
-
-class ContractHTTPError(Exception):
-    def __init__(
-        self,
-        status: int,
-        code: str,
-        detail: str,
-        meta: dict[str, Any] | None = None,
-    ) -> None:
-        self.status = status
-        self.code = code
-        self.detail = detail
-        self.meta = meta
+fastapi_app.include_router(scheduler.router)
 
 
 @fastapi_app.exception_handler(ContractHTTPError)
@@ -484,10 +465,11 @@ class Gate:
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
                 h = message.setdefault("headers", [])
+                if not any(name.lower() == b"referrer-policy" for name, _ in h):
+                    h.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
                 h += [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"DENY"),
-                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
                     (b"content-security-policy", CSP.encode()),
                     (
                         b"permissions-policy",
@@ -676,6 +658,32 @@ def _own_computer(request: Request) -> None:
         raise HTTPException(409, "This only works on the computer Clipgrid runs on.")
 
 
+_server: uvicorn.Server | None = None
+_instance_id = uuid.uuid4().hex
+_restart_requested = False
+_update_lock = threading.Lock()
+
+
+def _quit_reason() -> str:
+    if not _nothing_running() or updates.installing():
+        return "Wait for active jobs, recordings and updates to finish before quitting."
+    if _server is None or _server.should_exit:
+        return "Close ClipGrid from the process that started it."
+    return ""
+
+
+@fastapi_app.get("/api/app/capabilities")
+def app_capabilities(request: Request) -> dict[str, Any]:
+    try:
+        _own_computer(request)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return {"launch": False, "quit": False, "reason": exc.detail}
+    reason = _quit_reason()
+    return {"launch": True, "quit": not reason, "reason": reason}
+
+
 @fastapi_app.post("/api/app/launch")
 def app_launch(request: Request) -> dict[str, Any]:
     _own_computer(request)
@@ -692,12 +700,12 @@ def app_launch(request: Request) -> dict[str, Any]:
 @fastapi_app.post("/api/app/quit")
 def app_quit(request: Request) -> dict[str, Any]:
     _own_computer(request)
-    if not _nothing_running():
-        raise HTTPException(
-            409,
-            "Something is still recording or being made. Stop it, or wait for it to finish.",
-        )
-    threading.Timer(1.0, os._exit, args=(0,)).start()
+    server = _server
+    reason = _quit_reason()
+    if reason or server is None:
+        raise HTTPException(409, reason)
+    # Uvicorn drains the response and runs lifespan cleanup.
+    server.should_exit = True
     return {"ok": True}
 
 
@@ -894,7 +902,8 @@ def admin_page(request: Request, rest: str = "") -> Response:
 
 
 @fastapi_app.get("/healthz")
-def healthz() -> dict[str, Any]:
+def healthz(response: Response) -> dict[str, Any]:
+    response.headers["X-ClipGrid"] = "1"
     with db.engine.connect() as c:
         c.execute(sa.text("select 1"))
     return {"ok": True}
@@ -1259,7 +1268,7 @@ def template_font(name: str) -> FileResponse:
 
 @fastapi_app.get("/api/status")
 def status(request: Request) -> JSONResponse:
-    from . import notices, updates
+    from . import notices
 
     me_ = _me(request) or auth.local_user()
     settings_data = accounts.settings()
@@ -1300,13 +1309,6 @@ def _speech_brief() -> dict[str, Any]:
 
 
 # ================================================================ videos
-
-
-def _job_or_404(jid: str) -> Any:
-    job = jobs.get(jid) if re.fullmatch(r"[\w\-]{8,60}", jid) else None
-    if not job:
-        raise HTTPException(404, "No such video")
-    return job
 
 
 def _job_slots() -> None:
@@ -1444,662 +1446,6 @@ def list_jobs() -> list[Any]:
 @fastapi_app.get("/api/jobs/{jid}")
 def get_job(jid: str) -> Any:
     return jobs.public(_job_or_404(jid))
-
-
-def _clip_or_404(job: Any, cid: str) -> Any:
-    clip = next((c for c in job["clips"] if c.get("id") == cid), None)
-    if not clip:
-        raise HTTPException(404, "No such clip")
-    return clip
-
-
-def _wire_time(value: float | None) -> str | None:
-    if value is None:
-        return None
-    return datetime.fromtimestamp(float(value), UTC).isoformat().replace("+00:00", "Z")
-
-
-def _parse_wire_time(value: Any) -> float:
-    if not isinstance(value, str) or not value.strip():
-        raise ContractHTTPError(
-            422, "INVALID_TIMESTAMP", "Choose a valid date and time."
-        )
-    raw = value.strip()
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError as error:
-        raise ContractHTTPError(
-            422, "INVALID_TIMESTAMP", "Use a date and time with a UTC offset."
-        ) from error
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ContractHTTPError(
-            422, "INVALID_TIMESTAMP", "Use a date and time with a UTC offset."
-        )
-    return parsed.timestamp()
-
-
-def _delivery_dto(row: Any, replayed: bool = False) -> dict[str, Any]:
-    is_allowed = row.state != posting.PENDING_REVIEW
-    return {
-        "id": str(row.id),
-        "jobId": str(row.job_id),
-        "clipId": str(row.clip_id),
-        "clipVersion": int(row.clip_version),
-        "accountId": str(row.account_id),
-        "platform": str(row.platform),
-        "state": str(row.state),
-        "scheduledFor": _wire_time(row.scheduled_at),
-        "publishedAt": _wire_time(row.posted_at),
-        "decision": {
-            "allowed": is_allowed,
-            "code": "ALLOWED" if is_allowed else "POLICY_BLOCKED",
-            "message": str(row.decision_reason or "Ready to post."),
-        },
-        "replayed": replayed,
-    }
-
-
-def _has_account_token(raw: dict[str, Any] | None) -> bool:
-    """Return True if a stored account record has credentials and is not marked needs_reauth."""
-    if not isinstance(raw, dict):
-        return False
-    if raw.get("status") == "needs_reauth":
-        return False
-    platform = raw.get("platform")
-    if platform == "instagram":
-        return bool(raw.get("token"))
-    return bool(raw.get("access_token") or raw.get("refresh_token") or raw.get("token"))
-
-
-def _account_capabilities() -> dict[str, Any]:
-    connected = accounts.list_accounts()
-    available_by_id: dict[str, tuple[bool, str]] = {}
-    for entry in connected:
-        raw = accounts.get(str(entry["id"]))
-        ready, reason = accounts.account_ready(raw)
-        available_by_id[str(entry["id"])] = (ready, reason)
-
-    platforms = [
-        {
-            "id": platform,
-            "label": label,
-            "enabled": any(
-                account.get("platform") == platform
-                and available_by_id.get(str(account["id"]), (False, ""))[0]
-                for account in connected
-            ),
-        }
-        for platform, label in accounts.PLATFORM_NAMES.items()
-    ]
-    account_rows = [
-        {
-            "id": str(account["id"]),
-            "platform": str(account["platform"]),
-            "displayName": str(account["name"]),
-            "publishingAvailable": available_by_id[str(account["id"])][0],
-            "reason": available_by_id[str(account["id"])][1],
-        }
-        for account in connected
-    ]
-    return {"platforms": platforms, "accounts": account_rows}
-
-
-def _read_cursor(
-    token: str, user_id: str, from_ts: float | None, to_ts: float | None
-) -> dict[str, Any]:
-    try:
-        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
-        value = json.loads(raw)
-    except (ValueError, json.JSONDecodeError) as error:
-        raise ContractHTTPError(
-            400, "INVALID_CURSOR", "Refresh the calendar and try again."
-        ) from error
-    if (
-        not isinstance(value, dict)
-        or value.get("userId") != user_id
-        or value.get("from") != from_ts
-        or value.get("to") != to_ts
-        or not isinstance(value.get("lastId"), int)
-        or (
-            value.get("lastTime") is not None
-            and not isinstance(value.get("lastTime"), (int, float))
-        )
-    ):
-        raise ContractHTTPError(
-            400, "INVALID_CURSOR", "Refresh the calendar and try again."
-        )
-    return value
-
-
-def _schedule_cursor(
-    row: Any, user_id: str, from_ts: float | None, to_ts: float | None
-) -> str:
-    payload = json.dumps(
-        {
-            "userId": user_id,
-            "from": from_ts,
-            "to": to_ts,
-            "lastTime": row.scheduled_at,
-            "lastId": int(row.id),
-        },
-        separators=(",", ":"),
-    ).encode()
-    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
-
-
-def _require_account_ids(body: dict[str, Any]) -> list[str]:
-    account_ids = body.get("accountIds")
-    if (
-        not isinstance(account_ids, list)
-        or not account_ids
-        or any(not isinstance(item, str) or not item for item in account_ids)
-        or len(set(account_ids)) != len(account_ids)
-    ):
-        raise ContractHTTPError(
-            422,
-            "INVALID_ACCOUNTS",
-            "Choose one or more distinct connected accounts.",
-        )
-    return account_ids
-
-
-def _validate_clip_version(body: dict[str, Any], clip: dict[str, Any]) -> int:
-    expected = body.get("expectedClipVersion")
-    if isinstance(expected, bool) or not isinstance(expected, int) or expected < 0:
-        raise ContractHTTPError(
-            422, "INVALID_CLIP_VERSION", "Refresh the clip before continuing."
-        )
-    current = clip.get("version", 0)
-    if isinstance(current, bool) or not isinstance(current, int) or current < 0:
-        raise RuntimeError("The clip has an invalid version.")
-    if expected != current:
-        raise ContractHTTPError(
-            409,
-            "CLIP_VERSION_CONFLICT",
-            "This clip changed. Refresh it before posting.",
-            {"expectedVersion": expected, "currentVersion": current},
-        )
-    return int(current)
-
-
-def _validate_delivery_accounts(account_ids: list[str]) -> list[dict[str, Any]]:
-    selected: list[dict[str, Any]] = []
-    unavailable: list[str] = []
-    for account_id in account_ids:
-        account = accounts.get(account_id)
-        if not account or account.get("platform") not in accounts.PLATFORM_NAMES:
-            unavailable.append(account_id)
-            continue
-        ready, _ = accounts.account_ready(account)
-        if not ready:
-            unavailable.append(account_id)
-            continue
-        selected.append(account)
-    if unavailable:
-        raise ContractHTTPError(
-            409,
-            "ACCOUNT_UNAVAILABLE",
-            "One or more selected accounts are no longer available.",
-            {"accountIds": unavailable},
-        )
-    return selected
-
-
-@fastapi_app.post("/api/jobs/{jid}/clips/{cid}/post")
-def post_clip(jid: str, cid: str, body: dict[str, Any] = Body(...)) -> Response:
-    if set(body) != {"accountIds", "expectedClipVersion"}:
-        raise ContractHTTPError(
-            400,
-            "INVALID_REQUEST",
-            "Choose accounts and refresh the clip before posting.",
-        )
-    job = _job_or_404(jid)
-    clip = _clip_or_404(job, cid)
-    version = _validate_clip_version(body, clip)
-    if clip.get("status") != "done" or clip.get("rejected"):
-        raise ContractHTTPError(
-            409, "CLIP_NOT_READY", "This clip is not ready to post."
-        )
-    account_ids = _require_account_ids(body)
-    _validate_delivery_accounts(account_ids)
-
-    results = posting.enqueue_with_results(job, clip, account_ids, now=True)
-    deliveries: list[dict[str, Any]] = []
-    with db.engine.connect() as conn:
-        for item in results:
-            row = conn.execute(
-                db.posts.select().where(
-                    sa.and_(
-                        db.posts.c.id == int(item["id"]),
-                        db.posts.c.user_id == ctx.uid(),
-                    )
-                )
-            ).fetchone()
-            if row is None:
-                raise RuntimeError(
-                    "A delivery was not available after posting was queued."
-                )
-            dto = _delivery_dto(row, replayed=not bool(item["created"]))
-            if int(row.clip_version) != version:
-                raise RuntimeError(
-                    "The queued delivery does not match the requested clip version."
-                )
-            deliveries.append(dto)
-    created_count = sum(bool(item["created"]) for item in results)
-    replayed_count = len(results) - created_count
-    queued_count = sum(item["state"] == posting.SCHEDULED for item in deliveries)
-    review_count = sum(item["state"] == posting.PENDING_REVIEW for item in deliveries)
-    status = 202 if created_count else 200
-    return JSONResponse(
-        status_code=status,
-        content={
-            "deliveries": deliveries,
-            "requestedCount": len(account_ids),
-            "createdCount": created_count,
-            "replayedCount": replayed_count,
-            "queuedCount": queued_count,
-            "pendingReviewCount": review_count,
-        },
-    )
-
-
-@fastapi_app.post("/api/jobs/{jid}/clips/{cid}/reject")
-def reject_clip(
-    jid: str, cid: str, body: dict[str, Any] = Body(default={})
-) -> dict[str, Any]:
-    if body:
-        raise ContractHTTPError(
-            400, "INVALID_REQUEST", "This rejection does not accept extra settings."
-        )
-    job = _job_or_404(jid)
-    clip = _clip_or_404(job, cid)
-    REJECTABLE_STATUSES = {
-        "done",
-        "ready",
-        "pending",
-        "queued",
-        "rendering",
-        "candidate",
-    }
-    if clip.get("status") not in REJECTABLE_STATUSES:
-        raise ContractHTTPError(
-            409, "CLIP_NOT_READY", "This clip is not ready for review."
-        )
-    with db.engine.connect() as conn:
-        conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == clip["id"],
-                    db.posts.c.state.in_((posting.SCHEDULED, posting.PENDING_REVIEW)),
-                )
-            )
-            .values(state=posting.CANCELLED, updated_at=time.time())
-        )
-        active = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == clip["id"],
-                    db.posts.c.state.in_(
-                        (posting.UPLOADING, posting.PROCESSING, posting.PUBLISHED)
-                    ),
-                )
-            )
-        ).fetchone()
-        if active:
-            raise ContractHTTPError(
-                409,
-                "DELIVERY_ALREADY_QUEUED",
-                "This clip already has a delivery. Manage it from the Scheduler.",
-            )
-        conn.commit()
-    if not clip.get("rejected"):
-        posting.reject_clip(job["id"], clip["id"])
-    return {"jobId": job["id"], "clipId": clip["id"], "rejected": True}
-
-
-@fastapi_app.delete("/api/jobs/{jid}/clips/{cid}")
-def delete_clip(jid: str, cid: str) -> dict[str, Any]:
-    job = jobs.get(jid) if re.fullmatch(r"[\w\-]{8,60}", jid) else None
-    clip = (
-        next((item for item in job["clips"] if item.get("id") == cid), None)
-        if job
-        else None
-    )
-    if clip is not None and clip.get("status") != "done":
-        raise HTTPException(409, "Only finished clips can be deleted from review.")
-    scope = sa.and_(
-        db.posts.c.user_id == ctx.uid(),
-        db.posts.c.job_id == jid,
-        db.posts.c.clip_id == cid,
-    )
-    with db.engine.begin() as conn:
-        # Claim pending rows before checking other accounts so approval cannot race deletion.
-        removed = conn.execute(
-            db.posts.update()
-            .where(scope, db.posts.c.state == posting.PENDING_REVIEW)
-            .values(state=posting.DELETED, updated_at=time.time())
-        )
-        if not removed.rowcount:
-            raise HTTPException(409, "This clip is no longer waiting for approval.")
-        active = conn.execute(
-            sa.select(db.posts.c.id)
-            .where(
-                scope,
-                db.posts.c.state.not_in(
-                    (posting.DELETED, posting.CANCELLED, posting.FAILED)
-                ),
-            )
-            .limit(1)
-        ).first()
-        if active is not None:
-            raise ContractHTTPError(
-                409,
-                "DELIVERY_ALREADY_QUEUED",
-                "This clip has a scheduled, active or published post and cannot be deleted.",
-            )
-        if job is not None and clip is not None:
-            try:
-                account.delete_clip(job["id"], cid)
-            except account.Busy as exc:
-                raise HTTPException(409, str(exc)) from exc
-    return {"jobId": jid, "clipId": cid, "deleted": True}
-
-
-@fastapi_app.get("/api/schedule")
-def list_schedule(
-    from_time: str | None = Query(default=None, alias="from"),
-    to_time: str | None = Query(default=None, alias="to"),
-    limit: int = 100,
-    cursor: str | None = None,
-) -> dict[str, Any]:
-    if limit < 1 or limit > 200:
-        raise ContractHTTPError(
-            422, "INVALID_LIMIT", "Choose a calendar page size from 1 to 200."
-        )
-    from_ts = _parse_wire_time(from_time) if from_time is not None else None
-    to_ts = _parse_wire_time(to_time) if to_time is not None else None
-    if from_ts is not None and to_ts is not None and from_ts >= to_ts:
-        raise ContractHTTPError(
-            422, "INVALID_RANGE", "The end date must be after the start date."
-        )
-    uid = ctx.uid()
-    conditions: list[Any] = [
-        db.posts.c.user_id == uid,
-        db.posts.c.state != posting.DELETED,
-    ]
-    if from_ts is not None:
-        conditions.append(db.posts.c.scheduled_at >= from_ts)
-    if to_ts is not None:
-        conditions.append(db.posts.c.scheduled_at < to_ts)
-    if cursor:
-        current = _read_cursor(cursor, uid, from_ts, to_ts)
-        last_time = current["lastTime"]
-        last_id = current["lastId"]
-        if last_time is None:
-            conditions.append(
-                sa.and_(
-                    db.posts.c.scheduled_at.is_(None),
-                    db.posts.c.id > last_id,
-                )
-            )
-        else:
-            conditions.append(
-                sa.or_(
-                    db.posts.c.scheduled_at > float(last_time),
-                    sa.and_(
-                        db.posts.c.scheduled_at == float(last_time),
-                        db.posts.c.id > last_id,
-                    ),
-                    db.posts.c.scheduled_at.is_(None),
-                )
-            )
-    with db.engine.connect() as conn:
-        rows = conn.execute(
-            db.posts.select()
-            .where(sa.and_(*conditions))
-            .order_by(
-                sa.case((db.posts.c.scheduled_at.is_(None), 1), else_=0),
-                db.posts.c.scheduled_at,
-                db.posts.c.id,
-            )
-            .limit(limit + 1)
-        ).fetchall()
-    more = len(rows) > limit
-    page = rows[:limit]
-    return {
-        "items": [_delivery_dto(row) for row in page],
-        "nextCursor": _schedule_cursor(page[-1], uid, from_ts, to_ts)
-        if more and page
-        else None,
-        "capabilities": _account_capabilities(),
-    }
-
-
-@fastapi_app.post("/api/schedule")
-def create_schedule(body: dict[str, Any] = Body(...)) -> Response:
-    required = {"jobId", "clipId", "expectedClipVersion", "accountIds", "scheduledFor"}
-    if set(body) != required:
-        raise ContractHTTPError(
-            400, "INVALID_REQUEST", "Choose a clip, accounts, and a scheduled time."
-        )
-    scheduled_for = _parse_wire_time(body["scheduledFor"])
-    if scheduled_for <= time.time():
-        raise ContractHTTPError(
-            422, "INVALID_TIMESTAMP", "Choose a future date and time."
-        )
-    job_id, clip_id = body["jobId"], body["clipId"]
-    if not isinstance(job_id, str) or not isinstance(clip_id, str):
-        raise ContractHTTPError(400, "INVALID_REQUEST", "Choose a valid clip.")
-    job = _job_or_404(job_id)
-    clip = _clip_or_404(job, clip_id)
-    version = _validate_clip_version(body, clip)
-    if clip.get("status") != "done" or clip.get("rejected"):
-        raise ContractHTTPError(
-            409, "CLIP_NOT_READY", "This clip is not ready to schedule."
-        )
-    account_ids = _require_account_ids(body)
-    selected_accounts = _validate_delivery_accounts(account_ids)
-    blocked = []
-    for account in selected_accounts:  # noqa: F402
-        allowed, reason, _veto_until = posting._decide_post_rights(
-            job, clip, account, time.time()
-        )
-        if not allowed:
-            blocked.append({"accountId": str(account["id"]), "reason": reason})
-    if blocked:
-        raise ContractHTTPError(
-            409,
-            "POLICY_BLOCKED",
-            "This clip cannot be scheduled for one or more selected accounts.",
-            {"accounts": blocked},
-        )
-
-    results = posting.enqueue_with_results(
-        job, clip, account_ids, scheduled_for=scheduled_for
-    )
-    deliveries: list[dict[str, Any]] = []
-    with db.engine.connect() as conn:
-        for item in results:
-            row = conn.execute(
-                db.posts.select().where(
-                    sa.and_(
-                        db.posts.c.id == int(item["id"]),
-                        db.posts.c.user_id == ctx.uid(),
-                    )
-                )
-            ).fetchone()
-            if row is None:
-                raise RuntimeError(
-                    "A scheduled delivery was not available after saving."
-                )
-            if int(row.clip_version) != version:
-                raise RuntimeError(
-                    "The scheduled delivery does not match the requested clip version."
-                )
-            deliveries.append(_delivery_dto(row, replayed=not bool(item["created"])))
-    created_count = sum(bool(item["created"]) for item in results)
-    return JSONResponse(
-        status_code=201 if created_count else 200,
-        content={
-            "items": deliveries,
-            "createdCount": created_count,
-            "replayedCount": len(results) - created_count,
-        },
-    )
-
-
-def _owned_delivery_or_404(pid: str) -> Any:
-    if not pid.isdigit():
-        raise ContractHTTPError(
-            404, "RESOURCE_NOT_FOUND", "This delivery was not found."
-        )
-    with db.engine.connect() as conn:
-        row = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.id == int(pid),
-                    db.posts.c.user_id == ctx.uid(),
-                )
-            )
-        ).fetchone()
-    if row is None:
-        raise ContractHTTPError(
-            404, "RESOURCE_NOT_FOUND", "This delivery was not found."
-        )
-    return row
-
-
-def _delivery_policy_target(
-    row: Any,
-    allow_below_minimum: bool = False,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float | None]:
-    job = _job_or_404(str(row.job_id))
-    clip = _clip_or_404(job, str(row.clip_id))
-    _validate_clip_version({"expectedClipVersion": int(row.clip_version)}, clip)
-    if clip.get("status") != "done" or clip.get("rejected"):
-        raise ContractHTTPError(
-            409, "CLIP_NOT_READY", "This clip is no longer ready for delivery."
-        )
-    account = _validate_delivery_accounts([str(row.account_id)])[0]
-    allowed, reason, veto_until = posting._decide_post_rights(
-        job, clip, account, time.time(), allow_below_minimum=allow_below_minimum
-    )
-    if not allowed:
-        if reason == "score below minimum" and not allow_below_minimum:
-            raise ContractHTTPError(
-                409,
-                "LOW_SCORE_CONFIRMATION_REQUIRED",
-                "This clip is below the minimum score. Confirm once to post it anyway.",
-            )
-        raise ContractHTTPError(
-            409,
-            "POLICY_BLOCKED",
-            "Current posting rules do not allow this delivery.",
-            {"reason": reason},
-        )
-    return job, clip, account, reason, veto_until
-
-
-@fastapi_app.delete("/api/schedule/{pid}", status_code=204)
-def cancel_schedule(pid: str) -> Response:
-    row = _owned_delivery_or_404(pid)
-    if row.state == posting.CANCELLED:
-        return Response(status_code=204)
-    if row.state != posting.SCHEDULED:
-        raise ContractHTTPError(
-            409,
-            "POST_NOT_CANCELLABLE",
-            "Only deliveries that are still waiting can be cancelled.",
-        )
-    try:
-        posting.cancel(pid)
-    except ValueError as error:
-        raise ContractHTTPError(409, "POST_NOT_CANCELLABLE", str(error)) from error
-    return Response(status_code=204)
-
-
-@fastapi_app.post("/api/schedule/{pid}/approve")
-def approve_schedule(
-    pid: str, body: dict[str, Any] = Body(default={})
-) -> dict[str, Any]:
-    if set(body) - {"allowBelowMinimum"} or not isinstance(
-        body.get("allowBelowMinimum", False), bool
-    ):
-        raise ContractHTTPError(
-            400, "INVALID_REQUEST", "Choose whether to post below-minimum clips."
-        )
-    row = _owned_delivery_or_404(pid)
-    if row.state != posting.PENDING_REVIEW:
-        raise ContractHTTPError(
-            409, "DELIVERY_NOT_APPROVABLE", "This delivery is not waiting for approval."
-        )
-    _job, _clip, _account, reason, veto_until = _delivery_policy_target(
-        row, allow_below_minimum=body.get("allowBelowMinimum", False)
-    )
-    if body.get("allowBelowMinimum", False):
-        reason = "approved below minimum"
-    now = time.time()
-    scheduled_at = max(now, veto_until or now)
-    try:
-        posting.approve(pid, scheduled_at, veto_until, reason)
-    except ValueError as error:
-        raise ContractHTTPError(409, "DELIVERY_NOT_APPROVABLE", str(error)) from error
-    with db.engine.connect() as conn:
-        updated = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.id == int(pid),
-                    db.posts.c.user_id == ctx.uid(),
-                )
-            )
-        ).fetchone()
-    if updated is None:
-        raise RuntimeError("The approved delivery was not available after updating.")
-    return _delivery_dto(updated)
-
-
-@fastapi_app.patch("/api/schedule/{pid}")
-def reschedule_delivery(pid: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    if set(body) != {"scheduledFor"}:
-        raise ContractHTTPError(
-            400, "INVALID_REQUEST", "Choose a new scheduled date and time."
-        )
-    requested_at = _parse_wire_time(body["scheduledFor"])
-    now = time.time()
-    if requested_at <= now:
-        raise ContractHTTPError(
-            422, "INVALID_TIMESTAMP", "Choose a future date and time."
-        )
-    row = _owned_delivery_or_404(pid)
-    if row.state != posting.SCHEDULED:
-        raise ContractHTTPError(
-            409, "POST_NOT_RESCHEDULABLE", "Only waiting deliveries can be rescheduled."
-        )
-    _job, _clip, _account, reason, veto_until = _delivery_policy_target(row)
-    scheduled_at = max(requested_at, veto_until or requested_at)
-    try:
-        posting.reschedule(pid, scheduled_at, veto_until, reason)
-    except ValueError as error:
-        raise ContractHTTPError(409, "POST_NOT_RESCHEDULABLE", str(error)) from error
-    with db.engine.connect() as conn:
-        updated = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.id == int(pid),
-                    db.posts.c.user_id == ctx.uid(),
-                )
-            )
-        ).fetchone()
-    if updated is None:
-        raise RuntimeError("The rescheduled delivery was not available after updating.")
-    return _delivery_dto(updated)
 
 
 @fastapi_app.get("/api/live/{jid}/status")
@@ -3584,13 +2930,13 @@ def read_ai_usage(
     from datetime import timedelta
 
     since = datetime.now(UTC) - timedelta(days=30)
-    # The AI telemetry table is part of the in-progress AI work; if it has not
-    # been created yet, report empty usage instead of failing the settings page.
     try:
         with db.engine.connect() as conn:
             usage = ai_telemetry.get_user_usage_summary(conn, user_id, since, task=task)
-    except Exception:  # noqa: BLE001 - telemetry table may not exist yet
-        usage = []
+    except Exception as exc:
+        raise HTTPException(
+            503, "AI usage is temporarily unavailable. Try again later."
+        ) from exc
     return {
         "task": task or "all",
         "usage": usage,
@@ -3712,7 +3058,7 @@ def connect_callback(
     error: str = "",
     error_description: str = "",
     error_reason: str = "",
-) -> RedirectResponse:
+) -> Response:
     if platform not in accounts.PLATFORM_NAMES:
         raise HTTPException(404)
     name = accounts.PLATFORM_NAMES[platform]
@@ -3726,11 +3072,38 @@ def connect_callback(
     try:
         _throttle("connect:" + ctx.uid(), 30, 600)
         acc = accounts.connect_finish(platform, code, state)
+        if platform == "instagram" and "choices" in acc:
+            from html import escape
+
+            buttons = "".join(
+                f'<p><button name="account" value="{escape(aid)}">{escape(label)}</button></p>'
+                for aid, label in acc["choices"].items()
+            )
+            return Response(
+                '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                "<title>Connect Instagram | ClipGrid</title><h1>Choose an Instagram account</h1>"
+                '<form method="post" action="/oauth/instagram/choose">'
+                f'<input type="hidden" name="state" value="{escape(acc["state"])}">{buttons}</form>'
+                '<a href="/app/settings/apps">Cancel</a>',
+                media_type="text/html",
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
         return _back(connect_error=f"{name} was not connected: {safe.friendly(e, 240)}")
     return _back(connected=platform, name=acc["name"])
+
+
+@fastapi_app.post("/oauth/instagram/choose")
+def connect_instagram_choice(
+    state: str = Form(...), account: str = Form(...)
+) -> RedirectResponse:
+    try:
+        acc = accounts.choose_instagram(state, account)
+    except ValueError as exc:
+        return _back(connect_error=str(exc))
+    return _back(connected="instagram", name=acc["name"])
 
 
 @fastapi_app.get("/pub/{token}.mp4")
@@ -3759,6 +3132,34 @@ def public_clip(token: str) -> FileResponse:
 def list_accounts() -> list[Any]:
     res: list[Any] = accounts.list_accounts()
     return res
+
+
+@fastapi_app.delete("/api/accounts/{aid}")
+def disconnect_account(aid: str) -> dict[str, bool]:
+    with posting._enqueue_lock:
+        if not accounts.get(aid):
+            raise HTTPException(404, "Account not found.")
+        with db.engine.connect() as conn:
+            active = conn.execute(
+                db.posts.select()
+                .where(
+                    db.posts.c.user_id == ctx.uid(),
+                    db.posts.c.account_id == aid,
+                    db.posts.c.state.in_(
+                        posting.OPEN_STATES
+                        + (posting.PENDING_REVIEW, posting.RETRY_WAIT)
+                    ),
+                )
+                .limit(1)
+            ).first()
+        if active:
+            raise HTTPException(
+                409,
+                "Cancel pending posts or wait for publishing to finish before disconnecting this account.",
+            )
+        if not accounts.remove(aid):
+            raise HTTPException(404, "Account not found.")
+    return {"ok": True}
 
 
 @fastapi_app.get("/api/overview")
@@ -4138,61 +3539,67 @@ def _webhook_target_url(raw_url: str) -> str:
 @fastapi_app.get("/api/system/version")
 def system_version(request: Request) -> dict[str, Any]:
     _admin(request)
-    repo = Path(__file__).resolve().parent.parent
-    commit = (
-        subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-        or "unknown"
-    )
-    branch = (
-        subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-        or "main"
-    )
-    return {"commit": commit, "branch": branch}
+    return {
+        **updates.version(),
+        "instance_id": _instance_id,
+        "can_restart": _server is not None,
+    }
+
+
+def _check_update_idle() -> None:
+    if not _nothing_running() or jobs.waiting_total():
+        raise HTTPException(
+            409, "Wait for jobs and recordings to finish, then retry the update."
+        )
+    with db.engine.connect() as conn:
+        if (
+            conn.scalar(
+                sa.select(db.posts.c.id)
+                .where(db.posts.c.state.in_([posting.UPLOADING, posting.PROCESSING]))
+                .limit(1)
+            )
+            is not None
+        ):
+            raise HTTPException(
+                409, "Wait for publishing to finish, then retry the update."
+            )
 
 
 @fastapi_app.post("/api/system/update")
-def system_update(request: Request) -> dict[str, Any]:
+def system_update(request: Request, response: Response) -> dict[str, Any]:
+    global _restart_requested
     _admin(request)
-    repo = Path(__file__).resolve().parent.parent
-    pull = subprocess.run(
-        ["git", "pull", "--ff-only"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if pull.returncode != 0:
-        raise HTTPException(
-            400, f"Git pull failed: {(pull.stderr or pull.stdout).strip()}"
-        )
-    out = (pull.stdout or "").strip()
-    updated = "Already up to date." not in out
-    if updated and "requirements.txt" in out:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    return {
-        "ok": True,
-        "updated": updated,
-        "message": out
-        or "Updated to latest version. Restart ClipGrid to load backend changes.",
-    }
+    if not _update_lock.acquire(blocking=False):
+        raise HTTPException(409, "An update is already running.")
+    try:
+        server = _server
+        if server and server.should_exit:
+            raise HTTPException(409, "ClipGrid is shutting down.")
+        _check_update_idle()
+        result = updates.install()
+        ctx.bump()
+        # New work may have started during dependency installation.
+        _check_update_idle()
+        updates.clear_bytecode()
+        response.headers["Clear-Site-Data"] = '"cache"'
+        if server is None:
+            return {
+                **result,
+                "restart_required": True,
+                "message": "Restart ClipGrid from the process that started it, then reload this page.",
+            }
+        _restart_requested = True
+        server.should_exit = True
+        return {
+            **result,
+            "restarting": True,
+            "instance_id": _instance_id,
+            "message": "Restarting ClipGrid...",
+        }
+    except updates.UpdateError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        _update_lock.release()
 
 
 def new_creator(data: dict[str, Any]) -> dict[str, Any]:
@@ -4214,10 +3621,11 @@ app: Any = Gate(fastapi_app)
 
 
 def main() -> None:
+    global _server
     # Launched from the desktop icon: reuse a running server, or open the
     # browser once this one is up instead of dying silently on the port.
     if config.env("CLIPGRID_OPEN_BROWSER") == "1" and shortcut.open_clipgrid_when_ready(
-        config.PORT, f"{config.PUBLIC_URL}/app"
+        config.PORT, f"http://{shortcut.loopback()}:{config.PORT}/app"
     ):
         return
     db.init()
@@ -4244,7 +3652,7 @@ def main() -> None:
             forwarded_allow_ips=list(_PROXY_CIDRS),
         )
         return
-    uvicorn.run(
+    settings = uvicorn.Config(
         app,
         host=config.HOST,
         port=config.PORT,
@@ -4253,6 +3661,20 @@ def main() -> None:
         proxy_headers=_trust_proxy(),
         forwarded_allow_ips=list(_PROXY_CIDRS),
     )
+    _server = uvicorn.Server(settings)
+    try:
+        _server.run()
+    finally:
+        _server = None
+    if _restart_requested:
+        # Uvicorn has drained the update response and released the listening port.
+        # Launch arguments were already applied to the environment at startup.
+        env = {**os.environ, "CLIPGRID_OPEN_BROWSER": "0"}
+        args = [sys.executable, "-m", "app.server"]
+        if os.name == "nt":
+            subprocess.Popen(args, env=env)
+        else:
+            os.execve(sys.executable, args, env)
 
 
 if __name__ == "__main__":

@@ -22,8 +22,8 @@ import { apiFetch } from "../lib/api";
 import PageBoundary from "./PageBoundary";
 import Dialog from "./Dialog";
 import { useEditorDirty } from "../lib/useUnsavedChanges";
-import logoUrl from "../assets/logo-light.svg";
-import logoDark from "../assets/logo.svg";
+import logoUrl from "../../public/logo-light.svg";
+import logoDark from "../../public/logo.svg";
 
 interface NavItem {
   to: string;

@@ -17,6 +17,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +33,7 @@ from . import (
     fetch_model,
     games,
     hashtags,
+    job_recovery,
     load,
     media,
     quality,
@@ -474,7 +476,16 @@ def job_dir(jid: str) -> Path:
     return Path(_jobs[jid]["dir"])
 
 
-HIDDEN = ("dir", "user", "source_path", "recover", "traceback")
+HIDDEN = (
+    "dir",
+    "user",
+    "source_path",
+    "recover",
+    "traceback",
+    "_checkpoint",
+    "_captured",
+    "_stage_cache_key",
+)
 
 
 def public(job: dict[str, Any]) -> dict[str, Any]:
@@ -545,28 +556,6 @@ def _set(job: dict[str, Any], **kw: Any) -> None:
     with _lock:
         job.update(kw)
     save(job)
-    # record stage run for crash resume (ADR-3)
-    try:
-        import time
-
-        from . import db as _db
-
-        stage = kw.get("stage")
-        if stage:
-            cache_key = job.get("_stage_cache_key", "default")
-            with _db.engine.connect() as conn:
-                conn.execute(
-                    _db.stage_runs.insert().values(
-                        job_id=job["id"],
-                        stage=stage,
-                        cache_key=cache_key,
-                        metrics=json.dumps({"wall_time": time.time()}),
-                        completed_at=time.time(),
-                    )
-                )
-                conn.commit()
-    except Exception as exc:  # noqa: BLE001 - stage recording is best-effort
-        logger.debug("Ignored exception at app/jobs.py:344: %s", exc)
 
 
 def _remap(path: Any, folder: Path) -> Any:
@@ -1096,7 +1085,7 @@ def _caption_words(
             )
             clip.update(fixed_words=raw, fixed_for=span)
         except Exception as exc:  # noqa: BLE001 - captions still render with the words as heard
-            logger.debug("Ignored exception at app/jobs.py:840: %s", exc)
+            logger.debug("English caption translation failed: %s", exc)
     # the last word on it: whatever was said, nothing is drawn in Hindi or Urdu script
     return [dict(w, s=w["s"] - off, e=w["e"] - off) for w in roman.words(raw)]
 
@@ -1309,12 +1298,7 @@ def _sync_creator_after_job(
         conn.execute(update(_db.creators_table).where(*own).values(**values))
 
 
-def _run_job(job: dict[str, Any]) -> None:
-    import math
-    from concurrent.futures import ThreadPoolExecutor
-
-    d = Path(job["dir"])
-    o = job["options"]
+def _prepare_job(job: dict[str, Any]) -> tuple[list[Any], int]:
     src = job["source"]
     # Which game this is: what the creator set, or what the title says. It decides the extra rules the AI
     # reads and the tags every post carries.
@@ -1328,61 +1312,37 @@ def _run_job(job: dict[str, Any]) -> None:
         game = games.detect(job["title"], src.get("name"))[0] or ""
     if game and job.get("game") != game:
         job["game"] = game
-    t0 = time.time()
-    notes = []
-    face: Any = False  # where the webcam is in the source, found once; False means not looked for yet
     usage.set_context(job["creator"], job["title"] or src.get("name"))
-    resuming = bool(job.pop("resume", False)) and (d / "words.json").is_file()
-    if resuming:  # after a restart: keep the transcript parts, clips and AI answers already made, and carry on
-        _set(job, status="running", stage="Picking up where it stopped", error=None)
-    else:
-        _set(
-            job,
-            status="running",
-            stage="Getting the audio",
-            progress=0.03,
-            error=None,
-            clips=[],
-            ai={},
-            done_blocks=0,
+    key = job_recovery.cache_key(job)
+    cp = job.get("_checkpoint") or {}
+    resume = job.pop("resume", False)
+    if resume and cp.get("key", key) != key and job.get("clips"):
+        raise RuntimeError(
+            "The source or options changed. Start a new job to keep the existing clips intact."
         )
-    # --- stage idempotency (ADR-3): check if this stage was already completed ---
-    # Only apply cache check when resuming after a restart; fresh runs always start the pipeline
-    from . import db as _db
+    if resume and cp.get("key", key) == key:
+        words, heard = job_recovery.restore(job, key)
+        if not heard:
+            job["_checkpoint"] = {"key": key}
+        job.setdefault("done_blocks", 0)
+        _set(job, status="running", stage="Picking up where it stopped", error=None)
+        return words, heard
+    job["_checkpoint"] = {"key": key}
+    _set(
+        job,
+        status="running",
+        stage="Getting the audio",
+        progress=0.03,
+        error=None,
+        clips=[],
+        ai={},
+        done_blocks=0,
+    )
+    return [], 0
 
-    if resuming:
-        cache_key = job.get("_stage_cache_key")
-        if not cache_key:
-            # derive from source hash + stage + options hash
-            import hashlib
 
-            h = hashlib.sha256(
-                (
-                    str(job.get("source"))
-                    + job.get("stage", "")
-                    + str(job.get("options"))
-                ).encode()
-            ).hexdigest()[:64]
-            cache_key = h
-        # check if stage already done (using cache_key for proper idempotency)
-        # Only resume if the exact same cache_key matches — this prevents
-        # a different job with the same stage from short-circuiting to done.
-        with _db.engine.connect() as conn:
-            row = conn.execute(
-                sa.select(_db.stage_runs.c.completed_at).where(
-                    _db.stage_runs.c.job_id == job["id"],
-                    _db.stage_runs.c.stage == job.get("stage", ""),
-                    _db.stage_runs.c.cache_key == cache_key,
-                )
-            ).fetchone()
-        if row:
-            # already completed - resume from where we left off or mark as done
-            _set(job, status="running", stage=job.get("stage", ""), progress=0.5)
-            return
-    # -------------------------------------------------------------------------
-    speech = (
-        o.get("lang") if fetch_model.known(o.get("lang")) else fetch_model.DEFAULT
-    )  # the language spoken
+def _prepare_speech(job: dict[str, Any], speech: str) -> None:
+    src = job["source"]
     if (
         speech == fetch_model.DEFAULT
         and not transcribe.model_ready()
@@ -1403,60 +1363,77 @@ def _run_job(job: dict[str, Any]) -> None:
         fetch_model.ensure(
             speech, start=False
         )  # says what to do, before any time is spent on the download
-    fetch = ThreadPoolExecutor(1)
+
+
+def _download_source(
+    job: dict[str, Any], fetch: ThreadPoolExecutor
+) -> tuple[Any, bool, Any]:
+    d = Path(job["dir"])
+    o = job["options"]
+    src = job["source"]
     video = None
-    if src["type"] == "url":
-        meta = media.info(src["url"])
-        if meta["kind"] != "video":
-            raise RuntimeError(
-                "That link is a channel or playlist, not a single video. Paste the link of one video."
-            )
-        if (
-            (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-        ) > config.MAX_VIDEO_HOURS * 3600:
-            raise RuntimeError(
-                f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options."
-            )
-        if src.get("is_live"):
-            # Creator-triggered live clip: capture a bounded window
+    meta = media.info(src["url"])
+    if meta["kind"] != "video":
+        raise RuntimeError(
+            "That link is a channel or playlist, not a single video. Paste the link of one video."
+        )
+    if (
+        (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
+    ) > config.MAX_VIDEO_HOURS * 3600:
+        raise RuntimeError(
+            f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options."
+        )
+    if meta["is_live"]:
+        raise RuntimeError(
+            "This link is a live stream, so it would never finish downloading. Open the creator, "
+            "put this link under Setup, and press Start recording instead."
+        )
+    _set(
+        job,
+        title=meta["title"],
+        uploader=meta["uploader"],
+        duration=meta["duration"],
+    )
+    if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
+        _set(job, thumb=True)
+    usage.set_context(job["creator"], meta["title"])
+    span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
+    pieces = span > LONG_VIDEO or meta["duration"] <= 0
+    if (
+        not pieces
+    ):  # shorter video: fetch all of it in the background while the audio is worked on
+        video = fetch.submit(media.download, src["url"], d, int(o["quality"]))
+    seen = [-1.0]
+
+    def got(
+        p: Any,
+    ) -> None:  # the bar moves in whole percents: no need to save the file a hundred times a second
+        if p - seen[0] >= 0.01 or p >= 1:
+            seen[0] = p
+            _set(job, progress=0.03 + 0.1 * p)
+
+    audio_file = media.download_audio(src["url"], d, got)
+    return audio_file, pieces, video
+
+
+def _prepare_source(
+    job: dict[str, Any], fetch: ThreadPoolExecutor
+) -> tuple[Any, bool, Any]:
+    d = Path(job["dir"])
+    src = job["source"]
+    if src.get("is_live"):
+        audio_file = d / "live_window.mp4"
+        if not job.get("_captured"):
             _set(job, stage="Capturing live stream window")
-            win_path = d / "live_window.mp4"
             _capture_live_window(
-                src["url"], win_path, int(src.get("live_window_sec", 300))
+                src["url"], audio_file, int(src.get("live_window_sec", 300))
             )
-            src = {"type": "file", "path": str(win_path)}
-            pieces, audio_file = False, win_path
-            info = media.probe(audio_file)
-        elif meta["is_live"]:
-            raise RuntimeError(
-                "This link is a live stream, so it would never finish downloading. Open the creator, "
-                "put this link under Setup, and press Start recording instead."
-            )
-        else:
-            _set(
-                job,
-                title=meta["title"],
-                uploader=meta["uploader"],
-                duration=meta["duration"],
-            )
-            if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
-                _set(job, thumb=True)
-            usage.set_context(job["creator"], meta["title"])
-            span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-            pieces = span > LONG_VIDEO or meta["duration"] <= 0
-            if not pieces:  # shorter video: fetch all of it in the background while the audio is worked on
-                video = fetch.submit(media.download, src["url"], d, int(o["quality"]))
-            seen = [-1.0]
-
-            def got(
-                p: Any,
-            ) -> None:  # the bar moves in whole percents: no need to save the file a hundred times a second
-                if p - seen[0] >= 0.01 or p >= 1:
-                    seen[0] = p
-                    _set(job, progress=0.03 + 0.1 * p)
-
-            audio_file = media.download_audio(src["url"], d, got)
+            job["_captured"] = True
+        src = {"type": "file", "path": str(audio_file)}
+    if src["type"] == "url":
+        audio_file, pieces, video = _download_source(job, fetch)
     else:
+        video = None
         pieces, audio_file = False, Path(src["path"])
         info = media.probe(audio_file)
         if info["duration"] > config.MAX_VIDEO_HOURS * 3600:
@@ -1480,11 +1457,15 @@ def _run_job(job: dict[str, Any]) -> None:
         audio_file.unlink(missing_ok=True)
     if not job["duration"]:
         job["duration"] = len(audio) / 16000
-    lo = int((o["range_start"] or 0) * 16000)
-    hi = min(len(audio), int(o["range_end"] * 16000)) if o["range_end"] else len(audio)
-    span = (hi - lo) / 16000
-    db = media.loudness_per_second(audio[lo:hi])
+    return audio, pieces, video
 
+
+def _video_download(
+    job: dict[str, Any], video: Any, notes: list[str]
+) -> Callable[[], Any]:
+    d = Path(job["dir"])
+    o = job["options"]
+    src = job["source"]
     vlock, vstate = threading.Lock(), {}
 
     def whole_video() -> Any:
@@ -1515,15 +1496,31 @@ def _run_job(job: dict[str, Any]) -> None:
                 vstate["path"] = path
             return vstate["path"]
 
-    exact: dict[
-        Any, Any
-    ] = {}  # clip id -> (from, to, words): our own model's words for just that clip
+    return whole_video
 
-    began = {}  # clip id -> when work on it started
+
+def _clip_renderer(
+    job: dict[str, Any],
+    audio: Any,
+    lo: int,
+    hi: int,
+    pieces: bool,
+    video: Any,
+    yt_model: str,
+    notes: list[str],
+    exact: dict[Any, Any],
+    began: dict[Any, Any],
+) -> Callable[..., None]:
+    src = job["source"]
+    whole_video = _video_download(job, video, notes)
 
     def make(clip: dict[str, Any], words_now: Any, audio: Any = audio) -> None:
         began[clip["id"]] = time.time()
-        if src["type"] == "url" and (pieces or not whole_video()):
+        if (
+            src["type"] == "url"
+            and not src.get("is_live")
+            and (pieces or not whole_video())
+        ):
             _fetch_piece(job, clip, audio)
         if clip["status"] != "error" and clip.get("captions", True) and yt_model:
             # The clip was found with YouTube's transcript. What is shown on screen comes from our own model,
@@ -1549,17 +1546,20 @@ def _run_job(job: dict[str, Any]) -> None:
         if clip["status"] != "error":
             render_one(job, clip, words_now)
 
-    cpus = os.cpu_count() or 4
-    renders = ThreadPoolExecutor(
-        2 if cpus < 8 else min(6, cpus // 6)
-    )  # more clips made at once on a bigger machine
-    futures = []
-    step = BLOCK * 16000 if span > PROGRESSIVE_FROM else hi - lo
-    blocks = [(x, min(hi, x + step)) for x in range(lo, hi, step)] or [(lo, hi)]
-    words, tokens, model = [], 0, None
-    done_blocks = 0
+    return make
+
+
+def _transcript_source(
+    job: dict[str, Any], speech: str, lo: int, hi: int
+) -> tuple[Any, str]:
+    src = job["source"]
     yt = None
-    if src["type"] == "url" and config.YT_TRANSCRIPT and media.is_youtube(src["url"]):
+    if (
+        src["type"] == "url"
+        and not src.get("is_live")
+        and config.YT_TRANSCRIPT
+        and media.is_youtube(src["url"])
+    ):
         try:
             yt = media.youtube_words(src["url"])
         except Exception:  # noqa: BLE001 - no transcript to borrow: ours is written as usual
@@ -1592,35 +1592,140 @@ def _run_job(job: dict[str, Any]) -> None:
         fetch_model.ensure(
             speech, start=False
         )  # waits for a download already running, else says what to do
-    if resuming:
-        try:
-            words = json.loads((d / "words.json").read_text(encoding="utf-8"))
-        except ValueError:
-            words = []
-        done_blocks = min(int(job.get("done_blocks", 0)), len(blocks)) if words else 0
-        tokens, model = (
-            int((job.get("ai") or {}).get("tokens", 0)),
-            (job.get("ai") or {}).get("model"),
+    return yt, yt_model
+
+
+def _discover_block(
+    job: dict[str, Any],
+    bw: list[Any],
+    db: Any,
+    a: int,
+    b: int,
+    lo: int,
+    bi: int,
+    remaining: int,
+    statics: Any,
+    notes: list[str],
+) -> list[Any]:
+    o = job["options"]
+    game = job.get("game", "")
+    shift = a / 16000
+    left = int(o["max_clips"]) - len(job["clips"])
+    if left <= 0 or len(bw) < 8:
+        return []
+    quota = max(1, math.ceil(left / remaining))
+    s0 = int((a - lo) / 16000)
+    found, ai = brain.find_clips(
+        bw,
+        db[s0 : s0 + int((b - a) / 16000) + 1],
+        (b - a) / 16000,
+        job["title"],
+        job["uploader"],
+        quota,
+        int(o["min_len"]),
+        int(o["max_len"]),
+        notes.append,
+        game=game,
+    )
+    logger.info(
+        "job %s block %s: find_clips returned %d (quota=%d, max_clips=%s)",
+        job["id"],
+        bi,
+        len(found),
+        quota,
+        o.get("max_clips"),
+    )
+    previous = job.get("ai") or {}
+    job["ai"] = {
+        "tokens": previous.get("tokens", 0) + ai.get("tokens", 0),
+        "model": ai.get("model") or previous.get("model"),
+        "note": "",
+        "log": notes[-5:],
+    }
+    if ai.get("note"):
+        notes.append(ai["note"])
+    # Filter out clips that sit mostly in ad breaks or static screens
+    keep = []
+    if found and statics:
+        for c in found:
+            a_s, b_s = c["start"] + shift, c["end"] + shift
+            inside = quality.static_overlap(a_s, b_s, statics)
+            if inside > 0.5 * max(1.0, b_s - a_s):
+                notes.append(
+                    f"A clip from {round(a_s)}s was left out: it sat in an ad break or a static screen."
+                )
+            else:
+                keep.append(c)
+    else:
+        keep = list(found) if found else []
+    return keep
+
+
+def _queue_block(
+    job: dict[str, Any],
+    found: list[Any],
+    words: list[Any],
+    shift: float,
+    bi: int,
+    face: Any,
+) -> Any:
+    o = job["options"]
+    game = job.get("game", "")
+    pending: list[dict[str, Any]] = []
+    for c in found:
+        c.update(
+            id=f"clip{len(job['clips']) + len(pending) + 1:02d}",
+            start=round(c["start"] + shift, 2),
+            end=round(c["end"] + shift, 2),
+            style=o["style"],
+            layout=o["layout"],
+            captions=o.get("captions", True),
+            template=o.get("template", "bounce"),
+            look=copy.deepcopy(o.get("look", templates.DEFAULT_LOOK)),
+            status="queued",
+            version=0,
         )
-        if done_blocks < len(
-            blocks
-        ):  # words past the last finished part are transcribed again
-            cut = blocks[done_blocks][0] / 16000
-            words = [w for w in words if w["s"] < cut]
-        for c in job[
-            "clips"
-        ]:  # clips found before the restart that were not finished yet
-            if c.get("status") not in ("done", "error"):
-                c["status"] = "queued"
-                futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
+        if o.get(
+            "hook_text"
+        ):  # the person's own big text, on every clip, in place of the AI's
+            c["hook"] = o["hook_text"]
+        if o.get(
+            "description_text"
+        ):  # ...and their own description, exactly as written
+            c["description"], c["fixed_description"] = o["description_text"], True
+        else:  # no description of their own: 3 to 5 fitting hashtags go at the end of the AI's
+            hashtags.apply(c, words, job["title"], job["uploader"], game)
+        # Only the gameplay layout uses a webcam, so it is only looked for then, and only once: a
+        # stream with no webcam is not looked for again on every clip of it.
+        if o["layout"] == "gameplay" and face is False:
+            face = _facecam(job)
+        if face:
+            c["facecam"] = face
+        pending.append(c)
+    # A concurrent renderer must never persist only half a discovery block.
+    with _lock:
+        job["clips"].extend(pending)
+        job["done_blocks"] = bi + 1
         save(job)
+    renew_job_slot(job["id"])
+    return face
+
+
+def _transcriber(
+    job: dict[str, Any],
+    blocks: list[tuple[int, int]],
+    audio: Any,
+    speech: str,
+    ahead: ThreadPoolExecutor,
+    restored: int,
+) -> Callable[[int], Any]:
+    lo, hi = blocks[0][0], blocks[-1][1]
     # The transcript of the next part is written while the AI is still reading this one (the AI is a wait on the
     # network, the transcript is work on this machine), so neither waits for the other.
-    ahead = ThreadPoolExecutor(2, thread_name_prefix="ahead")
-    heard, now_on = {}, [done_blocks]
+    heard, now_on = {}, [restored]
 
     def hear(i: int, audio: Any = audio) -> None:
-        if i < len(blocks) and i >= done_blocks and i not in heard:
+        if i < len(blocks) and i >= restored and i not in heard:
             a_, b_ = blocks[i]
             last = [0.0]
 
@@ -1641,6 +1746,36 @@ def _run_job(job: dict[str, Any]) -> None:
                 ctx.bind(transcribe.transcribe), audio[a_:b_], tp, speech
             )
 
+    def block(i: int) -> Any:
+        now_on[0] = i
+        hear(i)
+        hear(i + 1)
+        return heard.pop(i).result()
+
+    return block
+
+
+def _process_blocks(
+    job: dict[str, Any],
+    words: list[Any],
+    restored: int,
+    audio: Any,
+    blocks: list[tuple[int, int]],
+    yt: Any,
+    speech: str,
+    ahead: ThreadPoolExecutor,
+    submit: Callable[..., None],
+    notes: list[str],
+) -> None:
+    lo, hi = blocks[0][0], blocks[-1][1]
+    span = (hi - lo) / 16000
+    done_blocks = job["done_blocks"]
+    if restored == done_blocks == len(blocks):
+        return
+    db = media.loudness_per_second(audio[lo:hi])
+    face: Any = False
+    transcribe_block = _transcriber(job, blocks, audio, speech, ahead, restored)
+
     # The ad breaks and static screens of the whole video, found once. It reads the video end to end,
     # so it is done here rather than for each clip, and only when asked for.
     statics = (
@@ -1649,15 +1784,21 @@ def _run_job(job: dict[str, Any]) -> None:
         else []
     )
     for bi, (a, b) in enumerate(blocks):
-        if bi < done_blocks:
-            continue  # transcribed and checked by the AI before the restart
+        if bi < min(restored, done_blocks):
+            continue
         shift = a / 16000
         where = (
             f" (minute {round((a - lo) / 16000 / 60)} of {round(span / 60)})"
             if len(blocks) > 1
             else ""
         )
-        if yt:
+        if bi < restored:
+            start = job["_checkpoint"]["start"]
+            bw = [
+                dict(w, s=round(w["s"] - shift, 2), e=round(w["e"] - shift, 2))
+                for w in words[start:]
+            ]
+        elif yt:
             _set(job, stage="Reading the transcript" + where)
             bw = [
                 dict(w, s=round(w["s"] - shift, 2), e=round(w["e"] - shift, 2))
@@ -1666,108 +1807,81 @@ def _run_job(job: dict[str, Any]) -> None:
             ]
         else:
             _set(job, stage="Writing the transcript" + where)
-            now_on[0] = bi
-            hear(bi)
-            hear(bi + 1)
-            bw = heard.pop(bi).result()
+            bw = transcribe_block(bi)
         _set(
             job, progress=max(job["progress"], 0.14 + 0.78 * (b - lo) / max(1, hi - lo))
         )
-        words += [
-            dict(w, s=round(w["s"] + shift, 2), e=round(w["e"] + shift, 2)) for w in bw
-        ]
-        (d / "words.json").write_text(json.dumps(words), encoding="utf-8")
-        _set(job, stage="Finding the best moments" + where, word_count=len(words))
-        left = int(o["max_clips"]) - len(job["clips"])
-        if left <= 0 or len(bw) < 8:
-            job["done_blocks"] = bi + 1
+        if bi >= restored:
+            start = len(words)
+            words += [
+                dict(w, s=round(w["s"] + shift, 2), e=round(w["e"] + shift, 2))
+                for w in bw
+            ]
+            job_recovery.write_words(job, words, bi + 1, len(blocks), start)
             save(job)
+            job_recovery.mirror(job)
+        if bi < done_blocks:
             renew_job_slot(job["id"])
             continue
-        quota = max(1, math.ceil(left / (len(blocks) - bi)))
-        s0 = int((a - lo) / 16000)
-        found, ai = brain.find_clips(
-            bw,
-            db[s0 : s0 + int((b - a) / 16000) + 1],
-            (b - a) / 16000,
-            job["title"],
-            job["uploader"],
-            quota,
-            int(o["min_len"]),
-            int(o["max_len"]),
-            notes.append,
-            game=game,
+        _set(job, stage="Finding the best moments" + where, word_count=len(words))
+        found = _discover_block(
+            job, bw, db, a, b, lo, bi, len(blocks) - bi, statics, notes
         )
-        logger.info(
-            "job %s block %s: find_clips returned %d (quota=%d, max_clips=%s)",
-            job["id"],
-            bi,
-            len(found),
-            quota,
-            o.get("max_clips"),
+        face = _queue_block(job, found, words, shift, bi, face)
+        for clip in found:
+            submit(clip)
+
+
+def _process_video(
+    job: dict[str, Any],
+    words: list[Any],
+    restored: int,
+    pending: list[Any],
+    notes: list[str],
+    fetch: ThreadPoolExecutor,
+    renders: ThreadPoolExecutor,
+    ahead: ThreadPoolExecutor,
+) -> None:
+    o = job["options"]
+    speech = (
+        o.get("lang") if fetch_model.known(o.get("lang")) else fetch_model.DEFAULT
+    )  # the language spoken
+    complete = restored > 0 and restored == job["_checkpoint"]["total"]
+    if not complete:
+        _prepare_speech(job, speech)
+    audio, pieces, video = _prepare_source(job, fetch)
+    lo = int((o["range_start"] or 0) * 16000)
+    hi = min(len(audio), int(o["range_end"] * 16000)) if o["range_end"] else len(audio)
+    span = (hi - lo) / 16000
+    if hi <= lo:
+        raise ValueError("Choose a range containing audio.")
+    step = BLOCK * 16000 if span > PROGRESSIVE_FROM else hi - lo
+    blocks = [(x, min(hi, x + step)) for x in range(lo, hi, step)] or [(lo, hi)]
+    if restored and len(blocks) != job["_checkpoint"]["total"]:
+        raise RuntimeError(
+            "The video duration changed. Start a new job for the updated video."
         )
-        tokens += ai.get("tokens", 0)
-        model = ai.get("model") or model
-        if ai.get("note"):
-            notes.append(ai["note"])
-        # Filter out clips that sit mostly in ad breaks or static screens
-        keep = []
-        if found and statics:
-            for c in found:
-                a_s, b_s = c["start"] + shift, c["end"] + shift
-                inside = quality.static_overlap(a_s, b_s, statics)
-                if inside > 0.5 * max(1.0, b_s - a_s):
-                    notes.append(
-                        f"A clip from {round(a_s)}s was left out: it sat in an ad break or a static screen."
-                    )
-                else:
-                    keep.append(c)
-        else:
-            keep = list(found) if found else []
-        found = keep
-        logger.info(
-            "job %s block %s: after static filter %d remain", job["id"], bi, len(found)
-        )
-        for c in found:
-            c.update(
-                id=f"clip{len(job['clips']) + 1:02d}",
-                start=round(c["start"] + shift, 2),
-                end=round(c["end"] + shift, 2),
-                style=o["style"],
-                layout=o["layout"],
-                captions=o.get("captions", True),
-                template=o.get("template", "bounce"),
-                look=copy.deepcopy(o.get("look", templates.DEFAULT_LOOK)),
-                status="queued",
-                version=0,
-            )
-            if o.get(
-                "hook_text"
-            ):  # the person's own big text, on every clip, in place of the AI's
-                c["hook"] = o["hook_text"]
-            if o.get(
-                "description_text"
-            ):  # ...and their own description, exactly as written
-                c["description"], c["fixed_description"] = o["description_text"], True
-            else:  # no description of their own: 3 to 5 fitting hashtags go at the end of the AI's
-                hashtags.apply(c, words, job["title"], job["uploader"], game)
-            # Only the gameplay layout uses a webcam, so it is only looked for then, and only once: a
-            # stream with no webcam is not looked for again on every clip of it.
-            if o["layout"] == "gameplay" and face is False:
-                face = _facecam(job)
-            if face:
-                c["facecam"] = face
-            job["clips"].append(c)
-            futures.append((renders.submit(ctx.bind(make), c, list(words)), c))
-        logger.info(
-            "job %s block %s: clips total now %d", job["id"], bi, len(job["clips"])
-        )
-        job["ai"] = {"model": model, "tokens": tokens, "note": "", "log": notes[-5:]}
-        job["done_blocks"] = (
-            bi + 1
-        )  # a restart from here on carries on with the next part
-        save(job)
-        renew_job_slot(job["id"])
+    if complete:
+        yt, yt_model = None, job.get("_checkpoint", {}).get("caption_model", "")
+    else:
+        yt, yt_model = _transcript_source(job, speech, lo, hi)
+        job["_checkpoint"]["caption_model"] = yt_model
+    exact: dict[Any, Any] = {}
+    began: dict[Any, Any] = {}
+    make = _clip_renderer(
+        job, audio, lo, hi, pieces, video, yt_model, notes, exact, began
+    )
+    futures = []
+
+    def submit(clip: dict[str, Any]) -> None:
+        clip["status"] = "queued"
+        futures.append((renders.submit(ctx.bind(make), clip, list(words)), clip))
+
+    _process_blocks(
+        job, words, restored, audio, blocks, yt, speech, ahead, submit, notes
+    )
+    for clip in pending:
+        submit(clip)
     if futures:
         _set(job, stage="Finishing the clips", progress=max(job["progress"], 0.92))
     _wait_for_clips(job, futures, began, renders._max_workers)
@@ -1775,11 +1889,14 @@ def _run_job(job: dict[str, Any]) -> None:
         for a_s, b_s, tw in exact.values():
             words = [w for w in words if not a_s <= w["s"] < b_s] + tw
         words.sort(key=lambda w: w["s"])
-        (d / "words.json").write_text(json.dumps(words), encoding="utf-8")
-    renders.shutdown(wait=False)
-    ahead.shutdown(wait=False)
-    fetch.shutdown(wait=False)
-    del audio
+        job_recovery.write_words(job, words, len(blocks), len(blocks), 0)
+        save(job)
+        job_recovery.mirror(job)
+
+
+def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
+    ai = job.get("ai") or {}
+    tokens, model = ai.get("tokens", 0), ai.get("model")
     clips = job["clips"]
     job["ai"] = {
         "model": model,
@@ -1806,11 +1923,34 @@ def _run_job(job: dict[str, Any]) -> None:
             f"/app/creators/{job['creator']}" if job.get("creator") else "/app/videos",
         )
     except Exception as exc:  # noqa: BLE001
-        logger.debug("Ignored exception at app/jobs.py:1485: %s", exc)
+        logger.debug("Could not notify creator of job completion: %s", exc)
     creators.log(
         job["creator"],
         f"Video finished with {len(clips)} clips in {round(time.time() - t0)}s: {job['title']}",
     )
+
+
+def _run_job(job: dict[str, Any]) -> None:
+    t0 = time.time()
+    words, restored = _prepare_job(job)
+    notes = list((job.get("ai") or {}).get("log", []))
+    pending = [clip for clip in job["clips"] if job_recovery.needs_render(job, clip)]
+    complete = (
+        restored > 0 and restored == job["_checkpoint"]["total"] == job["done_blocks"]
+    )
+    if pending or not complete:
+        fetch = ThreadPoolExecutor(1)
+        ahead = ThreadPoolExecutor(2, thread_name_prefix="ahead")
+        cpus = os.cpu_count() or 4
+        renders = ThreadPoolExecutor(
+            2 if cpus < 8 else min(6, cpus // 6)
+        )  # more clips made at once on a bigger machine
+        try:
+            _process_video(job, words, restored, pending, notes, fetch, renders, ahead)
+        finally:
+            for pool in (ahead, renders, fetch):
+                pool.shutdown(wait=False, cancel_futures=True)
+    _finish_job(job, t0, notes)
 
 
 def _worker(quick_only: bool = False) -> None:
@@ -1983,7 +2123,7 @@ def shutdown() -> None:
             try:
                 save(j)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception at app/jobs.py:1579: %s", exc)
+                logger.debug("Could not flush job on shutdown: %s", exc)
     # Terminate all live session recordings
     from . import live
 
@@ -1991,7 +2131,7 @@ def shutdown() -> None:
         try:
             s.stop("Server shutting down")
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Ignored exception at app/jobs.py:1587: %s", exc)
+            logger.debug("Could not stop live session on shutdown: %s", exc)
     # Reset shutdown flag so future starts work normally
     _shutdown.clear()
 

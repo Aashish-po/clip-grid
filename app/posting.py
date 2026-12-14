@@ -54,6 +54,7 @@ except ModuleNotFoundError:
 # Legacy in-memory mirror kept for tests/compat; production state lives in db.posts.
 _posts: list[dict[str, Any]] = []
 _enqueue_lock = threading.RLock()
+_wake = threading.Event()
 PENDING_REVIEW = "pending_review"
 SCHEDULED = "scheduled"
 UPLOADING = "uploading"
@@ -65,6 +66,10 @@ CANCELLED = "cancelled"
 DELETED = "deleted"
 
 OPEN_STATES = (SCHEDULED, UPLOADING, PROCESSING)
+
+
+class InvalidSelection(ValueError):
+    """The requested manual destinations cannot be queued together."""
 
 
 def forget(uid: str) -> None:
@@ -134,6 +139,7 @@ def _decide_post_rights(
     account: Mapping[str, Any],
     now: float,
     allow_below_minimum: bool = False,
+    manual: bool = False,
 ) -> tuple[bool, str, float | None]:
     """
     Make a policy decision for posting.
@@ -206,7 +212,7 @@ def _decide_post_rights(
         daily_count=daily_count,
         daily_cap=daily_cap,
         since_last_post_min=since_last_post_min,
-        min_spacing_min=min_spacing_min,
+        min_spacing_min=0 if manual else min_spacing_min,
         score=float(clip.get("score", 0)),
         min_score=min_score,
         duplicate=duplicate,
@@ -234,6 +240,7 @@ def _save_post_row(
     attempt: int = 0,
     error_class: str | None = None,
     decision_reason: str = "",
+    manual: bool = False,
 ) -> tuple[int, bool]:
     """Insert a delivery without resetting existing history; return its ID and whether it was created."""
     uid = ctx.uid()
@@ -280,6 +287,7 @@ def _save_post_row(
             attempt=attempt,
             error_class=error_class,
             decision_reason=decision_reason,
+            manual=manual,
             title=clip.get("title") or clip.get("hook") or "Clip",
             score=clip.get("score", 0),
             created_at=now,
@@ -294,7 +302,9 @@ def _mirror_post(post_id: int) -> None:
     """Copy the post's state onto its clip so the clip card can show it."""
     with db.engine.connect() as conn:
         post_row = conn.execute(
-            db.posts.select().where(db.posts.c.id == post_id)
+            db.posts.select().where(
+                db.posts.c.id == post_id, db.posts.c.user_id == ctx.uid()
+            )
         ).fetchone()
 
     if not post_row:
@@ -307,6 +317,7 @@ def _mirror_post(post_id: int) -> None:
     clip = next((c for c in job["clips"] if c["id"] == post_row.clip_id), None)
     if clip is not None:
         clip.setdefault("posts", {})[str(post_row.id)] = {
+            "account_id": post_row.account_id,
             "account_name": post_row.account_name,
             "platform": post_row.platform,
             "state": post_row.state,
@@ -329,13 +340,35 @@ def enqueue_with_results(
     """Enqueue or replay deliveries and report the persisted state for each account."""
     candidates: list[dict[str, Any]] = []
     now_ts = time.time()
+    manual = now or scheduled_for is not None
+    if job.get("user", ctx.uid()) != ctx.uid():
+        raise InvalidSelection("This clip is unavailable.")
+    limit = accounts.MAX_ACCOUNTS_PER_PLATFORM
+    if manual and (
+        isinstance(account_ids, str)
+        or not account_ids
+        or len(account_ids) > limit * len(accounts.PLATFORM_NAMES)
+        or any(not isinstance(aid, str) or not aid.strip() for aid in account_ids)
+        or len(set(account_ids)) != len(account_ids)
+    ):
+        raise InvalidSelection("Choose distinct connected accounts.")
 
+    counts: dict[str, int] = {}
     for aid in account_ids:
         acc = accounts.get(aid)
+        if manual:
+            if not acc or acc.get("id") != aid or not accounts.account_ready(acc)[0]:
+                raise InvalidSelection("One or more accounts are unavailable.")
+            platform = acc["platform"]
+            counts[platform] = counts.get(platform, 0) + 1
+            if counts[platform] > limit:
+                raise InvalidSelection(f"Choose up to {limit} accounts per platform.")
         if not acc:
             continue
 
-        allowed, reason, veto_until = _decide_post_rights(job, clip, acc, now_ts)
+        allowed, reason, veto_until = _decide_post_rights(
+            job, clip, acc, now_ts, manual=manual
+        )
 
         if allowed:
             state = SCHEDULED
@@ -382,6 +415,7 @@ def enqueue_with_results(
                             scheduled_at=item["scheduledAt"],
                             veto_until=item["vetoUntil"],
                             decision_reason=item["decisionReason"],
+                            manual=manual,
                         )
                         row = conn.execute(
                             db.posts.select().where(db.posts.c.id == post_id)
@@ -407,18 +441,16 @@ def enqueue_with_results(
                 if attempt:
                     raise
 
-    for item in results:
+    for candidate, item in zip(candidates, results, strict=True):
         _mirror_post(int(item["id"]))
         if item["created"] and item["decisionAllowed"]:
-            account = next(
-                candidate["account"]
-                for candidate in candidates
-                if candidate["account"]["id"] == item["accountId"]
-            )
+            account = candidate["account"]
             creators.log(
                 str(job.get("creator") or ""),
                 f"Queued for {account['name']}: {clip.get('title') or clip.get('hook')}",
             )
+    if now:
+        _wake.set()
     return results
 
 
@@ -489,7 +521,11 @@ def _post_row_to_dict(row: Any) -> dict[str, Any]:
 def _run_post(post_id: int) -> None:
     """Execute the actual upload for a post."""
     with db.engine.connect() as conn:
-        row = conn.execute(db.posts.select().where(db.posts.c.id == post_id)).fetchone()
+        row = conn.execute(
+            db.posts.select().where(
+                db.posts.c.id == post_id, db.posts.c.user_id == ctx.uid()
+            )
+        ).fetchone()
 
     if not row:
         return
@@ -501,9 +537,11 @@ def _run_post(post_id: int) -> None:
         else None
     )
     acc = accounts.get(row.account_id)
+    if acc and (acc.get("id") != row.account_id or acc.get("platform") != row.platform):
+        acc = None
 
     now = time.time()
-    if row.state != SCHEDULED:
+    if row.state != SCHEDULED or row.scheduled_at is None or row.scheduled_at > now:
         return
 
     if row.veto_until and float(row.veto_until) > now:
@@ -532,6 +570,7 @@ def _run_post(post_id: int) -> None:
             acc,
             now,
             allow_below_minimum=row.decision_reason == "approved below minimum",
+            manual=row.manual,
         )
         if not allowed:
             with db.engine.connect() as conn:
@@ -573,6 +612,7 @@ def _run_post(post_id: int) -> None:
         conn.commit()
     if not claimed.rowcount:
         return
+    ctx.bump()
 
     try:
         if job is None or not clip or clip.get("status") != "done":
@@ -624,8 +664,6 @@ def _run_post(post_id: int) -> None:
             )
             conn.commit()
 
-        creators.log(str(row.creator_id), f"Posted to {acc['name']}: {title}")
-
     except Exception as e:  # noqa: BLE001
         # NOTE: accounts.TokenRefreshError (incl. its retryable flag) is not
         # handled specially here; it falls through to the generic retry below.
@@ -667,6 +705,9 @@ def _run_post(post_id: int) -> None:
                     kind="post",
                 )
             conn.commit()
+    else:
+        # A logging failure must never put a successful upload back on the queue.
+        creators.log(str(row.creator_id), f"Posted to {acc['name']}: {title}")
 
     _mirror_post(post_id)
 
@@ -743,36 +784,55 @@ def reconcile() -> int:
     return healed
 
 
+def _upload(uid: str, post_id: int) -> None:
+    try:
+        with ctx.as_user(uid):
+            _run_post(post_id)
+    except Exception:
+        logger.exception("Could not process delivery %s", post_id)
+    finally:
+        _wake.set()
+
+
 def _run() -> None:
     """Main posting loop - processes due posts."""
+    active: dict[tuple[str, str], threading.Thread] = {}
     while True:
-        time.sleep(15)
+        _wake.wait(2)
+        _wake.clear()
+        active = {key: worker for key, worker in active.items() if worker.is_alive()}
         now = time.time()
 
         with db.engine.connect() as conn:
             due_rows = conn.execute(
-                db.posts.select().where(
+                sa.select(db.posts.c.id, db.posts.c.user_id, db.posts.c.account_id)
+                .where(
                     sa.and_(
                         db.posts.c.state == SCHEDULED,
                         db.posts.c.scheduled_at <= now,
                     )
                 )
+                .order_by(db.posts.c.scheduled_at, db.posts.c.id)
             ).fetchall()
 
+        # Serialize each account so the next policy check sees the previous upload.
+        seen = set(active)
         for row in due_rows:
+            if len(active) >= 4:
+                break
+            key = (str(row.user_id), str(row.account_id))
+            if key in seen:
+                continue
+            seen.add(key)
             try:
                 with ctx.as_user(str(row.user_id)):
                     if accounts.settings()["paused"]:
                         continue
-
-                    with db.engine.connect() as conn:
-                        current = conn.execute(
-                            db.posts.select().where(db.posts.c.id == row.id)
-                        ).fetchone()
-                        if not current or current.state != SCHEDULED:
-                            continue
-
-                    _run_post(int(row.id))
+                worker = threading.Thread(
+                    target=_upload, args=(key[0], int(row.id)), daemon=True
+                )
+                worker.start()
+                active[key] = worker
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignored exception at app/posting.py:762: %s", exc)
 
@@ -786,7 +846,7 @@ def _run() -> None:
                 with db.engine.connect() as conn:
                     conn.execute(
                         db.posts.update()
-                        .where(db.posts.c.id == row.id)
+                        .where(db.posts.c.id == row.id, db.posts.c.state == RETRY_WAIT)
                         .values(
                             state=SCHEDULED,
                             scheduled_at=now + 60.0,
@@ -870,175 +930,6 @@ def _stats() -> None:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignored exception at app/posting.py:857: %s", exc)
         time.sleep(1800)
-
-
-def cancel(pid: str) -> None:
-    """Cancel a scheduled post."""
-    post_id = int(pid)
-    with db.engine.connect() as conn:
-        row = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.id == post_id,
-                    db.posts.c.user_id == ctx.uid(),
-                )
-            )
-        ).fetchone()
-
-        if not row or row.state != SCHEDULED:
-            raise ValueError("Only posts that are still waiting can be cancelled.")
-
-        result = conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.id == row.id,
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.state == SCHEDULED,
-                )
-            )
-            .values(
-                state=CANCELLED,
-                updated_at=time.time(),
-            )
-        )
-        conn.commit()
-        if result.rowcount != 1:
-            raise ValueError(
-                "This delivery is no longer waiting and could not be cancelled."
-            )
-
-    _mirror_post(post_id)
-
-
-def approve(
-    pid: str,
-    scheduled_at: float,
-    veto_until: float | None,
-    decision_reason: str,
-) -> None:
-    """Approve a pending delivery without overriding current posting policy."""
-    post_id = int(pid)
-    with db.engine.connect() as conn:
-        result = conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.id == post_id,
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.state == PENDING_REVIEW,
-                )
-            )
-            .values(
-                state=SCHEDULED,
-                scheduled_at=scheduled_at,
-                veto_until=veto_until,
-                decision_reason=decision_reason,
-                updated_at=time.time(),
-            )
-        )
-        conn.commit()
-    if result.rowcount != 1:
-        raise ValueError("This delivery is no longer waiting for approval.")
-    _mirror_post(post_id)
-
-
-def reschedule(
-    pid: str,
-    scheduled_at: float,
-    veto_until: float | None,
-    decision_reason: str,
-) -> None:
-    """Move a waiting delivery only if it has not been claimed by the worker."""
-    post_id = int(pid)
-    with db.engine.connect() as conn:
-        result = conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.id == post_id,
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.state == SCHEDULED,
-                )
-            )
-            .values(
-                scheduled_at=scheduled_at,
-                veto_until=veto_until,
-                decision_reason=decision_reason,
-                updated_at=time.time(),
-            )
-        )
-        conn.commit()
-    if result.rowcount != 1:
-        raise ValueError(
-            "This delivery is no longer waiting and cannot be rescheduled."
-        )
-    _mirror_post(post_id)
-
-
-def retry(pid: str) -> None:
-    """Retry a failed or cancelled post."""
-    post_id = int(pid)
-    with db.engine.connect() as conn:
-        row = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.id == post_id,
-                    db.posts.c.user_id == ctx.uid(),
-                )
-            )
-        ).fetchone()
-
-        if not row or row.state not in (FAILED, CANCELLED):
-            raise ValueError("Only failed or cancelled posts can be retried.")
-
-        conn.execute(
-            db.posts.update()
-            .where(db.posts.c.id == row.id)
-            .values(
-                state=SCHEDULED,
-                scheduled_at=time.time(),
-                attempt=0,
-                error_class=None,
-                decision_reason="",
-                updated_at=time.time(),
-            )
-        )
-        conn.commit()
-
-    _mirror_post(post_id)
-
-
-def approve_clip(
-    job_id: str, clip_id: str, account_ids: Sequence[Any]
-) -> dict[str, int]:
-    """Approve a clip for posting to specific accounts (from Inbox)."""
-    job = jobs.get(job_id)
-    clip = (
-        next((c for c in job["clips"] if c["id"] == clip_id), None)
-        if job is not None
-        else None
-    )
-    if job is None or not clip or clip.get("status") != "done":
-        raise ValueError("That clip is not ready")
-
-    enqueue(job, clip, account_ids, now=True)
-    return {"queued": len(account_ids)}
-
-
-def reject_clip(job_id: str, clip_id: str) -> dict[str, bool]:
-    """Reject a clip (mark as rejected so it doesn't appear in Inbox)."""
-    job = jobs.get(job_id)
-    if job is None:
-        raise ValueError("Job not found")
-
-    clip = next((c for c in job["clips"] if c["id"] == clip_id), None)
-    if not clip:
-        raise ValueError("Clip not found")
-
-    clip["rejected"] = True
-    jobs.save(job)
-    return {"ok": True}
 
 
 def overview() -> dict[str, Any]:

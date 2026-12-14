@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -7,7 +8,28 @@ import tailwindcss from "@tailwindcss/vite";
 const target = process.env.CLIPGRID_DEV_TARGET || "http://127.0.0.1:8090";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      // Keep FastAPI's static paths in dist and the unbuilt desktop shortcut working.
+      name: "clipgrid-static-paths",
+      generateBundle() {
+        for (const fileName of ["brand/favicon.svg", "assets/ascii.js"]) {
+          const source = readFileSync(new URL(fileName, import.meta.url));
+          this.emitFile({ type: "asset", fileName, source });
+        }
+        const source = readFileSync(new URL("./public/favicon.svg", import.meta.url));
+        this.emitFile({ type: "asset", fileName: "assets/favicon.svg", source });
+      },
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url?.split("?")[0] === "/assets/favicon.svg") req.url = "/favicon.svg";
+          next();
+        });
+      },
+    },
+  ],
   base: "/",
   build: {
     outDir: "dist",

@@ -22,14 +22,16 @@ import re
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypedDict
 from urllib.parse import urlparse, urlsplit
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy.orm import Session
 
-from . import config
+from . import ai_telemetry, config, ctx
 
 # AI provider keys live in the OS credential manager instead of ai.json so they
 # are never written in clear text to disk. On headless Linux (CI, Docker,
@@ -1148,11 +1150,52 @@ def _parse(text: str | None) -> Any:
 
 
 # ---------------------------------------------------------------- one call
+_attempt: ContextVar[tuple[str, bool]] = ContextVar(
+    "ai_attempt", default=("scoring", False)
+)
+
+
+def _telemetry_session() -> Session:
+    from . import db
+
+    return Session(db.engine)
+
+
+def _provider_post(model: str, url: str, **kwargs: Any) -> httpx.Response:
+    user = ctx.uid_or_none()
+    if not user:
+        return httpx.post(url, **kwargs)
+    task, fallback = _attempt.get()
+    with ai_telemetry.track_ai_call(
+        session_factory=_telemetry_session,
+        user_id=user,
+        task=task,
+        provider=provider(),
+        model_id=model,
+        is_fallback=fallback,
+    ) as metrics:
+        response = httpx.post(url, **kwargs)
+        metrics.status_code = response.status_code
+        # Capture billed tokens even when the answer later fails schema parsing.
+        try:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = _from_events(response.text)
+            metrics.usage = ai_telemetry.extract_token_usage(payload)
+        except Exception:  # noqa: BLE001 - optional metadata must never invalidate a response
+            ai_telemetry.telemetry_logger.warning("Could not read AI token counts")
+        return response
+
+
 def call(
     model: str,
     prompt: str,
     schema: Mapping[str, Any],
     timeout: float | None = None,
+    *,
+    task: str = "chat",
+    is_fallback: bool = False,
 ) -> tuple[Any, int, int]:
     """Ask one model. Returns (the parsed JSON answer, tokens sent, tokens written back).
 
@@ -1162,12 +1205,19 @@ def call(
         endpoint = validate_endpoint_url(base_url())
     except ValueError as e:
         raise AIError(str(e)) from e
-    return {
+    adapter = {
         "gemini": _gemini,
         "openai_chat": _openai,
         "openai_responses": _openai_responses,
         "anthropic": _anthropic,
-    }[protocol()](model, prompt, schema, timeout, endpoint)
+    }[protocol()]
+    if task not in ai_telemetry.VALID_TELEMETRY_TASKS:
+        task = "chat"
+    token = _attempt.set((task, is_fallback))
+    try:
+        return adapter(model, prompt, schema, timeout, endpoint)
+    finally:
+        _attempt.reset(token)
 
 
 def see(
@@ -1199,7 +1249,8 @@ def see(
                 }
             ]
         }
-        r = httpx.post(
+        r = _provider_post(
+            model,
             _gemini_url(model, endpoint),
             json=gem_body,
             headers={"x-goog-api-key": key(), "User-Agent": "ClipGrid/1.0"},
@@ -1234,7 +1285,8 @@ def see(
                 }
             ],
         }
-        r = httpx.post(
+        r = _provider_post(
+            model,
             _endpoint_url(endpoint, "/messages"),
             json=ant_body,
             timeout=timeout or 120,
@@ -1273,7 +1325,8 @@ def see(
             ],
             "store": False,
         }
-        r = httpx.post(
+        r = _provider_post(
+            model,
             _endpoint_url(endpoint, "/responses"),
             json=body,
             headers=headers,
@@ -1305,7 +1358,8 @@ def see(
             }
         ],
     }
-    r = httpx.post(
+    r = _provider_post(
+        model,
         _endpoint_url(endpoint, "/chat/completions"),
         json=oai_body,
         headers=headers,
@@ -1349,7 +1403,7 @@ def _gemini(
             "responseSchema": schema,
         },
     }
-    r = httpx.post(url, json=body, headers=headers, timeout=timeout or 120)
+    r = _provider_post(model, url, json=body, headers=headers, timeout=timeout or 120)
     used_plain = False
     if (
         r.status_code in (400, 422)
@@ -1362,7 +1416,9 @@ def _gemini(
                 {"role": "user", "parts": [{"text": _wrapped(prompt, schema)}]}
             ]
         }
-        r = httpx.post(url, json=plain, headers=headers, timeout=timeout or 120)
+        r = _provider_post(
+            model, url, json=plain, headers=headers, timeout=timeout or 120
+        )
         used_plain = True
     if r.status_code != 200:
         _fail(r, model)
@@ -1530,7 +1586,9 @@ def _post(
     """
     local = provider() in NO_KEY
     try:
-        return httpx.post(url, json=json, headers=headers, timeout=timeout)
+        return _provider_post(
+            json["model"], url, json=json, headers=headers, timeout=timeout
+        )
     except httpx.ConnectError as exc:
         if local:
             raise RuntimeError(

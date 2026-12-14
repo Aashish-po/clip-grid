@@ -353,19 +353,24 @@ import asyncio
 import os
 from unittest import mock
 os.environ["CLIPGRID_CLIENT_IP_HEADER"] = "CF-Connecting-IP"
-os.environ["CLIPGRID_TRUST_PROXY"] = "1"
+os.environ["CLIPGRID_AUTO_RELOAD"] = "0"
+os.environ["CLIPGRID_OPEN_BROWSER"] = "0"
 from fastapi import Request
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app import server
-captured = {}
-with mock.patch.object(server.uvicorn, "run", side_effect=lambda *a, **k: captured.update(k)):
-    server.main()
+def startup_config(trust):
+    os.environ["CLIPGRID_TRUST_PROXY"] = trust
+    with mock.patch.object(server.uvicorn.Server, "run", autospec=True) as run:
+        server.main()
+        run.assert_called_once()
+        return run.call_args.args[0].config
+captured = startup_config("1")
 seen = []
 async def inner(scope, receive, send):
     seen.append(server._ip(Request(scope)))
 middleware = (
-    ProxyHeadersMiddleware(inner, trusted_hosts=captured["forwarded_allow_ips"])
-    if captured.get("proxy_headers")
+    ProxyHeadersMiddleware(inner, trusted_hosts=captured.forwarded_allow_ips)
+    if captured.proxy_headers
     else inner
 )
 async def check_requests():
@@ -380,10 +385,7 @@ async def check_requests():
             "scheme": "http",
         }, None, None)
 asyncio.run(check_requests())
-os.environ["CLIPGRID_TRUST_PROXY"] = "0"
-with mock.patch.object(server.uvicorn, "run", side_effect=lambda *a, **k: captured.update(k)):
-    server.main()
-seen.append(str(captured.get("proxy_headers")))
+seen.append(str(startup_config("0").proxy_headers))
 print(" ".join(seen))
 """
     checks.expect(

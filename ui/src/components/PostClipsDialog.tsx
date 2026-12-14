@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Dialog from "./Dialog";
 import { apiFetch } from "../lib/api";
-import { fetchSchedule, type PublishingAccount } from "../lib/schedule";
+import { fetchSchedule, type ScheduleCapabilities } from "../lib/schedule";
+import PublishingAccounts from "./PublishingAccounts";
 import { clipKey, type ClipItem } from "../lib/clips";
 
 interface PostClipsDialogProps {
@@ -21,7 +22,7 @@ export default function PostClipsDialog({
   onComplete,
 }: PostClipsDialogProps) {
   const navigate = useNavigate();
-  const [accounts, setAccounts] = useState<PublishingAccount[]>([]);
+  const [capabilities, setCapabilities] = useState<ScheduleCapabilities>({ accounts: [], platforms: [] });
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -30,7 +31,7 @@ export default function PostClipsDialog({
   useEffect(() => {
     const controller = new AbortController();
     void fetchSchedule(controller.signal, 1)
-      .then((response) => setAccounts(response.capabilities.accounts))
+      .then((response) => setCapabilities(response.capabilities))
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : "Could not load publishing accounts.");
@@ -42,21 +43,8 @@ export default function PostClipsDialog({
     return () => controller.abort();
   }, []);
 
-  const toggleAccount = (id: string) => {
-    setSelectedAccountIds((previous) =>
-      previous.includes(id)
-        ? previous.filter((selected) => selected !== id)
-        : [...previous, id],
-    );
-    setError("");
-  };
-
   const submit = async () => {
-    if (submitting) return;
-    if (availableAccounts.length === 0) {
-      setError("Connect a publishing account in Settings before posting clips.");
-      return;
-    }
+    if (submitting || !clips.length) return;
     if (selectedAccountIds.length === 0) {
       setError("Choose at least one publishing account.");
       return;
@@ -95,8 +83,8 @@ export default function PostClipsDialog({
     }
 
     const messages = [
-      queuedCount ? `${queuedCount} delivery${queuedCount === 1 ? "" : "ies"} queued.` : "",
-      reviewCount ? `${reviewCount} delivery${reviewCount === 1 ? "" : "ies"} need review.` : "",
+      queuedCount ? `${queuedCount} ${queuedCount === 1 ? "delivery" : "deliveries"} queued.` : "",
+      reviewCount ? `${reviewCount} ${reviewCount === 1 ? "delivery needs" : "deliveries need"} review.` : "",
     ].filter(Boolean);
     onComplete(
       successfulKeys,
@@ -106,8 +94,6 @@ export default function PostClipsDialog({
     setSubmitting(false);
   };
 
-  const availableAccounts = accounts.filter((account) => account.publishingAvailable);
-
   return (
     <Dialog
       title={clips.length === 1 ? "Queue clip for posting" : `Queue ${clips.length} clips`}
@@ -115,13 +101,13 @@ export default function PostClipsDialog({
       cancelLabel="Cancel"
       confirmLabel="Queue clips"
       busy={submitting}
-      confirmDisabled={availableAccounts.length === 0}
+      confirmDisabled={!clips.length || !selectedAccountIds.length}
       onCancel={onCancel}
       onConfirm={() => void submit()}
     >
       {loadingAccounts ? (
         <p role="status" className="muted">Loading publishing accounts…</p>
-      ) : accounts.length === 0 ? (
+      ) : capabilities.accounts.length === 0 ? (
         <p className="muted">
           Connect a publishing account in{" "}
           <a
@@ -136,28 +122,13 @@ export default function PostClipsDialog({
           before posting clips.
         </p>
       ) : (
-        <fieldset className="stack tight" disabled={submitting}>
-          <legend className="small font-medium">Publishing accounts</legend>
-          {accounts.map((account) => (
-            <label key={account.id} className="row gap-2">
-              <input
-                type="checkbox"
-                checked={selectedAccountIds.includes(account.id)}
-                disabled={!account.publishingAvailable || submitting}
-                onChange={() => toggleAccount(account.id)}
-              />
-              <span>
-                {account.displayName} <span className="muted">({account.platform})</span>
-                {!account.publishingAvailable && account.reason && (
-                  <span className="block small muted">{account.reason}</span>
-                )}
-              </span>
-            </label>
-          ))}
-          {availableAccounts.length === 0 && (
-            <p className="small text-danger">No connected accounts are ready to publish.</p>
-          )}
-        </fieldset>
+        <PublishingAccounts
+          capabilities={capabilities}
+          selected={selectedAccountIds}
+          clipCount={clips.length}
+          disabled={submitting}
+          onChange={setSelectedAccountIds}
+        />
       )}
       {error && <p className="small text-danger" role="alert">{error}</p>}
     </Dialog>

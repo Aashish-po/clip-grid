@@ -32,6 +32,8 @@ server.err
 tmp/
 temp/
 .a11y-history/
+qa-dec14/
+
 
 # Python Caches & Packaging
 __pycache__/

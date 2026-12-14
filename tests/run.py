@@ -217,6 +217,11 @@ def main() -> int:
             ["tests/test_connect.py", BASE],
             "local",
         ),
+        (
+            "multiple publishing accounts",
+            ["-m", "pytest", "-q", "tests/test_multi_accounts.py"],
+            "local",
+        ),
         ("deleting and bulk actions", ["tests/test_delete.py", BASE], "local"),
         (
             "finding the facecam in a gaming stream",
@@ -276,6 +281,7 @@ def main() -> int:
             ["tests/test_jobsave.py", BASE],
             "local",
         ),
+        ("video job recovery", ["tests/test_job_recovery.py"], "local"),
         (
             "security: visitor address, email addresses, Google sign-in, prompts",
             ["tests/test_hardening.py", BASE],
@@ -344,6 +350,11 @@ def main() -> int:
         (
             "AI circuit breaker resilience",
             ["tests/test_ai_resilience.py"],
+            "local",
+        ),
+        (
+            "AI telemetry attempts",
+            ["-m", "pytest", "-q", "tests/test_ai_telemetry_attempts.py"],
             "local",
         ),
         (

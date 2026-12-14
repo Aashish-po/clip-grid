@@ -309,12 +309,6 @@ def ai_key() -> str:
     return _secret("CLIPGRID_AI_KEY", "CLIPGRID_AI_KEY_FILE", r"\S{8,}")
 
 
-def ai_ready() -> bool:
-    from . import ai
-
-    return ai.ready()
-
-
 # ---------------------------------------------------------------- account emails (see mailer.py)
 SMTP_HOST = env("CLIPGRID_SMTP_HOST", "")
 SMTP_PORT = int(env("CLIPGRID_SMTP_PORT", "587"))
