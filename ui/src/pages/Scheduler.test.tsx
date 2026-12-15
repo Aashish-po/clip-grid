@@ -27,7 +27,7 @@ it("loads history only on demand and keeps search, priority, grouping and global
   const reads: URLSearchParams[] = [];
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === "/api/jobs") return [{ id: "job", clips: [{ id: "archive", title: "Goal", status: "done" }] }];
-    if (path === "/api/creators") return [];
+    if (path === "/api/creator-profiles") return [];
     const query = new URL(path, location.href).searchParams;
     reads.push(query);
     if (query.has("state")) return page([row("archive", "published")]);
@@ -121,7 +121,7 @@ it("aborts cursor and lookup reads on navigation", async () => {
 it("keeps deliveries usable and suspends bulk rejection when creator settings fail", async () => {
   let offline = true;
   vi.mocked(apiFetch).mockImplementation(async (path) => {
-    if (path === "/api/creators") {
+    if (path === "/api/creator-profiles") {
       if (offline) throw new Error("Offline");
       return [{ id: "creator", post_min_score: 80 }];
     }

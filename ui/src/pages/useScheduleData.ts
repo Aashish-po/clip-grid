@@ -69,7 +69,7 @@ function useRefresh<T>(read: (signal: AbortSignal) => Promise<T>, ms: number) {
 }
 
 const readJobs = (signal: AbortSignal) => apiFetch<SchedulerJob[]>("/api/jobs", { signal });
-const readCreators = (signal: AbortSignal) => apiFetch<SchedulerCreator[]>("/api/creators", { signal });
+const readCreators = (signal: AbortSignal) => apiFetch<SchedulerCreator[]>("/api/creator-profiles", { signal });
 
 export function useScheduleData() {
   const jobs = useRefresh(readJobs, 60_000);

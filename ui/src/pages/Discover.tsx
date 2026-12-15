@@ -175,7 +175,7 @@ async function ensureCreator(stream: Stream): Promise<{
   id: string;
   channels: Record<string, string>;
 }> {
-  const raw = await apiFetch<unknown>("/api/creators");
+  const raw = await apiFetch<unknown>("/api/creator-profiles");
   if (!Array.isArray(raw)) {
     throw new Error("Unexpected creators response");
   }
@@ -183,30 +183,22 @@ async function ensureCreator(stream: Stream): Promise<{
   const existing = creators.find(
     (c) => c.name?.toLowerCase() === stream.name.toLowerCase(),
   );
-  let creatorId: string;
-  if (existing?.id) {
-    creatorId = String(existing.id);
-  } else {
-    const created = await apiFetch<{ id: string }>("/api/creators", {
-      method: "POST",
-      body: JSON.stringify({ name: stream.name }),
-    });
-    creatorId = created.id;
-  }
   const channel = stream.channels[stream.platform];
   const mergedChannels = {
     ...(existing?.channels ?? {}),
     ...stream.channels,
   };
-  await apiFetch(`/api/creators/${encodeURIComponent(creatorId)}`, {
-    method: "PUT",
+  const path = existing ? `/api/creator-profiles/${encodeURIComponent(existing.id)}` : "/api/creator-profiles";
+  const profile = await apiFetch<Creator>(path, {
+    method: existing ? "PUT" : "POST",
     body: JSON.stringify({
+      name: existing?.name ?? stream.name,
       channel,
       channels: mergedChannels,
       lang: stream.lang || "en",
     }),
   });
-  return { id: creatorId, channels: mergedChannels };
+  return { id: String(profile.id), channels: mergedChannels };
 }
 
 export default function Discover() {
@@ -236,7 +228,7 @@ export default function Discover() {
         jobId?: string;
         streamId?: string;
         alreadyRecording?: boolean;
-      }>(`/api/creators/${encodeURIComponent(creatorId)}/clip-live`, {
+      }>(`/api/creators/${encodeURIComponent(creatorId)}/live/start`, {
         method: "POST",
         body: JSON.stringify({ url: stream.channels[stream.platform] }),
       });
@@ -571,9 +563,11 @@ export default function Discover() {
             <div className="discover-section-head">
               <div>
                 <h2 id="live-list-title">Live streams</h2>
-                <p>
-                  {rows.length} channels streaming now on Twitch and YouTube
-                </p>
+                {live.error ? (
+                  <p>{rows.length ? "Showing the last available streams." : "Live listings are unavailable. Try again when connected."}</p>
+                ) : live.data && (
+                  <p>{rows.length} channels streaming now on Twitch and YouTube</p>
+                )}
               </div>
             </div>
             {live.loading && !live.data ? (
@@ -596,7 +590,7 @@ export default function Discover() {
                   />
                 ))}
               </div>
-            ) : (
+            ) : live.error ? null : (
               <p className="discover-empty">
                 Nobody is live in this language right now.
               </p>
