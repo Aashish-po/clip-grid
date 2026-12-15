@@ -446,8 +446,19 @@ class Gate:
                 from . import auth as _auth
 
                 try:
-                    _auth.throttle(f"gate:user:{user.id}", 60, 60)
-                    _auth.throttle(f"gate:ip:{_ip(req)}", 600, 60)
+                    # One page can load many chunks. Keep navigation available
+                    # even when other tabs have spent the API budget.
+                    ui_read = method in ("GET", "HEAD") and (
+                        path in PAGES
+                        or path in ("/app", "/favicon.ico")
+                        or path.startswith(("/app/", "/assets/", "/brand/"))
+                    )
+                    if ui_read:
+                        _auth.throttle(f"gate:ui:user:{user.id}", 600, 60)
+                        _auth.throttle(f"gate:ui:ip:{_ip(req)}", 6000, 60)
+                    else:
+                        _auth.throttle(f"gate:user:{user.id}", 60, 60)
+                        _auth.throttle(f"gate:ip:{_ip(req)}", 600, 60)
                 except _auth.AuthError:
                     await deny(429, "Too many requests. Wait a moment.")
                     return
@@ -1948,7 +1959,16 @@ def list_inbox() -> dict[str, Any]:
                         }
                     )
     inbox.sort(key=lambda x: -float(x["score"]))
-    return {"clips": inbox}
+    failures = [
+        {
+            "id": j["id"],
+            "title": j.get("title") or j["source"].get("name"),
+            "error": j.get("error"),
+        }
+        for j in all_jobs
+        if j.get("status") == "error"
+    ]
+    return {"clips": inbox, "failures": failures}
 
 
 @fastapi_app.get("/api/autopilot/status")
@@ -2303,18 +2323,21 @@ def upload_cancel(upid: str) -> dict[str, Any]:
 # ================================================================ creators
 
 
-@fastapi_app.get("/api/creators")
+@fastapi_app.get("/api/creator-profiles")
 def list_creators() -> list[Any]:
     return list(creators.all_creators())
 
 
-@fastapi_app.post("/api/creators")
-def create_creator(body: schemas.CreatorCreate) -> dict[str, Any]:
-    name = str(body.name).strip()
-    if not name:
-        raise HTTPException(400, "Name is required")
-    creator = creators.create({"name": name})
-    return {"id": creator["id"], "name": creator["name"]}
+@fastapi_app.post("/api/creator-profiles")
+def create_creator(body: schemas.CreatorUpdate) -> dict[str, Any]:
+    if not (body.name or "").strip():
+        raise HTTPException(400, "Give the creator a name.")
+    if not body.channel or not creators.platform_key(body.channel):
+        raise HTTPException(400, "Enter a YouTube, Twitch or Kick channel URL.")
+    try:
+        return creators.create(body.model_dump(exclude_unset=True))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @fastapi_app.get("/api/creators/{cid}")
@@ -2326,6 +2349,7 @@ def get_creator(cid: str) -> Any:
 
 
 @fastapi_app.put("/api/creators/{cid}")
+@fastapi_app.put("/api/creator-profiles/{cid}")
 def update_creator(cid: str, body: schemas.CreatorUpdate) -> Any:
     try:
         return creators.update(cid, body.model_dump(exclude_unset=True))
@@ -2335,7 +2359,7 @@ def update_creator(cid: str, body: schemas.CreatorUpdate) -> Any:
         raise HTTPException(400, "Those options aren't valid.") from e
 
 
-@fastapi_app.delete("/api/creators/{cid}")
+@fastapi_app.delete("/api/creator-profiles/{cid}")
 def delete_creator(cid: str) -> dict[str, Any]:
     if not creators.delete(cid):
         raise HTTPException(404, "No such creator")

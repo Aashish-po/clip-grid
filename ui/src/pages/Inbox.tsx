@@ -9,11 +9,13 @@ import {
   clipScore,
 } from "../lib/clips";
 import { Badge } from "../components/Badge";
+import { JobFailure, type FailedJob } from "../components/JobFailure";
 import PostClipsDialog from "../components/PostClipsDialog";
 import { EmptyState, PageHeader } from "../components/ui";
 import { ClipDetailModal, ClipMediaPreview } from "../components/ClipDetailModal";
 
 interface InboxResponse {
+  failures?: FailedJob[];
   clips?: ClipItem[];
 }
 
@@ -256,7 +258,8 @@ export function InboxPage() {
         </div>
       )}
 
-      {displayedClips.length === 0 && loadError ? null : displayedClips.length ===
+      {pollData?.failures?.map((job) => <JobFailure key={job.id} job={job} />)}
+      {displayedClips.length === 0 && (loadError || pollData?.failures?.length) ? null : displayedClips.length ===
         0 ? (
         <EmptyState
           title="Inbox is empty"

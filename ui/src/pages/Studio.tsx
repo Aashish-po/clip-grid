@@ -9,6 +9,7 @@ import StyleLibrary from "../components/StyleLibrary";
 import { useTemplates } from "../lib/useTemplates";
 import type { StyleTemplate } from "../lib/templates";
 import { useUnsavedChanges } from "../lib/useUnsavedChanges";
+import { JobFailure } from "../components/JobFailure";
 
 interface ClipItem {
   id: string;
@@ -40,6 +41,8 @@ interface TranscriptLine {
 }
 
 interface JobDetail {
+  status?: string;
+  error?: string;
   id: string;
   title?: string;
   duration?: number;
@@ -99,8 +102,6 @@ export default function Studio() {
   const [aspectRatio, setAspectRatio] = useState<
     "9:16" | "1:1" | "16:9" | "4:5"
   >("9:16");
-  const [autoReframe, setAutoReframe] = useState<boolean>(true);
-  const [brandName, setBrandName] = useState<string>("");
   const [statusNote, setStatusNote] = useState<string>("");
 
   // The look of the clip being edited, and the clip it belongs to
@@ -114,7 +115,7 @@ export default function Studio() {
   // Timeline & Player State
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [clipStart, setClipStart] = useState<number>(0);
-  const [clipEnd, setClipEnd] = useState<number>(60);
+  const [clipEnd, setClipEnd] = useState<number>(0);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [highlightedWordIndex, setHighlightedWordIndex] = useState<
     number | null
@@ -145,6 +146,7 @@ export default function Studio() {
         );
         if (signal?.aborted) return null;
         setJob(data);
+        setCurrentTime(0);
         setSelectedJobId(data.id || id);
         const clips = data.clips || [];
         const selected = requestedClipId
@@ -156,7 +158,7 @@ export default function Studio() {
           return data;
         }
         setClipStart(selected?.start ?? 0);
-        setClipEnd(selected?.end ?? data.duration ?? 60);
+        setClipEnd(selected?.end ?? data.duration ?? 0);
         setSelectedClipId(selected?.id || "");
         setLook(lookOf(selected));
         setSaved(lookOf(selected));
@@ -238,7 +240,38 @@ export default function Studio() {
   };
 
   const clips = job?.clips ?? [];
+  const duration =
+    job?.duration && Number.isFinite(job.duration) && job.duration > 0
+      ? job.duration
+      : 0;
+  const clampTime = (time: number) =>
+    Number.isFinite(time) ? Math.min(duration, Math.max(0, time)) : 0;
+  const position = (time: number) =>
+    duration ? `${(100 * clampTime(time)) / duration}%` : "0%";
   const clip = clips.find((c) => c.id === selectedClipId) ?? null;
+  const rendering = clip?.status === "queued" || clip?.status === "rendering";
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!rendering || !jobId) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await apiFetch<JobDetail>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+          signal: controller.signal,
+        });
+        const fresh = updated.clips?.find((item) => item.id === selectedClipId);
+        if (controller.signal.aborted || !fresh || !["done", "error"].includes(fresh.status ?? "")) return;
+        setJob(updated);
+        setStatusNote(fresh.status === "done" ? "Clip ready to download." : "The clip could not be rendered.");
+      } catch {
+        if (!controller.signal.aborted) setStatusNote("Waiting for the latest clip status.");
+      }
+    }, 2500);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [rendering, jobId, selectedClipId]);
 
   /** URL navigation performs the change after the shared unsaved-change guard. */
   const selectClip = (picked: ClipItem) => {
@@ -435,19 +468,24 @@ export default function Studio() {
               {/* Waveform & Draggable Handles */}
               <div className="p-4 border-b border-line bg-surface-2 flex flex-col gap-2 relative">
                 <div className="text-xs flex justify-between text-fg-muted">
-                  <span>{formatTimestamp(clipStart)}</span>
-                  <span>Playhead: {formatTimestamp(currentTime)}</span>
-                  <span>{formatTimestamp(clipEnd)}</span>
+                  <span>{formatTimestamp(clampTime(clipStart))}</span>
+                  <span>
+                    Playhead: {formatTimestamp(clampTime(currentTime))}
+                  </span>
+                  <span>{formatTimestamp(clampTime(clipEnd))}</span>
                 </div>
 
                 {/* Interactive Visual Waveform Representation */}
-                <div
-                  className="h-24 bg-surface-3 relative rounded overflow-hidden cursor-pointer flex items-end gap-px p-1"
+                <button
+                  type="button"
+                  aria-label="Seek video"
+                  disabled={!duration || loading}
+                  className="h-24 bg-surface-3 relative rounded overflow-hidden enabled:cursor-pointer flex items-end gap-px p-1"
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     const clickX = e.clientX - rect.left;
                     const pct = clickX / rect.width;
-                    setCurrentTime((job?.duration || 120) * pct);
+                    setCurrentTime(clampTime(duration * pct));
                   }}
                 >
                   {Array.from({ length: Math.floor(40 * zoomLevel) }).map(
@@ -467,24 +505,24 @@ export default function Studio() {
                   <div
                     className="absolute top-0 bottom-0 w-2 bg-lime cursor-ew-resize opacity-80"
                     style={{
-                      left: `${(clipStart / (job?.duration || 120)) * 100}%`,
+                      left: position(clipStart),
                     }}
                   />
                   {/* Out Handle */}
                   <div
                     className="absolute top-0 bottom-0 w-2 bg-red-500 cursor-ew-resize opacity-80"
                     style={{
-                      left: `${(clipEnd / (job?.duration || 120)) * 100}%`,
+                      left: position(clipEnd),
                     }}
                   />
                   {/* Playhead */}
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-white z-10"
                     style={{
-                      left: `${(currentTime / (job?.duration || 120)) * 100}%`,
+                      left: position(currentTime),
                     }}
                   />
-                </div>
+                </button>
               </div>
 
               {/* Clip List */}
@@ -492,6 +530,7 @@ export default function Studio() {
                 <p className="text-xs font-semibold text-fg-muted mb-2 uppercase">
                   Detected Clips
                 </p>
+                {job?.status === "error" && <JobFailure job={job} />}
                 {clips.length === 0 ? (
                   <p className="text-xs text-fg-muted">No clips detected.</p>
                 ) : (
@@ -553,7 +592,9 @@ export default function Studio() {
                     <div
                       key={lineIdx}
                       className="p-2 rounded hover:bg-surface-2 cursor-pointer transition-colors text-sm"
-                      onClick={() => setCurrentTime(line.start)}
+                      onClick={() =>
+                        duration && setCurrentTime(clampTime(line.start))
+                      }
                     >
                       <span className="text-xs font-mono text-primary-400 mr-2">
                         {formatTimestamp(line.start)}
@@ -570,7 +611,8 @@ export default function Studio() {
                                 }`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setCurrentTime(w.start);
+                                  if (duration)
+                                    setCurrentTime(clampTime(w.start));
                                   setHighlightedWordIndex(wIdx);
                                 }}
                               >
@@ -594,7 +636,9 @@ export default function Studio() {
               {/* The clip as it will look, drawn with the same geometry the server renders with */}
               <div>
                 <div className="mb-2 flex items-baseline justify-between gap-2">
-                  <span className="font-semibold text-sm">Preview ({aspectRatio})</span>
+                  <span className="font-semibold text-sm">
+                    Preview ({aspectRatio})
+                  </span>
                   {clip && (
                     <span className="truncate text-xs text-fg-muted">
                       {clip.title || clip.hook || clip.id}
@@ -696,8 +740,8 @@ export default function Studio() {
                         ratio !== "9:16"
                           ? "border-line bg-surface-2 text-fg-muted opacity-50 cursor-not-allowed"
                           : aspectRatio === ratio
-                          ? "border-primary-500 bg-primary-500 text-ink"
-                          : "border-line bg-surface-2 text-fg"
+                            ? "border-primary-500 bg-primary-500 text-ink"
+                            : "border-line bg-surface-2 text-fg"
                       }`}
                     >
                       {ratio}
@@ -712,8 +756,13 @@ export default function Studio() {
                   <input
                     type="checkbox"
                     id="reframe"
-                    checked={autoReframe}
-                    onChange={(e) => setAutoReframe(e.target.checked)}
+                    disabled={!clip || applying}
+                    checked={look.look.auto_reframe ?? false}
+                    onChange={(e) =>
+                      setLook(
+                        setIn(look, "look.auto_reframe", e.target.checked),
+                      )
+                    }
                   />
                   <label htmlFor="reframe" className="text-sm">
                     Auto-reframe active speaker
@@ -732,8 +781,12 @@ export default function Studio() {
                     type="text"
                     className="input"
                     placeholder="Enter brand name/handle"
-                    value={brandName}
-                    onChange={(e) => setBrandName(e.target.value)}
+                    disabled={!clip || applying}
+                    maxLength={40}
+                    value={look.look.brand_overlay ?? ""}
+                    onChange={(e) =>
+                      setLook(setIn(look, "look.brand_overlay", e.target.value))
+                    }
                   />
                 </div>
               </div>
@@ -757,7 +810,7 @@ export default function Studio() {
               <Button
                 variant="primary"
                 onClick={handleExportClip}
-                disabled={!clip || clip.status !== "done"}
+                disabled={!clip || clip.status !== "done" || applying || lookChanged || trimChanged}
               >
                 Download clip
               </Button>
