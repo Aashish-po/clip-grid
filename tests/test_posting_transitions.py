@@ -1,6 +1,7 @@
-"""Posting transitions tests against a throwaway ClipGrid server.
+"""Check how manual posts move through the queue.
 
-Usage: test_posting_transitions.py <base url>
+Cover clips without creators, batch submissions, destination selection and
+dispatch ordering per account.
 """
 
 from __future__ import annotations
@@ -114,7 +115,7 @@ def test_manual_batch() -> None:
     }
     clips = [
         {"id": str(i), "status": "done", "score": 99, "file": "test.mp4"}
-        for i in range(4)
+        for i in range(5)
     ]
     job = {"id": "batch", "dir": ".", "clips": clips}
     with (
@@ -139,8 +140,12 @@ def test_manual_batch() -> None:
                 auto = posting.enqueue_with_results(job, clips[2], ["test"])[0]
                 assert auto["decisionReason"] == "posting too soon"
         assert upload.call_count == 2
-        capped = posting.enqueue_with_results(job, clips[3], ["test"], now=True)[0]
+        capped = posting.enqueue_with_results(job, clips[3], ["test"])[0]
         assert capped["decisionReason"] == "daily cap reached"
+        manual = posting.enqueue_with_results(job, clips[4], ["test"], now=True)[0]
+        assert manual["state"] == posting.SCHEDULED
+        posting._run_post(manual["id"])
+        assert upload.call_count == 3
 
 
 def test_manual_destinations() -> None:
