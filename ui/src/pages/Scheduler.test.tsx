@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
+/* Check delivery filtering, polling and batch scheduling.
+
+Exercise delayed responses and navigation, then verify that only failed clips
+remain selected for retry. */
+
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { apiFetch } from "../lib/api";
-import SchedulerPage from "./Scheduler";
+import SchedulerPage, { queueClips } from "./Scheduler";
 
 vi.mock("../lib/api", () => ({ apiFetch: vi.fn(), ApiError: class extends Error {} }));
 
@@ -136,4 +142,56 @@ it("keeps deliveries usable and suspends bulk rejection when creator settings fa
   fireEvent.click(screen.getByText("Retry creators"));
   expect(await screen.findByText("Reject below minimum (1)")).toBeEnabled();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("leaves only the failed clip checked when retrying from the dialog", async () => {
+  const posts: string[] = [];
+  vi.mocked(apiFetch).mockImplementation(async (path, options) => {
+    if (path === "/api/creator-profiles") return [];
+    if (path === "/api/jobs") return [{ id: "j", clips: ["first", "second"].map(id => ({ id, status: "done" })) }];
+    if (path.startsWith("/api/schedule?")) return { ...page([]), capabilities: {
+      platforms: [{ id: "youtube", label: "YouTube" }],
+      accounts: [{ id: "yt", displayName: "Channel", platform: "youtube", publishingAvailable: true }],
+    } };
+    if (options?.method === "POST") posts.push(path);
+    if (path === "/api/schedule/batch") return { outcomes: [{ items: [row("first")] }, { error: "Busy" }] };
+    return { deliveries: [row("second")] };
+  });
+  render(<MemoryRouter><SchedulerPage /></MemoryRouter>);
+  fireEvent.click((await screen.findAllByRole("button", { name: "Schedule clips" }))[0]);
+  const first = await screen.findByRole("checkbox", { name: /first/ });
+  const second = screen.getByRole("checkbox", { name: /second/ });
+  fireEvent.click(first);
+  fireEvent.click(second);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Channel/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Post now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Post now (2)" }));
+  await waitFor(() => expect(first).not.toBeChecked());
+  expect(second).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Post now (1)" }));
+  await waitFor(() => expect(posts).toEqual(["/api/schedule/batch", "/api/jobs/j/clips/second/post"]));
+});
+
+it("sends ordered batches and keeps only unsuccessful clips selected", async () => {
+  const clips = Array.from({ length: 22 }, (_, i) => ({
+    jobId: "video123", key: "key" + i, id: String(i), version: i,
+  }));
+  const requests: number[] = [];
+  vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+    expect(url).toBe("/api/schedule/batch");
+    const body = JSON.parse(String(options?.body));
+    expect(body.scheduledFor).toBeNull();
+    requests.push(body.clips.length);
+    return { outcomes: body.clips.map(({ clipId }: { clipId: string }) =>
+      clipId === "1" ? { error: "Still rendering" } : { items: [{ id: clipId }] },
+    ) };
+  });
+  const { results, failures } = await queueClips(clips, ["yt_1"], "");
+  expect(requests).toEqual([20, 2]);
+  expect(results.map((item) => item.id)).toEqual(clips.filter((c) => c.id !== "1").map((c) => c.id));
+  expect([...failures.keys()]).toEqual(["key1"]);
+  vi.mocked(apiFetch).mockResolvedValueOnce({ deliveries: [{ id: "1" }] });
+  await queueClips(clips.filter(clip => failures.has(clip.key)), ["yt_1"], "");
+  expect(apiFetch).toHaveBeenCalledTimes(3);
+  expect(apiFetch).toHaveBeenLastCalledWith("/api/jobs/video123/clips/1/post", expect.objectContaining({ method: "POST" }));
 });
