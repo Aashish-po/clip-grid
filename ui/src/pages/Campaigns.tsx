@@ -1,3 +1,8 @@
+/* Manage campaigns and branding.
+
+Creators can edit campaign details, choose logos and review usage.
+*/
+
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import {
@@ -11,18 +16,101 @@ import {
 } from "lucide-react";
 import { PageHeader } from "../components/ui";
 import { apiFetch, usePoll } from "../lib/api";
-import {
-  applyCampaign,
-  deleteCampaign,
-  getCampaign,
-  getCampaigns,
-  saveCampaign,
-  uploadCampaignLogo,
-  type Campaign,
-  type CampaignList,
-} from "../lib/campaigns";
 import "../styles/discover.css";
 import "../styles/campaigns.css";
+
+interface Campaign {
+  key: string;
+  source: "contentrewards" | "own";
+  id: string;
+  title: string;
+  brand: string;
+  category: string;
+  about: string;
+  brief: string;
+  rate: number;
+  pool: boolean;
+  budget: number;
+  spent: number;
+  left: number;
+  creators: number;
+  platforms: string[];
+  verified: boolean;
+  apply: boolean;
+  launched: number;
+  thumb: string;
+  logo: string;
+  url: string;
+  mine: boolean;
+  ready: boolean;
+  hashtags: string[];
+  color: number;
+  imported_id: string;
+  pay?: {
+    platform: string;
+    rate: number;
+    min_payout: number;
+    max_payout: number;
+  }[];
+}
+
+interface CampaignList {
+  campaigns: Campaign[];
+  source: string;
+  own: number;
+  public: boolean;
+}
+
+function getCampaigns(signal?: AbortSignal) {
+  return apiFetch<CampaignList>("/api/campaigns", { signal });
+}
+
+function getCampaign(key: string, signal?: AbortSignal) {
+  return apiFetch<Campaign>(`/api/campaigns/${encodeURIComponent(key)}`, {
+    signal,
+  });
+}
+
+function saveCampaign(
+  data: Partial<Campaign> & { name?: string; imported_id?: string },
+  key?: string,
+) {
+  return apiFetch<Campaign>(
+    key ? `/api/campaigns/${encodeURIComponent(key)}` : "/api/campaigns",
+    {
+      method: key ? "PUT" : "POST",
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+function deleteCampaign(key: string) {
+  return apiFetch<{ ok: boolean }>(
+    `/api/campaigns/${encodeURIComponent(key)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+function applyCampaign(key: string, creatorId: string) {
+  return apiFetch<{ campaign: Campaign; creator: { id: string } }>(
+    `/api/campaigns/${encodeURIComponent(key)}/use`,
+    {
+      method: "POST",
+      body: JSON.stringify({ creator_id: creatorId }),
+    },
+  );
+}
+
+async function uploadCampaignLogo(key: string, file: File) {
+  const form = new FormData();
+  form.set("file", file);
+  return apiFetch<Campaign>(`/api/campaigns/${encodeURIComponent(key)}/logo`, {
+    method: "POST",
+    body: form,
+  });
+}
 
 interface Creator {
   id: string;
@@ -213,7 +301,7 @@ export default function Campaigns() {
         source: data,
         rows: [saved, ...rows.filter((row) => row.key !== saved.key)],
       });
-      setActive((current) => current?.key === saved.key ? saved : current);
+      setActive((current) => (current?.key === saved.key ? saved : current));
       setEditor(false);
       setNotice("Campaign saved.");
       setError("");
