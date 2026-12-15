@@ -15,6 +15,18 @@ vi.mock("../components/Layout", async () => ({
   default: (await import("react-router-dom")).Outlet,
 }));
 
+it("opens a completed clip ahead of a newer failed download", async () => {
+  const job = { id: "ready", status: "done", clips: [{ id: "c", start: 1, end: 8 }] };
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === "/api/jobs") return [{ id: "failed", status: "error" }, job];
+    if (path === "/api/jobs/ready") return job;
+    return { templates: [], anims: [], layouts: {}, fonts: {} };
+  });
+  const router = createMemoryRouter([{ path: "/", element: <Studio /> }]);
+  render(<RouterProvider router={router} />);
+  await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/jobs/ready", expect.anything()));
+});
+
 it("saves the selected clip and restores its look on reopening", async () => {
   const clip = { id: "c", start: 1, end: 8, status: "done", look: undefined };
   const job = { id: "j", title: "Fixture", duration: 10, clips: [clip] };

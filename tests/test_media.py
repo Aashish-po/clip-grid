@@ -13,6 +13,36 @@ from app import media
 
 
 class MediaTests(unittest.TestCase):
+    def test_video_transfer_retry_preserves_format_and_range(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        url = "https://example.com/video"
+        for stem in ("source", "slice"):
+            with (
+                self.subTest(stem=stem),
+                TemporaryDirectory() as directory,
+                patch.object(media, "_ydl") as factory,
+            ):
+                root = Path(directory)
+                output = root / f"{stem}_retry.mp4"
+                output.write_bytes(b"video")
+                factory.return_value.__enter__.return_value.download.side_effect = [
+                    DownloadError("unable to download video data: HTTP Error 403"),
+                    0,
+                ]
+                if stem == "source":
+                    result = media.download(url, root)
+                else:
+                    result = media.download_section(url, root, stem, 2, 10, exact=True)
+                self.assertEqual(result, output)
+                first, retry = (call.args[0] for call in factory.call_args_list)
+                self.assertTrue(retry["check_formats"])
+                self.assertFalse(retry["continuedl"])
+                self.assertEqual(first["format"], retry["format"])
+                if stem == "slice":
+                    self.assertIs(first["download_ranges"], retry["download_ranges"])
+                    self.assertTrue(retry["force_keyframes_at_cuts"])
+
     def test_audio_rechecks_formats_after_transfer_403(self) -> None:
         from yt_dlp.utils import DownloadError
 
@@ -37,6 +67,22 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(retry["outtmpl"] % {"ext": "webm"}, str(output))
             self.assertEqual(first["progress_hooks"], retry["progress_hooks"])
 
+            from yt_dlp import YoutubeDL
+
+            formats = [
+                {"ext": ext, "vcodec": "none", "acodec": codec}
+                for ext, codec in [("webm", "opus"), ("m4a", "aac")]
+            ]
+            with YoutubeDL({"quiet": True}) as ydl:
+                for options, expected in [(first, "m4a"), (retry, "webm")]:
+                    select = ydl.build_format_selector(options["format"])
+                    self.assertEqual(
+                        next(iter(select({"formats": formats})))["ext"], expected
+                    )
+                self.assertEqual(
+                    next(iter(select({"formats": formats[1:]})))["ext"], "m4a"
+                )
+
     def test_audio_limits_retries_to_transfer_403(self) -> None:
         from yt_dlp.utils import DownloadError
 
@@ -48,9 +94,13 @@ class MediaTests(unittest.TestCase):
             with self.subTest(message=message), patch.object(media, "_ydl") as factory:
                 download = factory.return_value.__enter__.return_value.download
                 download.side_effect = DownloadError(message)
-                with self.assertRaises(DownloadError):
+                with self.assertRaises(DownloadError) as caught:
                     media.download_audio("https://example.com/video", Path("."))
                 self.assertEqual(download.call_count, attempts)
+                if attempts == 2:
+                    self.assertIn("upload a local copy", str(caught.exception))
+                else:
+                    self.assertEqual(str(caught.exception), message)
 
     def test_ydl_uses_retries_and_download_pacing(self) -> None:
         """Keep transfer retries and pacing explicit for background downloads."""

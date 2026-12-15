@@ -50,6 +50,14 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     const record = body && typeof body === 'object'
       ? body as Record<string, unknown>
       : {}
+    // A running desktop server can predate the updated UI bundle.
+    if (res.status === 404 && record.detail === 'Not Found' && /^\/api\/creator-profiles(?:\/|$)/.test(path)) {
+      if (path === '/api/creator-profiles' && (options?.method ?? 'GET') === 'GET') {
+        const sync = await apiFetch<SyncState>('/api/sync', { signal: options?.signal })
+        if (Array.isArray(sync.creators)) return sync.creators as T
+      }
+      throw new ApiError('Restart Clip Grid to use creator settings.', 404)
+    }
     const nested = record.detail && typeof record.detail === 'object'
       ? record.detail as Record<string, unknown>
       : {}

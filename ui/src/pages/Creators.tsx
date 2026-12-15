@@ -300,6 +300,8 @@ export default function CreatorsPage() {
           <Loader2 size={28} className="animate-spin text-primary-400" aria-hidden="true" />
           <p>Loading creators…</p>
         </div>
+      ) : error && creators.length === 0 ? (
+        <button className="btn-secondary" type="button" onClick={loadCreators}>Retry creators</button>
       ) : creators.length === 0 ? (
         <div className="empty">
           <div className="empty-icon">

@@ -440,7 +440,6 @@ def download_audio(
     on_progress: Callable[[float], Any] | None = None,
 ) -> Path:
     """Download the audio stream for url into job_dir and return the resulting file path."""
-    from yt_dlp.utils import DownloadError
 
     def hook(d: Mapping[str, Any]) -> None:
         total = d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -449,43 +448,54 @@ def download_audio(
 
     opts = {
         "format": "ba[ext=m4a]/ba/worst",
-        "outtmpl": str(job_dir / "audio_src.%(ext)s"),
         "progress_hooks": [hook],
     }
+    return _download_stream(url, job_dir, "audio_src", opts)
+
+
+def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -> Path:
+    from yt_dlp.utils import DownloadError
+
+    transfer_denied = "unable to download video data: HTTP Error 403"
+    opts = {**opts, "outtmpl": str(job_dir / f"{stem}.%(ext)s")}
     try:
         with _youtube_guard(url), _ydl(opts) as ydl:
             ydl.download([url])
     except DownloadError as exc:
-        if "unable to download video data: HTTP Error 403" not in str(exc):
+        if transfer_denied not in str(exc):
             raise
-        # Refresh expired URLs and probe candidates before selecting a stream.
+        # A short probe can succeed even when the full M4A transfer is denied.
         # A different format must never resume the first transfer's partial file.
+        audio = stem == "audio_src"
+        stem = "audio_retry" if audio else f"{stem}_retry"
         retry_opts = {
             **opts,
+            "format": "ba[ext!=m4a]/ba/worst" if audio else opts["format"],
             "check_formats": True,
             "continuedl": False,
-            "outtmpl": str(job_dir / "audio_retry.%(ext)s"),
+            "outtmpl": str(job_dir / f"{stem}.%(ext)s"),
         }
-        with _youtube_guard(url), _ydl(retry_opts) as ydl:
-            ydl.download([url])
-        return _biggest(job_dir, "audio_retry")
-    return _biggest(job_dir, "audio_src")
+        try:
+            with _youtube_guard(url), _ydl(retry_opts) as ydl:
+                ydl.download([url])
+        except DownloadError as retry_error:
+            if transfer_denied not in str(retry_error):
+                raise
+            raise DownloadError(
+                f"The video provider refused the {'audio' if audio else 'video'} download twice (HTTP 403). "
+                "Check that you have access to the video or upload a local copy."
+            ) from None
+    return _biggest(job_dir, stem)
 
 
 def download(url: str, job_dir: Path, height: int = 720) -> Path:
     """Download a full video up to height pixels into job_dir and return the downloaded file path."""
-    with (
-        _youtube_guard(url),
-        _ydl(
-            {
-                "format": _video_format(height),
-                "merge_output_format": "mp4",
-                "outtmpl": str(job_dir / "source.%(ext)s"),
-            }
-        ) as ydl,
-    ):
-        ydl.download([url])
-    return _biggest(job_dir, "source")
+    return _download_stream(
+        url,
+        job_dir,
+        "source",
+        {"format": _video_format(height), "merge_output_format": "mp4"},
+    )
 
 
 def download_section(
@@ -505,14 +515,11 @@ def download_section(
     opts: dict[str, Any] = {
         "format": _video_format(height),
         "merge_output_format": "mp4",
-        "outtmpl": str(out_dir / (stem + ".%(ext)s")),
         "download_ranges": download_range_func((), int_ranges),
     }
     if exact:
         opts["force_keyframes_at_cuts"] = True
-    with _youtube_guard(url), _ydl(opts) as ydl:
-        ydl.download([url])
-    return _biggest(out_dir, stem)
+    return _download_stream(url, out_dir, stem, opts)
 
 
 def find_offset(

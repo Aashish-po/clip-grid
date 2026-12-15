@@ -1273,7 +1273,10 @@ export default function Studio() {
           setError("That video is no longer available.");
           return;
         }
-        const wanted = askedJob || jobs[0]?.id;
+        const wanted = askedJob ||
+          jobs.find((item) => item.status === "done" && item.clips?.length)?.id ||
+          jobs.find((item) => item.status !== "error" && item.clips?.length)?.id ||
+          jobs[0]?.id;
         if (wanted) {
           await loadJob(wanted, askedClip || "", controller.signal);
         } else {
