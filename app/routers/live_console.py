@@ -48,6 +48,12 @@ from app.live_manifest import _detect_platform, _resolve_manifest_url
 
 router = APIRouter(prefix="/api/live", tags=["live"])
 
+
+def _sanitize_for_log(value: Any) -> str:
+    """Return a single-line, log-safe representation of user-controlled input."""
+    return str(value).replace("\r", "").replace("\n", "")
+
+
 log = logging.getLogger("clipgrid.live")
 
 # Cache refreshed master manifests for 25 minutes so signed CDN URLs don't expire mid-stream.
@@ -891,7 +897,7 @@ def disconnect_live_stream(stream_id: str) -> Response:
         try:
             session.stop("Disconnected from Live Console")
         except (OSError, RuntimeError, ValueError) as exc:
-            safe_stream_id = re.sub(r"[\r\n]", "", stream_id)
+            safe_stream_id = _sanitize_for_log(stream_id)
             log.debug("Failed to stop live session for %s: %s", safe_stream_id, exc)
 
     with engine.begin() as conn:
