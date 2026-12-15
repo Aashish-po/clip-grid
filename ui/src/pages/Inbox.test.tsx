@@ -1,16 +1,21 @@
+/* Check links to individual clips.
+
+Verify focus and selection after polling and clear the URL parameter so later
+refreshes respect deselection. */
+
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import InboxPage from "../Inbox";
-import { usePoll } from "../../lib/api";
-import type { ClipItem } from "../../lib/clips";
+import InboxPage from "./Inbox";
+import { apiFetch, usePoll } from "../lib/api";
+import type { ClipItem } from "../lib/clips";
 
-vi.mock("../../lib/api", () => ({
+vi.mock("../lib/api", () => ({
   apiFetch: vi.fn(),
   usePoll: vi.fn(),
 }));
 
-vi.mock("../../components/PostClipsDialog", () => ({
+vi.mock("../components/PostClipsDialog", () => ({
   default: () => <div data-testid="post-clips-dialog" />,
 }));
 
@@ -98,6 +103,26 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it.each([1, 2])("refreshes once after rejecting %i clip(s)", async count => {
+  const reload = vi.fn();
+  vi.mocked(usePoll).mockReturnValue({ data: { clips: MOCK_CLIPS, failures: [] }, loading: false, error: "", reload });
+  renderInbox("/app/inbox");
+  if (count === 1) fireEvent.click(screen.getAllByText("Reject")[0]);
+  else {
+    for (const checkbox of screen.getAllByRole("checkbox")) fireEvent.click(checkbox);
+    fireEvent.click(screen.getByText("Reject Selected"));
+  }
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(apiFetch).toHaveBeenCalledTimes(count);
+  expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/clips\/clip_live_\d\/reject$/), expect.objectContaining({ method: "POST" }));
+});
+
+it.each(["", "Offline"])("distinguishes an empty inbox from a failed read: %s", error => {
+  vi.mocked(usePoll).mockReturnValue({ data: { clips: [], failures: [] }, loading: false, error, reload: vi.fn() });
+  renderInbox("/app/inbox");
+  expect(screen.getByText(error ? /Could not load inbox: Offline/ : "Inbox is empty")).toBeVisible();
 });
 
 describe("InboxPage ?clipId= deep linking", () => {

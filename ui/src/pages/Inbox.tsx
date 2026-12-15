@@ -1,3 +1,8 @@
+/* Review finished clips before publishing.
+
+A clip link can open while processing is underway, so the page waits for polling
+to return the requested clip. */
+
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, usePoll } from "../lib/api";
@@ -8,7 +13,6 @@ import {
   clipDownloadUrl,
   clipScore,
 } from "../lib/clips";
-import { Badge } from "../components/Badge";
 import { JobFailure, type FailedJob } from "../components/JobFailure";
 import PostClipsDialog from "../components/PostClipsDialog";
 import { EmptyState, PageHeader } from "../components/ui";
@@ -354,10 +358,10 @@ export function InboxPage() {
                       <span className="uppercase tracking-wider">
                         {item.creator ? `Creator: ${item.creator}` : "General"}
                       </span>
-                      <Badge variant="primary">
+                      <span className="bg-primary-400 text-ink font-semibold text-xs px-2 py-0.5 rounded">
                         {formatDuration(Math.max(0, durationSec))} • AI Score{" "}
                         {clipScore(item)}
-                      </Badge>
+                      </span>
                     </div>
                     <h3
                       onClick={() => setPreviewClip(item)}

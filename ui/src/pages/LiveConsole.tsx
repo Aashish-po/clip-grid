@@ -1,3 +1,8 @@
+/* Monitor live streams and capture recent footage.
+
+The player tracks playback delay while status updates show which clips are ready
+for review. */
+
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import type Hls from "hls.js";
@@ -10,8 +15,97 @@ import {
   Sparkles,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
-import { fetchLiveStatus, requestLiveClip, type LiveStatus } from "../lib/live";
-import type { LiveStream } from "../types/live";
+
+interface LiveStream {
+  id: string;
+  title: string;
+  creator_name: string;
+  platform: "youtube" | "twitch" | "kick" | "custom";
+  source_url: string;
+  hls_url: string;
+  thumbnail_url?: string;
+  viewer_count?: number;
+  status: "live" | "starting" | "offline";
+  started_at?: string;
+}
+
+type ManualRequestState = "queued" | "processing" | "completed" | "failed";
+
+interface LiveVerdict {
+  /** Stream time (seconds) the check judged. */
+  t: number;
+  /** e.g. "Clipped: both judges agreed", "Skipped: nobody talking". */
+  result: string;
+  /** Words-judge score (0-100), when the check got that far. */
+  transcript?: number | null;
+  /** Reaction-judge score (0-100), when the check got that far. */
+  reaction?: number | null;
+  trigger?: string | null;
+}
+
+interface LiveManualRequest {
+  requestId: string;
+  seconds: number;
+  state: ManualRequestState;
+  clipId: string | null;
+  error?: string | null;
+}
+
+interface LiveStatus {
+  jobId: string;
+  state: "recording" | "stopped" | "ended";
+  isRecording: boolean;
+  observedAt: string;
+  elapsedSeconds: number;
+  bufferSeconds: number;
+  analysisEveryMin: number;
+  autoClip?: boolean;
+  pendingClips: number;
+  level: number[];
+  chat: number[];
+  verdicts: LiveVerdict[];
+  manualRequests: LiveManualRequest[];
+  checks: number;
+  skipped: number;
+  tokens: number;
+  words: number;
+  limits: {
+    maxClipSeconds: number;
+    analysisEveryMinOptions: number[];
+  };
+}
+
+function fetchLiveStatus(
+  streamId: string,
+  signal?: AbortSignal,
+): Promise<LiveStatus> {
+  return apiFetch(`/api/live/streams/${encodeURIComponent(streamId)}/status`, {
+    signal,
+  });
+}
+
+function requestLiveClip(
+  jobId: string,
+  seconds: number,
+  requestId: string,
+): Promise<{
+  jobId: string;
+  requestId: string;
+  state: ManualRequestState;
+  clipId: string | null;
+  replayed: boolean;
+}> {
+  return apiFetch(`/api/live/streams/${encodeURIComponent(jobId)}/clip`, {
+    method: "POST",
+    body: JSON.stringify({ duration_sec: seconds, request_id: requestId }),
+  }).then((data: any) => ({
+    jobId: data?.job_id ?? data?.jobId ?? jobId,
+    requestId,
+    state: data?.status ?? data?.state ?? "queued",
+    clipId: data?.clip_id ?? data?.clipId ?? null,
+    replayed: Boolean(data?.replayed),
+  }));
+}
 
 const LIVE_DRIFT_THRESHOLD_SECONDS = 5;
 

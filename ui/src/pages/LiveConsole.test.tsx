@@ -1,3 +1,8 @@
+/* Check live playback and clip capture.
+
+Simulate stream changes, playback delays, retryable errors and status updates
+that link completed clips to the Inbox. */
+
 import {
   cleanup,
   fireEvent,
@@ -8,23 +13,15 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import LiveConsole from "../LiveConsole";
-import { apiFetch } from "../../lib/api";
-import {
-  fetchLiveStatus,
-  requestLiveClip,
-  type ManualRequestState,
-} from "../../lib/live";
-import type { LiveStream } from "../../types/live";
+import LiveConsole from "./LiveConsole";
+import { apiFetch } from "../lib/api";
 
-vi.mock("../../lib/api", () => ({
+vi.mock("../lib/api", () => ({
   apiFetch: vi.fn(),
 }));
 
-vi.mock("../../lib/live", () => ({
-  fetchLiveStatus: vi.fn(),
-  requestLiveClip: vi.fn(),
-}));
+const fetchLiveStatus = vi.fn();
+const requestLiveClip = vi.fn();
 
 type EventHandler = (event: string, data?: unknown) => void;
 
@@ -72,7 +69,7 @@ vi.mock("hls.js", () => ({
   default: MockHls,
 }));
 
-const STREAMS: LiveStream[] = [
+const STREAMS = [
   {
     id: "stream-1",
     title: "Morning Tech Keynote",
@@ -108,7 +105,16 @@ beforeEach(() => {
   MockHls.instances = [];
   MockHls.isSupported.mockReturnValue(true);
 
-  vi.mocked(apiFetch).mockResolvedValue(STREAMS);
+  vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+    const method = options?.method ?? "GET";
+    if (method === "GET" && url === "/api/live/streams") return STREAMS;
+    const stream = STREAMS.find(s => url === `/api/live/streams/${s.id}/status`);
+    if (method === "GET" && stream) return fetchLiveStatus(stream.id, options?.signal);
+    if (method === "POST" && url === "/api/live/streams/stream-1/clip") {
+      return requestLiveClip(JSON.parse(String(options?.body)));
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  });
   vi.mocked(fetchLiveStatus).mockResolvedValue({
     jobId: "stream-1",
     state: "recording",
@@ -142,6 +148,13 @@ afterEach(() => {
 });
 
 describe("LiveConsole", () => {
+  it("enables capture again after a failed request", async () => {
+    requestLiveClip.mockRejectedValueOnce(new Error("Buffer unavailable"));
+    renderConsole();
+    fireEvent.click(await screen.findByRole("button", { name: "Clip Last 30s" }));
+    expect(await screen.findByText("Buffer unavailable")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Clip Last 30s" })).toBeEnabled();
+  });
   it("routes playbackUrl through proxy.m3u8 with stream_id and tears down on channel switch", async () => {
     renderConsole("/app/live-console?streamId=stream-1");
 
@@ -280,10 +293,9 @@ describe("LiveConsole", () => {
 
   it("handles clip capture loading state, disables buttons while in-flight, and displays confirmation toast", async () => {
     let resolveClip!: (value: {
-      jobId: string;
-      requestId: string;
-      state: ManualRequestState;
-      clipId: string | null;
+      job_id: string;
+      status: string;
+      clip_id: string | null;
       replayed: boolean;
     }) => void;
     vi.mocked(requestLiveClip).mockImplementation(
@@ -309,18 +321,13 @@ describe("LiveConsole", () => {
     expect(clip30Btn).toBeDisabled();
     expect(clip90Btn).toBeDisabled();
 
-    expect(requestLiveClip).toHaveBeenCalledWith(
-      "stream-1",
-      60,
-      expect.any(String),
-    );
+    expect(requestLiveClip).toHaveBeenCalledWith({duration_sec: 60, request_id: expect.any(String)});
 
     await act(async () => {
       resolveClip({
-        jobId: "stream-1",
-        requestId: "req-test",
-        state: "completed",
-        clipId: "clip_987",
+        job_id: "stream-1",
+        status: "completed",
+        clip_id: "clip_987",
         replayed: false,
       });
     });
