@@ -1,7 +1,8 @@
-"""Pipeline smoke test - runs the full pipeline on a local fixture.
+"""Run the clipping pipeline on a local video fixture.
 
-This test stubs transcribe and brain.find_clips to work offline without AI.
-Run: python tests/test_pipeline_smoke.py
+Use predictable transcript and clip selections to exercise processing offline.
+
+Run with `python tests/test_pipeline_smoke.py`.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ if str(ROOT) not in sys.path:
 # Isolate data dir BEFORE importing app (config reads CLIPGRID_DATA at import time)
 _TMP = tempfile.mkdtemp(prefix="smoke-")
 os.environ["CLIPGRID_DATA"] = _TMP
+_DB_PATH = (Path(_TMP) / "clipgrid.db").as_posix()
+os.environ["DATABASE_URL"] = f"sqlite:///{_DB_PATH}"
 atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 
 import importlib
@@ -35,7 +38,7 @@ import importlib
 from app import config as _cfg
 
 importlib.reload(_cfg)
-from app import jobs, templates
+from app import db, jobs, templates
 
 assert str(_cfg.DATA_DIR).startswith(_TMP), (
     f"smoke test leaking into real data dir: {_cfg.DATA_DIR}"
@@ -206,7 +209,12 @@ def main() -> int:
         job_dir = Path(tmpdir)
         (job_dir / "clips").mkdir()
 
+        url = db.engine.url
+        if url.drivername != "sqlite" or url.database != _DB_PATH:
+            raise RuntimeError("Smoke test database is outside the temporary directory")
+
         try:
+            db.init()
             job = run_pipeline_with_stubs(job_dir)
             print(f"Job status: {job.get('status')}, stage: {job.get('stage')}")
 
@@ -243,6 +251,8 @@ def main() -> int:
             traceback.print_exc()
             print(f"Test failed: {e}")
             return 1
+        finally:
+            db.engine.dispose()
 
 
 if __name__ == "__main__":

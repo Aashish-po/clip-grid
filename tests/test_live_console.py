@@ -1,3 +1,9 @@
+"""Test live capture, playback and session cleanup.
+
+Cover recorder startup, repeated clip requests, buffer limits, status updates
+and HLS proxy behavior.
+"""
+
 import asyncio
 import collections
 import socket
@@ -13,7 +19,7 @@ from sqlalchemy import delete
 
 from app import live as live_mod
 from app.db import engine, live_streams_table
-from app.routers import live as live_router
+from app.routers import live_console as live_router
 from app.server import app
 
 client = TestClient(
@@ -125,8 +131,10 @@ def test_stream_crud_lifecycle_and_session_stop():
 
     with (
         patch("socket.getaddrinfo", return_value=public_dns),
-        patch("app.routers.live.media.info", return_value=fake_meta) as mock_info,
-        patch("app.routers.live._get_or_start_live_session") as mock_start_session,
+        patch("app.live_manifest.media.info", return_value=fake_meta) as mock_info,
+        patch(
+            "app.routers.live_console._get_or_start_live_session"
+        ) as mock_start_session,
     ):
         create_res = client.post(
             "/api/live/streams",
@@ -153,7 +161,7 @@ def test_stream_crud_lifecycle_and_session_stop():
         **fake_meta,
         "manifest_url": "https://cdn.example.com/live/master_v2.m3u8",
     }
-    with patch("app.routers.live.media.info", return_value=refreshed_meta):
+    with patch("app.live_manifest.media.info", return_value=refreshed_meta):
         get_res = client.get(
             f"/api/live/streams/{stream_id}",
             params={"refresh_manifest": True},
@@ -173,7 +181,7 @@ def test_create_stream_starts_recorder_even_when_hls_unavailable():
     with (
         patch("socket.getaddrinfo", return_value=public_dns),
         patch(
-            "app.routers.live.media.info", side_effect=RuntimeError("Unsupported URL")
+            "app.live_manifest.media.info", side_effect=RuntimeError("Unsupported URL")
         ),
     ):
         res = client.post(
@@ -197,14 +205,14 @@ def test_clip_live_stream_delegates_to_live_session_clip_last_and_is_idempotent(
     with (
         patch("socket.getaddrinfo", return_value=public_dns),
         patch(
-            "app.routers.live.media.info",
+            "app.live_manifest.media.info",
             return_value={
                 "title": "Clip Target",
                 "uploader": "Streamer",
                 "manifest_url": "https://cdn.example.com/live/master.m3u8",
             },
         ),
-        patch("app.routers.live._get_or_start_live_session"),
+        patch("app.routers.live_console._get_or_start_live_session"),
     ):
         stream = client.post(
             "/api/live/streams",
@@ -222,7 +230,7 @@ def test_clip_live_stream_delegates_to_live_session_clip_last_and_is_idempotent(
         json={"duration_sec": 60, "request_id": "req-dedup-1"},
     )
     second = client.post(
-        f"/api/live/streams/{stream_id}/clip",
+        f"/api/live/{stream_id}/clip",
         json={"duration_sec": 60, "request_id": "req-dedup-1"},
     )
 
@@ -250,14 +258,14 @@ def test_clip_live_stream_returns_409_when_buffer_insufficient():
     with (
         patch("socket.getaddrinfo", return_value=public_dns),
         patch(
-            "app.routers.live.media.info",
+            "app.live_manifest.media.info",
             return_value={
                 "title": "Short Buffer Stream",
                 "uploader": "Streamer",
                 "manifest_url": "https://cdn.example.com/live/master.m3u8",
             },
         ),
-        patch("app.routers.live._get_or_start_live_session"),
+        patch("app.routers.live_console._get_or_start_live_session"),
     ):
         stream = client.post(
             "/api/live/streams",
@@ -289,14 +297,14 @@ def test_get_live_stream_status_reads_live_sessions_and_all_jobs():
     with (
         patch("socket.getaddrinfo", return_value=public_dns),
         patch(
-            "app.routers.live.media.info",
+            "app.live_manifest.media.info",
             return_value={
                 "title": "Telemetry Stream",
                 "uploader": "Host",
                 "manifest_url": "https://cdn.example.com/live/master.m3u8",
             },
         ),
-        patch("app.routers.live._get_or_start_live_session"),
+        patch("app.routers.live_console._get_or_start_live_session"),
     ):
         stream = client.post(
             "/api/live/streams",
@@ -329,8 +337,11 @@ def test_get_live_stream_status_reads_live_sessions_and_all_jobs():
         }
     ]
 
-    with patch("app.routers.live.jobs.all_jobs", return_value=external_jobs):
+    with patch("app.routers.live_console.jobs.all_jobs", return_value=external_jobs):
         res = client.get(f"/api/live/streams/{stream_id}/status")
+        short = client.get(f"/api/live/{stream_id}/status")
+        assert short.status_code == 200
+        assert short.json()["jobId"] == res.json()["jobId"]
 
     assert res.status_code == 200
     body = res.json()
@@ -504,6 +515,41 @@ def test_proxy_client_blocks_redirect_to_internal_ip_before_second_request() -> 
     assert [str(request.url) for request in requests] == [
         "https://public.example.com/stream.m3u8"
     ]
+
+
+def test_shutdown_closes_proxy(monkeypatch, tmp_path):
+    from app import (
+        config,
+        db,
+        jobs,
+        live,
+        posting,
+        render,
+        server,
+        skip_ad,
+        tools,
+        updates,
+    )
+
+    monkeypatch.setattr(config, "TMP_DIR", tmp_path)
+    monkeypatch.setenv("CLIPGRID_FETCH_MODEL", "0")
+    for module, name in [
+        (db, "init"),
+        (render, "install_fonts"),
+        (jobs, "start"),
+        (jobs, "shutdown"),
+        (live, "start"),
+        (posting, "start"),
+        (updates, "start"),
+        (skip_ad, "ensure"),
+        (tools, "missing"),
+    ]:
+        monkeypatch.setattr(module, name, lambda: None)
+    close = AsyncMock()
+    monkeypatch.setattr(live_router._proxy_client, "aclose", close)
+    with TestClient(server.fastapi_app):
+        close.assert_not_awaited()
+    close.assert_awaited_once()
 
 
 if __name__ == "__main__":

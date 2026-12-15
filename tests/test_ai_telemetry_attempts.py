@@ -1,3 +1,9 @@
+"""Check how AI calls contribute to usage reports.
+
+Cover retries, model fallback, provider token counts and failures while
+recording telemetry.
+"""
+
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -151,10 +157,11 @@ def test_transport_failure_and_invalid_answer(provider):
 @pytest.mark.parametrize("accounts", [False, True])
 def test_usage_route_attempts(provider, monkeypatch, accounts):
     from app import auth, server
+    from app.routers import settings as settings_router
 
     now = datetime.now(UTC)
     cutoff = now - timedelta(days=30)
-    monkeypatch.setattr(server, "datetime", Mock(now=Mock(return_value=now)))
+    monkeypatch.setattr(settings_router, "datetime", Mock(now=Mock(return_value=now)))
     monkeypatch.setattr(config, "ACCOUNTS", accounts)
     user = Mock(id="first", is_admin=False)
     monkeypatch.setattr(auth, "local_user", Mock(return_value=user))

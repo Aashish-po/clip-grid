@@ -1,4 +1,8 @@
-"""Offline publishing account tests with isolated files and outbox."""
+"""Test publishing across multiple accounts offline.
+
+Cover connection limits, simultaneous callbacks, account selection and partial
+scheduling failures using isolated storage.
+"""
 
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -19,12 +23,13 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPGRID_DATA", str(tmp_path))
     monkeypatch.setenv("DATABASE_URL", "sqlite://")
     from app import accounts, config, ctx, db, server
+    from app.routers import settings
 
     monkeypatch.setattr(config, "USERS_DIR", tmp_path / "users")
     monkeypatch.setattr(accounts, "app_keys", lambda name: ("client", "secret"))
     monkeypatch.setattr(accounts, "_states", {})
     monkeypatch.setattr(accounts, "_instagram_choices", {})
-    monkeypatch.setattr(server, "_throttle", lambda *args: None)
+    monkeypatch.setattr(settings, "_throttle", lambda *args: None)
     engine = sa.create_engine("sqlite://")
     monkeypatch.setattr(db, "engine", engine)
     db.posts.create(engine)
@@ -56,13 +61,13 @@ def test_limits_and_reconnect(backend):
         acc = record(platform, 2)
         accounts._put(dict(acc, token="renewed", added=2))
         assert accounts.get(acc["id"]) == dict(acc, token="renewed")
-    public = backend.list_accounts()
+    public = backend.settings_router.list_accounts()
     assert isinstance(public, list) and len(public) == 15
     assert all(
         set(a) == {"id", "name", "platform", "added", "label", "detail"} for a in public
     )
     with backend.ctx.as_user("user_two"):
-        assert backend.list_accounts() == []
+        assert backend.settings_router.list_accounts() == []
         accounts._put(record("youtube", 2))
         assert accounts.get("yt_2")["token"] == "initial"
     assert accounts.get("yt_2")["token"] == "renewed"
@@ -117,7 +122,7 @@ def test_parallel_callbacks(backend, monkeypatch):
     def callback(n):
         with backend.ctx.as_user("user_one"):
             state = accounts._new_state("tiktok")
-            response = backend.connect_callback("tiktok", str(n), state)
+            response = backend.settings_router.connect_callback("tiktok", str(n), state)
             return parse_qs(urlsplit(response.headers["location"]).query)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -145,7 +150,7 @@ def test_instagram_choice(backend, monkeypatch):
     monkeypatch.setattr(
         httpx, "get", lambda *args, **kwargs: httpx.Response(200, json=next(replies))
     )
-    result = backend.connect_callback(
+    result = backend.settings_router.connect_callback(
         "instagram", "code", accounts._new_state("instagram")
     )
     html = result.body.decode()
@@ -156,7 +161,10 @@ def test_instagram_choice(backend, monkeypatch):
     state = match[1]
     with backend.ctx.as_user("user_two"), pytest.raises(ValueError):
         accounts.choose_instagram(state, "ig_2")
-    assert backend.connect_instagram_choice(state, "ig_2").status_code == 303
+    assert (
+        backend.settings_router.connect_instagram_choice(state, "ig_2").status_code
+        == 303
+    )
     assert accounts.get("ig_2")["token"] == "private2"
     assert accounts.get("ig_1") is None
     with pytest.raises(ValueError):
@@ -202,17 +210,17 @@ def test_disconnect(backend):
             )
         )
     with pytest.raises(HTTPException) as error:
-        backend.disconnect_account("yt_1")
+        backend.settings_router.disconnect_account("yt_1")
     assert error.value.status_code == 409
     with backend.ctx.as_user("user_two"):
         with pytest.raises(HTTPException) as error:
-            backend.disconnect_account("yt_1")
+            backend.settings_router.disconnect_account("yt_1")
         assert error.value.status_code == 404
         accounts._put(old)
-        assert backend.disconnect_account("yt_1") == {"ok": True}
+        assert backend.settings_router.disconnect_account("yt_1") == {"ok": True}
     with db.engine.begin() as conn:
         conn.execute(db.posts.update().values(state="published"))
-    assert backend.disconnect_account("yt_1") == {"ok": True}
+    assert backend.settings_router.disconnect_account("yt_1") == {"ok": True}
     accounts._mark_needs_reauth(old, "youtube")
     assert accounts.get("yt_1") is None
     assert accounts.get("yt_2") == record("youtube", 2)
