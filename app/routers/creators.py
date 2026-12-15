@@ -1,17 +1,39 @@
+"""Manage tracked creators and their clipping preferences.
+
+Creator actions can start a live session, clip a recent video or update
+how much publishing control the creator delegates.
+"""
+
+from __future__ import annotations
+
+import logging
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import (
+    APIRouter,
+    Body,
+    HTTPException,
+    Request,
+    status,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.engine import Connection, Row
 from sqlalchemy.exc import IntegrityError
 
-from app import creators as creators_legacy
-from app import ctx, jobs
+from app import (
+    creators,
+    ctx,
+    jobs,
+    schemas,
+)
 from app.db import creators_table, engine
+from app.http_helpers import _me
+from app.live_manifest import _detect_platform, _resolve_manifest_url
 
-router = APIRouter(prefix="/api/creators", tags=["creators"])
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["creators"])
 
 PlatformType = Literal["youtube", "twitch", "kick"]
 WorkflowStageType = Literal["idle", "monitoring", "clipping", "ready"]
@@ -124,7 +146,7 @@ def _enqueue_creator_job(
     }
 
 
-@router.get("", response_model=list[CreatorOut])
+@router.get("/creators", response_model=list[CreatorOut])
 def list_creators(stage: WorkflowStageType | None = None) -> list[dict[str, Any]]:
     stmt = (
         select(creators_table)
@@ -139,7 +161,9 @@ def list_creators(stage: WorkflowStageType | None = None) -> list[dict[str, Any]
         return [_row_to_dict(r) for r in rows]
 
 
-@router.post("", response_model=CreatorOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/creators", response_model=CreatorOut, status_code=status.HTTP_201_CREATED
+)
 def create_creator(payload: CreatorCreate) -> dict[str, Any]:
     normalized_url = payload.channel_url.strip().rstrip("/")
     now = datetime.now(UTC)
@@ -174,7 +198,7 @@ def create_creator(payload: CreatorCreate) -> dict[str, Any]:
 
     # Also create in legacy file-based system for sync compatibility
     try:
-        creators_legacy.create(
+        creators.create(
             {
                 "name": payload.name.strip(),
                 "channel": normalized_url,
@@ -188,7 +212,7 @@ def create_creator(payload: CreatorCreate) -> dict[str, Any]:
     return creator
 
 
-@router.patch("/{creator_id}", response_model=CreatorOut)
+@router.patch("/creators/{creator_id}", response_model=CreatorOut)
 def update_creator(creator_id: int, payload: CreatorUpdate) -> dict[str, Any]:
     user_id = _current_uid()
     with engine.begin() as conn:
@@ -229,9 +253,9 @@ def update_creator(creator_id: int, payload: CreatorUpdate) -> dict[str, Any]:
             legacy_data["auto_clip_live"] = payload.auto_clip_live
         if legacy_data:
             # Find legacy creator by matching name
-            for c in creators_legacy.all_creators():
+            for c in creators.all_creators():
                 if c.get("name") == current["name"]:
-                    creators_legacy.update(c["id"], legacy_data)
+                    creators.update(c["id"], legacy_data)
                     break
     except (OSError, ValueError):
         pass  # Legacy update is best-effort for sync
@@ -239,7 +263,7 @@ def update_creator(creator_id: int, payload: CreatorUpdate) -> dict[str, Any]:
     return creator
 
 
-@router.delete("/{creator_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/creators/{creator_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_creator(creator_id: int) -> None:
     user_id = _current_uid()
     with engine.begin() as conn:
@@ -253,15 +277,15 @@ def delete_creator(creator_id: int) -> None:
 
     # Also delete from legacy file-based system for sync compatibility
     try:
-        for c in creators_legacy.all_creators():
+        for c in creators.all_creators():
             if c.get("name") == current["name"]:
-                creators_legacy.delete(c["id"])
+                creators.delete(c["id"])
                 break
     except (OSError, ValueError):
         pass  # Legacy delete is best-effort for sync
 
 
-@router.post("/{creator_id}/clip-latest")
+@router.post("/creators/{creator_id}/clip-latest")
 def clip_creator_latest_page(
     creator_id: int, body: TriggerClipRequest | None = None
 ) -> dict[str, Any]:
@@ -273,7 +297,7 @@ def clip_creator_latest_page(
     )
 
 
-@router.post("/{creator_id}/clip-live")
+@router.post("/creators/{creator_id}/clip-live")
 def clip_creator_live_stream(
     creator_id: int, body: TriggerClipRequest | None = None
 ) -> dict[str, Any]:
@@ -284,3 +308,121 @@ def clip_creator_live_stream(
         max_clips=req.max_clips,
         live_window_sec=req.live_window_sec,
     )
+
+
+@router.put("/creators/{cid}/autonomy")
+def set_creator_autonomy(
+    request: Request, cid: str, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    user = _me(request)
+    if not user:
+        raise HTTPException(401, "Please sign in.")
+    creator = creators.get(cid)
+    if not creator:
+        raise HTTPException(404, "Creator not found")
+    level = body.get("level")
+    if level is None or not isinstance(level, int) or level < 0 or level > 3:
+        raise HTTPException(400, "Autonomy level must be 0, 1, 2, or 3")
+    creators.update(cid, {"autonomy": level})
+    return {"ok": True, "autonomy": level}
+
+
+# ================================================================ creators
+
+
+@router.get("/creator-profiles")
+def list_creator_profiles() -> list[Any]:
+    return list(creators.all_creators())
+
+
+@router.post("/creator-profiles")
+def create_creator_profile(body: schemas.CreatorUpdate) -> dict[str, Any]:
+    if not (body.name or "").strip():
+        raise HTTPException(400, "Give the creator a name.")
+    if not body.channel or not creators.platform_key(body.channel):
+        raise HTTPException(400, "Enter a YouTube, Twitch or Kick channel URL.")
+    try:
+        return creators.create(body.model_dump(exclude_unset=True))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/creators/{cid}")
+def get_creator(cid: str) -> Any:
+    creator = creators.get(cid)
+    if not creator:
+        raise HTTPException(404, "No such creator")
+    return creator
+
+
+@router.put("/creators/{cid}")
+@router.put("/creator-profiles/{cid}")
+def update_creator_profile(cid: str, body: schemas.CreatorUpdate) -> Any:
+    try:
+        return creators.update(cid, body.model_dump(exclude_unset=True))
+    except KeyError as e:
+        raise HTTPException(404, "No such creator") from e
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, "Those options aren't valid.") from e
+
+
+@router.delete("/creator-profiles/{cid}")
+def delete_creator_profile(cid: str) -> dict[str, Any]:
+    if not creators.delete(cid):
+        raise HTTPException(404, "No such creator")
+    return {"ok": True}
+
+
+@router.post("/creators/{cid}/live/start")
+def start_creator_live(cid: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Start a live recording session for a creator, or return the active session."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from app import live as live_mod
+    from app.db import engine, live_streams_table
+
+    creator = creators.get(cid)
+    if not creator:
+        raise HTTPException(404, "No such creator")
+
+    existing = live_mod.active_for(cid)
+    job_id = existing.job["id"] if existing else None
+    if not job_id:
+        url = str(body.get("url", "")).strip() or None
+        try:
+            job = live_mod.start_session(creator, url)
+            job_id = str(job["id"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    src_url = live_mod.normalize(str(body.get("url") or creator.get("channel") or ""))
+    hls_url = ""
+    try:
+        hls_url, _ = _resolve_manifest_url(src_url)
+    except Exception as exc:  # noqa: BLE001 - non-HLS sources simply have no manifest URL
+        logger.debug("Could not resolve HLS manifest for %s: %s", src_url, exc)
+
+    with engine.begin() as conn:
+        found = conn.execute(
+            select(live_streams_table).where(live_streams_table.c.id == job_id)
+        ).first()
+        if not found:
+            now = datetime.now(UTC)
+            conn.execute(
+                live_streams_table.insert().values(
+                    id=job_id,
+                    platform=_detect_platform(src_url),
+                    source_url=src_url,
+                    hls_url=hls_url,
+                    title=f"{creator.get('name', 'Creator')} Live",
+                    creator_name=creator.get("name", "Creator"),
+                    thumbnail_url=creator.get("avatar"),
+                    viewer_count=None,
+                    status="live",
+                    started_at=now,
+                    updated_at=now,
+                )
+            )
+    return {"jobId": job_id, "streamId": job_id}
