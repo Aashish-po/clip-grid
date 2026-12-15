@@ -148,7 +148,7 @@ def _signed_in(
 
 
 _lookups = threading.BoundedSemaphore(8)
-_disk: dict[str, tuple[float, int]] = {}
+disk_usage_cache: dict[str, tuple[float, int]] = {}
 
 
 def _throttle(

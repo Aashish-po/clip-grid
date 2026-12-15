@@ -67,7 +67,8 @@ def test_upload_and_resume(page_client, monkeypatch):
             client.cookies.set(auth.COOKIE, auth.start_session(other.id))
             assert client.put(url + "/1", content=b"y").status_code == 404
             assert client.post(url + "/finish").status_code == 404
-            assert client.delete(url).status_code == 404
+            denied = client.delete(url)
+            assert denied.status_code == 404
             assert (folder / "00000.part").read_bytes() == first
             submit.assert_not_called()
             client.cookies.clear()
@@ -106,7 +107,8 @@ def test_cancel_reject_and_expire(page_client, monkeypatch):
         unrelated.write_bytes(b"keep")
         assert client.put(url + "/0", content=b"ab").status_code == 400
         assert client.put(url + "/0", content=b"abc").status_code == 200
-        assert client.delete(url).status_code == 200
+        cancelled = client.delete(url)
+        assert cancelled.status_code == 200
         assert client.post(url + "/finish").status_code == 404
         assert client.post("/api/upload/start", json={"size": 0}).status_code == 400
         assert unrelated.read_bytes() == b"keep"

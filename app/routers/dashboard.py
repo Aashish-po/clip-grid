@@ -40,8 +40,8 @@ from app import (
     media,
 )
 from app.http_helpers import (
-    _disk,
     _throttle,
+    disk_usage_cache,
 )
 from app.spa import _spa_fallback
 
@@ -101,7 +101,7 @@ def _quota() -> None:
         raise HTTPException(507, storage.full_message())
     uid = ctx.uid()
     now = time.time()
-    got = _disk.get(uid)
+    got = disk_usage_cache.get(uid)
     if not got or now - got[0] > 60:
         total = 0
         root_dir = Path(config.user_dir(uid)).resolve()
@@ -112,15 +112,13 @@ def _quota() -> None:
             for f in files:
                 fp = (root_path / f).resolve()
                 if fp.is_relative_to(root_path):
-                    try:
+                    with contextlib.suppress(OSError):
                         total += fp.stat().st_size
-                    except OSError:
-                        pass
-        if len(_disk) >= 1024:
-            expired = [k for k, (ts, _) in _disk.items() if now - ts > 300]
+        if len(disk_usage_cache) >= 1024:
+            expired = [k for k, (ts, _) in disk_usage_cache.items() if now - ts > 300]
             for k in expired[:512]:
-                _disk.pop(k, None)
-        got = _disk[uid] = (now, total)
+                disk_usage_cache.pop(k, None)
+        got = disk_usage_cache[uid] = (now, total)
     if got[1] > config.MAX_USER_GB * 1e9:
         raise HTTPException(
             507, "Your storage is full. Delete some older videos to make room."
@@ -215,7 +213,7 @@ def create_from_file(
                 )
         except (ValueError, TypeError) as e:
             raise HTTPException(400, "Those options aren't valid.") from e
-        _disk.pop(ctx.uid(), None)
+        disk_usage_cache.pop(ctx.uid(), None)
         job_root = Path(jobs.job_dir(job["id"])).resolve()
         dest = (job_root / f"source{ext}").resolve()
         if not dest.is_relative_to(job_root):
@@ -246,14 +244,13 @@ def _up_dir(upid: str) -> Path | None:
     if not _UPID_RE.fullmatch(upid):
         return None
     root = _up_root().resolve()
-    candidate = (root / f"up-{upid}").resolve()
-    if candidate.parent != root:
+    candidate = root / f"up-{int(upid, 16):024x}"
+    if candidate.resolve() != candidate:
         return None
     return candidate
 
 
-def _up_get(upid: str) -> dict[str, Any] | None:
-    d = _up_dir(upid)
+def _up_get(d: Path | None) -> dict[str, Any] | None:
     if not d or not d.is_dir():
         return None
     meta_file = (d / "meta.json").resolve()
@@ -285,7 +282,7 @@ def _up_sweep() -> None:
             if now - mtime > 900:
                 shutil.rmtree(d, ignore_errors=True)
         except (OSError, ValueError):
-            pass
+            continue
 
 
 @router.post("/api/upload/start")
@@ -328,7 +325,7 @@ def upload_start(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                     == ctx.uid()
                 )
         except (OSError, ValueError):
-            pass
+            continue
     if mine >= config.MAX_ACTIVE_JOBS_PER_USER:
         raise HTTPException(
             429, f"You already have {mine} uploads in progress. Let one finish first."
@@ -357,7 +354,7 @@ def upload_start(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 @router.put("/api/upload/{upid}/{n}")
 async def upload_part(request: Request, upid: str, n: int) -> dict[str, Any]:
     d = _up_dir(upid)
-    meta = _up_get(upid)
+    meta = _up_get(d)
     if not d or not meta:
         raise HTTPException(404, "No such upload.")
     if meta["user"] != ctx.uid():
@@ -369,9 +366,9 @@ async def upload_part(request: Request, upid: str, n: int) -> dict[str, Any]:
         if n < meta["parts"] - 1
         else meta["size"] - meta["part"] * (meta["parts"] - 1)
     )
-    tmp = (d / f"{n:05d}.{os.urandom(4).hex()}.tmp").resolve()
-    final_part = (d / f"{n:05d}.part").resolve()
-    if not tmp.is_relative_to(d) or not final_part.is_relative_to(d):
+    tmp = d / f"{os.urandom(16).hex()}.tmp"
+    final_part = d / f"{int(n):05d}.part"
+    if tmp.resolve() != tmp or final_part.resolve() != final_part:
         raise HTTPException(400, "Invalid piece path.")
     got = 0
     try:
@@ -392,7 +389,7 @@ async def upload_part(request: Request, upid: str, n: int) -> dict[str, Any]:
 @router.post("/api/upload/{upid}/finish")
 def upload_finish(upid: str) -> Any:
     d = _up_dir(upid)
-    meta = _up_get(upid)
+    meta = _up_get(d)
     if not d or not meta:
         raise HTTPException(404, "No such upload.")
     if meta["user"] != ctx.uid():
@@ -433,7 +430,7 @@ def upload_finish(upid: str) -> Any:
                 enqueue=False,
                 creator=meta.get("creator") or None,
             )
-            _disk.pop(ctx.uid(), None)
+            disk_usage_cache.pop(ctx.uid(), None)
             job_root = Path(jobs.job_dir(job["id"])).resolve()
             dest = (job_root / f"source{safe_ext}").resolve()
             if not dest.is_relative_to(job_root):
@@ -447,7 +444,7 @@ def upload_finish(upid: str) -> Any:
     except HTTPException:
         raise
     except Exception:
-        logger.exception("Failed to finish chunked upload %s", upid)
+        logger.exception("Failed to finish chunked upload")
         raise HTTPException(400, "Couldn't finish the upload.") from None
     finally:
         with contextlib.suppress(RuntimeError):
@@ -457,7 +454,7 @@ def upload_finish(upid: str) -> Any:
 @router.delete("/api/upload/{upid}")
 def upload_cancel(upid: str) -> dict[str, Any]:
     d = _up_dir(upid)
-    meta = _up_get(upid)
+    meta = _up_get(d)
     if not d or not meta:
         raise HTTPException(404, "No such upload.")
     if meta["user"] != ctx.uid():

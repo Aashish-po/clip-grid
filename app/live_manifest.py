@@ -12,13 +12,15 @@ from app import media
 
 
 def _detect_platform(url: str) -> str:
-    host = (urlparse(url).hostname or "").lower()
-    if "youtube.com" in host or "youtu.be" in host:
-        return "youtube"
-    if "twitch.tv" in host:
-        return "twitch"
-    if "kick.com" in host:
-        return "kick"
+    host = (urlparse(url).hostname or "").lower().removesuffix(".")
+    for domain, platform in (
+        ("youtube.com", "youtube"),
+        ("youtu.be", "youtube"),
+        ("twitch.tv", "twitch"),
+        ("kick.com", "kick"),
+    ):
+        if host == domain or host.endswith("." + domain):
+            return platform
     return "hls"
 
 

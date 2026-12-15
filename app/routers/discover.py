@@ -54,7 +54,7 @@ def discover_live(lang: str = "en", kind: str = "all") -> dict[str, Any]:
     try:
         return _lookup(discover.top_live, lang, kind)
     except discover.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Discover is temporarily unavailable.") from e
 
 
 @router.get("/api/discover/famous")
@@ -64,7 +64,7 @@ def discover_famous() -> dict[str, Any]:
     try:
         return _lookup(discover.famous)
     except discover.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Discover is temporarily unavailable.") from e
 
 
 @router.get("/api/discover/search")
@@ -74,4 +74,4 @@ def discover_search(q: str = "") -> dict[str, Any]:
     try:
         return _lookup(discover.search, q)
     except discover.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Discover is temporarily unavailable.") from e

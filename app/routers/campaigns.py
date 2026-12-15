@@ -27,10 +27,10 @@ from app import (
     ctx,
 )
 from app.http_helpers import (
-    _disk,
     _feature_off,
     _lookup,
     _throttle,
+    disk_usage_cache,
 )
 
 router = APIRouter()
@@ -46,7 +46,7 @@ def list_campaigns() -> dict[str, Any]:
     try:
         return _lookup(campaigns.merged)
     except campaigns.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Campaigns are temporarily unavailable.") from e
 
 
 @router.get("/api/campaigns/{cid}")
@@ -58,7 +58,7 @@ def get_campaign(cid: str) -> dict[str, Any]:
     except campaigns.NotFound as e:
         raise HTTPException(404, "No such campaign") from e
     except campaigns.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Campaigns are temporarily unavailable.") from e
 
 
 @router.post("/api/campaigns")
@@ -73,7 +73,7 @@ def create_campaign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except campaigns.NotFound as e:
         raise HTTPException(404, "No such public campaign") from e
     except campaigns.Unavailable as e:
-        raise HTTPException(503, str(e)) from e
+        raise HTTPException(503, "Campaigns are temporarily unavailable.") from e
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e)) from e
 
@@ -125,7 +125,7 @@ async def upload_campaign_logo(
                 413, f"That picture is too big. The limit is {config.MAX_LOGO_MB} MB."
             )
         saved = campaigns.set_logo(key, data)
-        _disk.pop(ctx.uid(), None)
+        disk_usage_cache.pop(ctx.uid(), None)
         return saved
     except campaigns.NotFound as e:
         raise HTTPException(404, "No such campaign") from e

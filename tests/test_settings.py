@@ -6,7 +6,26 @@ account page.
 
 from unittest.mock import patch
 
+import httpx
+
 from app import accounts
+
+
+def test_telegram_test_notification(page_client):
+    body = {"telegram_chat": "123", "telegram_token": "invalid"}
+    with patch.object(
+        httpx.AsyncClient, "post", return_value=httpx.Response(200)
+    ) as post:
+        invalid = page_client.post("/api/webhooks/test", json=body)
+        assert invalid.status_code == 400
+        post.assert_not_awaited()
+        body["telegram_token"] = "123:fixture_A-B"
+        result = page_client.post("/api/webhooks/test", json=body)
+        assert result.status_code == 200
+        post.assert_awaited_once()
+        assert str(post.call_args.args[0]) == (
+            "https://api.telegram.org/bot123:fixture_A-B/sendMessage"
+        )
 
 
 def test_saved_preferences_and_callback(page_client):

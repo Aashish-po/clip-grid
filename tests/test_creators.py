@@ -6,6 +6,16 @@ Mock media and live services so the routes can run without an external stream.
 from unittest.mock import patch
 
 from app import jobs, live, media
+from app.live_manifest import _detect_platform
+
+
+def test_live_platform_domains():
+    assert _detect_platform("https://www.youtube.com/watch") == "youtube"
+    assert _detect_platform("https://youtu.be/example") == "youtube"
+    assert _detect_platform("https://Twitch.tv/example") == "twitch"
+    assert _detect_platform("https://kick.com/example") == "kick"
+    assert _detect_platform("https://kick.com.example.org/live") == "hls"
+    assert _detect_platform("https://otheryoutube.com/live") == "hls"
 
 
 def test_creator_families_and_live_actions(page_client):

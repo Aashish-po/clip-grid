@@ -401,8 +401,8 @@ def start_creator_live(cid: str, body: dict[str, Any] = Body(...)) -> dict[str, 
     hls_url = ""
     try:
         hls_url, _ = _resolve_manifest_url(src_url)
-    except Exception as exc:  # noqa: BLE001 - non-HLS sources simply have no manifest URL
-        logger.debug("Could not resolve HLS manifest for %s: %s", src_url, exc)
+    except Exception:  # noqa: BLE001 - non-HLS sources simply have no manifest URL
+        logger.debug("Could not resolve HLS manifest")
 
     with engine.begin() as conn:
         found = conn.execute(

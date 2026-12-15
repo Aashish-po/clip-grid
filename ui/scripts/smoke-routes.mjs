@@ -268,21 +268,22 @@ function serializeForJsExpression(value) {
 }
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
   return result.result.value;
 }
 async function until(expression, label) {
   const started = Date.now();
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
-      const state = await evaluate(`(() => ({ matched: Boolean(${expression}), href: location.href }))()`);
+      // Page.navigate can return before the new document has a body.
+      const state = await evaluate(`(() => ({ matched: Boolean(document.body && (${expression})), href: location.href }))()`);
       lastKnownLocation = state.href;
       if (state.matched) {
         console.log(`WAIT ${label} ${Date.now() - started}ms`);
         return;
       }
     } catch (error) {
-      throw new Error(`Timed out while waiting for ${label} after ${Date.now() - started}ms; last location=${lastKnownLocation}; console errors=${JSON.stringify(consoleErrors.slice(-10))}; ${error.message}`);
+      throw new Error(`Evaluation failed while waiting for ${label} after ${Date.now() - started}ms; last location=${lastKnownLocation}; console errors=${JSON.stringify(consoleErrors.slice(-10))}; ${error.message}`);
     }
     await pause(100);
   }

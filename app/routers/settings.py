@@ -12,7 +12,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from fastapi import (
     APIRouter,
@@ -627,10 +627,17 @@ async def test_webhook(
     if tg_token or tg_chat or url == "telegram":
         if not (tg_token and tg_chat):
             raise HTTPException(400, "Telegram bot token and chat ID are required")
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", tg_token):
+            raise HTTPException(400, "Invalid Telegram bot token.")
+        endpoint = httpx.URL("https://api.telegram.org").copy_with(
+            path=f"/bot{quote(tg_token, safe=':')}/sendMessage"
+        )
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(
+                timeout=10.0, follow_redirects=False
+            ) as client:
                 response = await client.post(
-                    f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                    endpoint,
                     json={
                         "chat_id": tg_chat,
                         "text": "ClipGrid test notification: Telegram alerts are connected.",
@@ -650,12 +657,8 @@ async def test_webhook(
                     "status_code": response.status_code,
                     "body": detail,
                 }
-        except httpx.HTTPError as e:
-            # Never echo the bot token (it is embedded in the request URL) back.
-            raise HTTPException(
-                422,
-                f"Failed to reach Telegram: {str(e).replace(tg_token, '***')}",
-            ) from e
+        except httpx.HTTPError:
+            raise HTTPException(422, "Failed to reach Telegram.") from None
 
     # 2. Discord / Slack / custom webhook URL test mode. The payload carries
     # "content" (Discord), "text" (Slack/Mattermost), and "message"/"event"/

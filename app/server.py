@@ -612,14 +612,25 @@ def healthz(response: Response) -> dict[str, Any]:
     return {"ok": True}
 
 
+def _direct_file(directory: Path, name: str) -> Path | None:
+    """Select an existing file by exact name without following links."""
+    try:
+        if directory.resolve() != directory:
+            return None
+        for entry in directory.iterdir():
+            if entry.name == name and not entry.is_symlink() and entry.is_file():
+                return entry
+    except OSError:
+        return None
+    return None
+
+
 @fastapi_app.get("/brand/{name}")
 def brand(request: Request, name: str) -> Response:
-    brand_dir = (ui / "brand").resolve()
-    candidate = (brand_dir / name).resolve()
+    candidate = _direct_file(ui.resolve() / "brand", name)
     if (
         not re.fullmatch(r"[\w.\-]+\.(svg|png|ico|webp|jpg|jpeg|mp4)", name)
-        or not candidate.is_relative_to(brand_dir)
-        or not candidate.is_file()
+        or candidate is None
     ):
         return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
     etag = _etag_for(candidate)
@@ -633,15 +644,13 @@ def brand(request: Request, name: str) -> Response:
 
 @fastapi_app.get("/assets/{name}")
 def asset(request: Request, name: str) -> Response:
-    asset_dir = (ui / "assets").resolve()
-    candidate = (asset_dir / name).resolve()
+    candidate = _direct_file(ui.resolve() / "assets", name)
     if (
         not re.fullmatch(
             r"[\w.\-]+\.(js|mjs|css|svg|png|jpg|jpeg|webp|ico|woff2|woff|json)",
             name,
         )
-        or not candidate.is_relative_to(asset_dir)
-        or not candidate.is_file()
+        or candidate is None
     ):
         return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
     etag = _etag_for(candidate)
@@ -832,19 +841,8 @@ def serve_media(job_id: str, filename: str, download: str = "") -> FileResponse:
         raise HTTPException(404, "No such clip")
     is_cover = clip.get("cover") == filename and clip.get("file") != filename
     base_dir = Path(job["dir"]).resolve()
-    clips_dir = (base_dir / "clips").resolve()
-    candidates = [
-        (base_dir / filename).resolve(),
-        (clips_dir / filename).resolve(),
-    ]
-    resolved = next(
-        (
-            p
-            for p in candidates
-            if p.is_file()
-            and (p.is_relative_to(base_dir) or p.is_relative_to(clips_dir))
-        ),
-        None,
+    resolved = _direct_file(base_dir, filename) or _direct_file(
+        base_dir / "clips", filename
     )
     if not resolved:
         raise HTTPException(404, "File not found")
@@ -872,9 +870,8 @@ def public_clip(token: str) -> FileResponse:
         job = jobs.get(job_id) if re.fullmatch(r"[\w\-]{8,60}", job_id) else None
         if not job:
             raise HTTPException(404)
-        clips_dir = (Path(job["dir"]) / "clips").resolve()
-        f = (clips_dir / name).resolve()
-    if not f.is_relative_to(clips_dir) or not f.is_file():
+        f = _direct_file(Path(job["dir"]).resolve() / "clips", name)
+    if f is None:
         raise HTTPException(404)
     return FileResponse(
         f, media_type="video/mp4", headers={"Cache-Control": "private, no-store"}
