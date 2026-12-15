@@ -59,7 +59,7 @@ Compatibility routes preserve existing links:
 - `/app/settings/apps` redirects to `/app/settings#apps-title`, retaining OAuth result query parameters.
 - `/app/styles` redirects to `/app/studio?tab=styles`, retaining other query parameters and the hash.
 
-The [style library](src/components/StyleLibrary.tsx) keeps a draft across tab changes. Choose **Apply style to clip** and then **Update video** to render it. The [Scheduler](src/pages/Scheduler.tsx) lets you schedule a ready clip and check deliveries.
+The [style library](src/pages/Studio.tsx) keeps a draft across tab changes. Choose **Apply style to clip** and then **Update video** to render it. The [Scheduler](src/pages/Scheduler.tsx) lets you schedule a ready clip and check deliveries.
 
 In default local mode, the backend redirects account pages to the app. Multi-user mode uses `CLIPGRID_ACCOUNTS=1`; the backend remains responsible for authentication, ownership, and admin permissions.
 
