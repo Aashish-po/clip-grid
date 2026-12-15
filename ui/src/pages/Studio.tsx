@@ -1,15 +1,1084 @@
+/* Edit and preview a selected clip.
+
+Studio combines templates, captions and layout controls so creators can adjust
+the look and reopen saved edits. */
+
 import React, { useState, useEffect, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { Button } from "../components/Button";
 import { PageHeader } from "../components/ui";
-import { ClipPreview, StylePanel } from "../components/StylePanel";
-import { deepEqual, lookOf, setIn, type ClipLook } from "../lib/look";
-import StyleLibrary from "../components/StyleLibrary";
-import { useTemplates } from "../lib/useTemplates";
-import type { StyleTemplate } from "../lib/templates";
+import Dialog from "../components/Dialog";
 import { useUnsavedChanges } from "../lib/useUnsavedChanges";
 import { JobFailure } from "../components/JobFailure";
+
+interface CapLook {
+  show: boolean;
+  anim: "pop" | "box" | "fill" | "none";
+  font: string;
+  color: string;
+  hi: string;
+  key: string;
+  outline: number;
+  shadow: number;
+  size: number;
+  per: number;
+  upper: boolean;
+  pop: number;
+  y: number;
+  bg: boolean;
+  bgc: string;
+}
+
+interface HookLook {
+  show: boolean;
+  y: number;
+  font: string;
+  color: string;
+  bg: boolean;
+  bgc: string;
+  outline: number;
+  size: number;
+  upper: boolean;
+}
+
+interface ClipLook {
+  template: string;
+  style: string;
+  layout: string;
+  captions: boolean;
+  hook: string;
+  look: {
+    auto_reframe?: boolean;
+    brand_overlay?: string;
+    cap: CapLook;
+    hook: HookLook;
+    cam: { x: number; y: number; w: number; h: number } | null;
+    cam_style: { r: number; bw: number; bc: string };
+    cam_src: { x: number; y: number; w: number; h: number } | null;
+    game_src: { x: number; y: number; w: number; h: number } | null;
+    layout: string;
+  };
+}
+
+const FRAME_W = 1080;
+const FRAME_H = 1920;
+
+const FILLS = new Set(["crop", "left", "right", "gameplay"]);
+
+interface Geometry {
+  band: number;
+  top: number;
+  hook: number;
+  cap: number;
+  fill: boolean;
+}
+
+function geometryFor(layout: string, srcW = 1920, srcH = 1080): Geometry {
+  let chosen = layout;
+  if (srcH >= srcW && chosen !== "crop") chosen = "crop";
+  if (!FILLS.has(chosen) && !["blur", "zoom", "fit", "split"].includes(chosen))
+    chosen = "blur";
+  let bandPx: number;
+  if (chosen === "blur" || chosen === "fit") {
+    bandPx = Math.min(
+      FRAME_H,
+      Math.round((FRAME_W * srcH) / Math.max(1, srcW) / 2) * 2,
+    );
+  } else if (chosen === "zoom") {
+    bandPx = 1000;
+  } else {
+    bandPx = FRAME_H;
+  }
+  const topPx = Math.floor((FRAME_H - bandPx) / 2);
+  let hookPx: number;
+  let capPx: number;
+  if (FILLS.has(chosen)) {
+    hookPx = 300;
+    capPx = 1380;
+  } else if (chosen === "split") {
+    hookPx = 230;
+    capPx = FRAME_H / 2;
+  } else {
+    hookPx = Math.max(230, topPx - 190);
+    capPx = Math.min(1640, topPx + bandPx + 180);
+  }
+  return {
+    band: bandPx / FRAME_H,
+    top: topPx / FRAME_H,
+    hook: hookPx / FRAME_H,
+    cap: capPx / FRAME_H,
+    fill: FILLS.has(chosen),
+  };
+}
+
+function defaultLook(): ClipLook {
+  return {
+    template: "bounce",
+    style: "bounce",
+    layout: "blur",
+    captions: true,
+    hook: "",
+    look: {
+      cap: {
+        show: true,
+        anim: "pop",
+        font: "Poppins ExtraBold",
+        color: "FFFFFF",
+        hi: "00F0FF",
+        key: "FFFFFF",
+        outline: 7,
+        shadow: 0,
+        size: 132,
+        per: 3,
+        upper: true,
+        pop: 112,
+        y: 72,
+        bg: false,
+        bgc: "000000",
+      },
+      hook: {
+        show: true,
+        y: 16,
+        font: "Poppins ExtraBold",
+        color: "14100E",
+        bg: true,
+        bgc: "FFFFFF",
+        outline: 0,
+        size: 96,
+        upper: false,
+      },
+      cam: null,
+      cam_style: { r: 12, bw: 0, bc: "FFFFFF" },
+      cam_src: null,
+      game_src: null,
+      layout: "blur",
+    },
+  };
+}
+
+function lookOf(
+  clip: {
+    template?: string;
+    look?: ClipLook["look"];
+    style?: string;
+    layout?: string;
+    captions?: boolean;
+    hook?: string;
+  } | null,
+): ClipLook {
+  const base = defaultLook();
+  if (!clip) return base;
+  if (clip.look) base.look = structuredClone(clip.look);
+  base.look.auto_reframe ??= false;
+  base.look.brand_overlay ??= "";
+  base.template = clip.template || clip.style || "bounce";
+  base.style = clip.style || base.template;
+  base.layout = clip.look?.layout || clip.layout || "blur";
+  base.captions = clip.look ? clip.look.cap.show : clip.captions !== false;
+  base.hook = clip.hook || "";
+  base.look.layout = base.layout;
+  base.look.cap.show = base.captions;
+  return base;
+}
+
+function setIn(look: ClipLook, path: string, value: unknown): ClipLook {
+  const copy = structuredClone(look);
+  const parts = path.split(".");
+  let node: Record<string, unknown> = copy as unknown as Record<
+    string,
+    unknown
+  >;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const next = node[parts[i]];
+    if (typeof next === "object" && next !== null)
+      node = next as Record<string, unknown>;
+  }
+  node[parts.at(-1) || ""] = value;
+  if (path === "look.layout") copy.layout = String(value);
+  if (path === "look.cap.show") copy.captions = Boolean(value);
+  return copy;
+}
+
+function deepEqual(a: ClipLook, b: ClipLook): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function previewWords(text: string, per: number, upper: boolean): string[] {
+  const words = text
+    .replace(/[^\p{L}\p{N}' ]/gu, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, Math.max(1, Math.min(per, 6)));
+  const shown = words.length ? words : ["wait", "for", "it"].slice(0, per);
+  return upper ? shown.map((word) => word.toUpperCase()) : shown;
+}
+
+interface StyleTemplate {
+  id: string;
+  name: string;
+  look: ClipLook["look"];
+}
+
+interface TemplatePayload {
+  templates: StyleTemplate[];
+  default: string;
+  fonts: Record<string, string>;
+  em: Record<string, number>;
+  hk: Record<string, number>;
+  anims: string[];
+  layouts: Record<string, string>;
+  hq: boolean;
+}
+
+function getTemplates(signal?: AbortSignal): Promise<TemplatePayload> {
+  return apiFetch<TemplatePayload>("/api/templates", { signal });
+}
+
+function createTemplate(
+  name: string,
+  look: ClipLook["look"],
+): Promise<TemplatePayload> {
+  return apiFetch<TemplatePayload>("/api/templates", {
+    method: "POST",
+    body: JSON.stringify({ name, look }),
+  });
+}
+
+function editTemplate(
+  id: string,
+  name: string,
+  look: ClipLook["look"],
+): Promise<TemplatePayload> {
+  return apiFetch<TemplatePayload>(`/api/templates/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify({ name, look }),
+  });
+}
+
+function deleteTemplate(id: string): Promise<TemplatePayload> {
+  return apiFetch<TemplatePayload>(`/api/templates/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+function setDefaultTemplate(id: string): Promise<TemplatePayload> {
+  return apiFetch<TemplatePayload>(
+    `/api/templates/${encodeURIComponent(id)}/default`,
+    { method: "POST" },
+  );
+}
+
+function useTemplates() {
+  const [payload, setPayload] = useState<TemplatePayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+
+  const reload = useCallback(() => {
+    setLoading(true);
+    setError("");
+    setRevision((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getTemplates(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setPayload(data);
+          setError("");
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Could not load saved styles.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [revision]);
+
+  useEffect(() => {
+    if (!payload) return;
+    let style = document.getElementById("clipgrid-template-fonts");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "clipgrid-template-fonts";
+      document.head.appendChild(style);
+    }
+    style.textContent = Object.entries(payload.fonts)
+      .map(
+        ([family, file]) =>
+          "@font-face{font-family:" +
+          JSON.stringify("pcf " + family) +
+          ";src:url(" +
+          JSON.stringify("/fonts/" + encodeURIComponent(file)) +
+          ') format("truetype");font-display:swap}',
+      )
+      .join("");
+  }, [payload]);
+
+  return { payload, loading, error, reload, update: setPayload };
+}
+
+interface PreviewProps {
+  look: ClipLook;
+  cover?: string;
+  words: string;
+  aspectRatio?: "9:16" | "1:1" | "16:9" | "4:5";
+}
+
+function aspectRatioClass(ratio?: "9:16" | "1:1" | "16:9" | "4:5"): string {
+  switch (ratio) {
+    case "9:16":
+      return "aspect-9/16";
+    case "1:1":
+      return "aspect-square";
+    case "16:9":
+      return "aspect-video";
+    case "4:5":
+      return "aspect-[4/5]";
+    default:
+      return "aspect-9/16";
+  }
+}
+
+function ClipPreview({
+  look,
+  cover,
+  words,
+  aspectRatio = "9:16",
+}: PreviewProps) {
+  const geo = geometryFor(look.look.layout);
+  const shown = previewWords(words, look.look.cap.per, look.look.cap.upper);
+  const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
+  const capSize = `${((look.look.cap.size * 0.78) / FRAME_W) * 100}cqw`;
+
+  return (
+    <div
+      className={`relative mx-auto w-full max-w-55 overflow-hidden rounded-lg border border-line bg-black @container-size ${aspectRatioClass(aspectRatio)}`}
+      aria-label={`Preview: ${look.template} captions, ${look.look.layout} layout`}
+    >
+      {cover && !geo.fill && (
+        <img
+          src={cover}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 h-full w-full scale-110 object-cover opacity-60 blur-xl"
+        />
+      )}
+      <div
+        className="absolute left-0 right-0 overflow-hidden bg-surface-3"
+        style={{ top: pct(geo.top), height: pct(geo.band) }}
+      >
+        {cover ? (
+          <img
+            src={cover}
+            alt="Clip preview"
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-[9px] text-fg-muted">
+            No frame yet
+          </div>
+        )}
+      </div>
+      {look.look.hook.show && look.hook.trim() && (
+        <div
+          className="absolute left-1/2 w-[86%] -translate-x-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-center leading-tight font-extrabold wrap-break-word"
+          style={{
+            top: `${look.look.hook.y}%`,
+            backgroundColor: look.look.hook.bg
+              ? `#${look.look.hook.bgc}`
+              : "transparent",
+            color: `#${look.look.hook.color}`,
+            fontFamily: `"pcf ${look.look.hook.font}", system-ui, sans-serif`,
+            fontSize: `${(look.look.hook.size / FRAME_W) * 100}cqw`,
+          }}
+        >
+          {look.hook}
+        </div>
+      )}
+      {look.look.cap.show && (
+        <div
+          className="absolute left-1/2 w-[92%] -translate-x-1/2 -translate-y-1/2 text-center leading-none font-extrabold"
+          style={{
+            top: `${look.look.cap.y}%`,
+            fontFamily: `"pcf ${look.look.cap.font}", system-ui, sans-serif`,
+            fontSize: capSize,
+            color: `#${look.look.cap.color}`,
+            textTransform: look.look.cap.upper ? "uppercase" : "none",
+            WebkitTextStroke: `${((look.look.cap.outline * 2) / FRAME_W) * 100}cqw #000000`,
+            paintOrder: "stroke fill",
+          }}
+        >
+          {shown.slice(0, -1).join(" ")}{" "}
+          <span style={{ color: `#${look.look.cap.hi}` }}>{shown.at(-1)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface StylePanelProps {
+  look: ClipLook;
+  styles: Record<string, string>;
+  layouts: Record<string, string>;
+  onChange: (changes: Partial<ClipLook>) => void;
+  disabled?: boolean;
+}
+
+function StylePanel({
+  look,
+  styles,
+  layouts,
+  onChange,
+  disabled = false,
+}: StylePanelProps) {
+  const styleKeys = Object.keys(styles);
+  const layoutKeys = Object.keys(layouts);
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <label className="mb-2 block text-xs font-semibold uppercase text-fg-muted">
+          Caption style
+        </label>
+        <div className="grid grid-cols-3 gap-2">
+          {styleKeys.map((key) => {
+            const selected = look.template === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                onClick={() => onChange({ template: key, style: key })}
+                className={`rounded border p-2 text-center text-xs transition-colors disabled:opacity-50 ${selected ? "border-primary-500 bg-surface-2" : "border-line bg-surface-3"}`}
+              >
+                <span className="mb-1 block truncate rounded bg-surface-1 px-1 py-0.5 text-[10px] font-extrabold text-fg">
+                  Aa
+                </span>
+                <span className="font-semibold">{styles[key] ?? key}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div>
+        <label
+          className="mb-2 block text-xs font-semibold uppercase text-fg-muted"
+          htmlFor="clip-layout"
+        >
+          Video layout
+        </label>
+        <select
+          id="clip-layout"
+          className="input w-full"
+          value={look.look.layout}
+          disabled={disabled || !layoutKeys.length}
+          onChange={(event) => onChange({ layout: event.target.value })}
+        >
+          {layoutKeys.map((key) => (
+            <option key={key} value={key}>
+              {layouts[key]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          id="clip-captions"
+          type="checkbox"
+          checked={look.captions}
+          disabled={disabled}
+          onChange={(event) => onChange({ captions: event.target.checked })}
+        />
+        <label htmlFor="clip-captions" className="text-sm">
+          Burn captions into the clip
+        </label>
+      </div>
+      <div className="flex flex-col gap-1">
+        <label
+          htmlFor="clip-hook"
+          className="text-xs font-semibold uppercase text-fg-muted"
+        >
+          Big text on top
+        </label>
+        <input
+          id="clip-hook"
+          type="text"
+          className="input"
+          maxLength={60}
+          placeholder="Left empty, the clip keeps its own"
+          value={look.hook}
+          disabled={disabled}
+          onChange={(event) => onChange({ hook: event.target.value })}
+        />
+      </div>
+    </div>
+  );
+}
+
+interface ClipStageProps {
+  look: ClipLook["look"];
+  cover?: string;
+  words?: string;
+}
+
+function ClipStage({
+  look,
+  cover,
+  words = "Make every moment count",
+}: ClipStageProps) {
+  const clip = lookOf(null);
+  clip.look = look;
+  return <ClipPreview look={clip} cover={cover} words={words} />;
+}
+
+const BUILT_IN_IDS = new Set(["bounce", "hype", "clean"]);
+
+interface StyleLibraryProps {
+  payload: TemplatePayload | null;
+  loading: boolean;
+  loadError: string;
+  onReload: () => void;
+  onChange: (payload: TemplatePayload) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  clipLook: ClipLook["look"] | null;
+  onApply: (template: StyleTemplate) => void;
+}
+
+function StyleLibrary({
+  payload,
+  loading,
+  loadError,
+  onReload,
+  onChange,
+  clipLook,
+  onApply,
+  onDirtyChange,
+}: StyleLibraryProps) {
+  const initial = payload?.templates.find(
+    (item) => item.id === payload.default,
+  );
+  const [selectedId, setSelectedId] = useState(initial?.id || "");
+  const [name, setName] = useState(initial?.name || "");
+  const [look, setLook] = useState(() =>
+    structuredClone(initial?.look || defaultLook().look),
+  );
+  const [baseline, setBaseline] = useState(() => ({
+    name: initial?.name || "",
+    look: structuredClone(initial?.look || defaultLook().look),
+  }));
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingSelection, setPendingSelection] = useState<
+    | { type: "template"; template: StyleTemplate }
+    | { type: "new"; fromClip: boolean }
+    | null
+  >(null);
+  const selected = payload?.templates.find((item) => item.id === selectedId);
+  const selectedIsBuiltIn = !!selected && BUILT_IN_IDS.has(selected.id);
+  const dirty =
+    name !== baseline.name ||
+    JSON.stringify(look) !== JSON.stringify(baseline.look);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  const applySelection = (template: StyleTemplate) => {
+    setSelectedId(template.id);
+    setName(template.name);
+    setLook(structuredClone(template.look));
+    setBaseline({ name: template.name, look: structuredClone(template.look) });
+    setConfirmDelete(false);
+    setError("");
+    setMessage("");
+  };
+
+  const requestSelection = (template: StyleTemplate) => {
+    if (dirty) setPendingSelection({ type: "template", template });
+    else applySelection(template);
+  };
+
+  const applyNewStyle = (fromClip = false) => {
+    const newName = fromClip ? "Clip style" : "New style";
+    const newLook = structuredClone(
+      fromClip && clipLook ? clipLook : defaultLook().look,
+    );
+    setSelectedId("");
+    setName(newName);
+    setLook(newLook);
+    setBaseline({ name: newName, look: structuredClone(newLook) });
+    setConfirmDelete(false);
+    setError("");
+    setMessage("");
+  };
+
+  const requestNewStyle = (fromClip = false) => {
+    if (dirty) setPendingSelection({ type: "new", fromClip });
+    else applyNewStyle(fromClip);
+  };
+
+  const confirmSelectionChange = () => {
+    if (pendingSelection?.type === "template") {
+      applySelection(pendingSelection.template);
+    } else if (pendingSelection?.type === "new") {
+      applyNewStyle(pendingSelection.fromClip);
+    }
+    setPendingSelection(null);
+  };
+
+  const save = async (copy = false) => {
+    if (!payload || busy || !name.trim()) return;
+    setBusy("save");
+    setError("");
+    setMessage("");
+    const cleanName = name.trim();
+    const updateExisting = !!selected && !selectedIsBuiltIn && !copy;
+    try {
+      const data = updateExisting
+        ? await editTemplate(selected.id, cleanName, look)
+        : await createTemplate(cleanName, look);
+      const priorIds = new Set(payload.templates.map((item) => item.id));
+      const saved = updateExisting
+        ? data.templates.find((item) => item.id === selected.id)
+        : data.templates.find(
+            (item) => !priorIds.has(item.id) && item.name === cleanName,
+          );
+      onChange(data);
+      if (saved) applySelection(saved);
+      setMessage("Style saved. Apply it to a clip when you are ready.");
+    } catch (reason: unknown) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not save this style.",
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async () => {
+    if (!selected || selectedIsBuiltIn || busy) return;
+    setBusy("delete");
+    setError("");
+    setMessage("");
+    try {
+      onChange(await deleteTemplate(selected.id));
+      setSelectedId("");
+      setName("");
+      const cleanLook = defaultLook().look;
+      setLook(cleanLook);
+      setBaseline({ name: "", look: structuredClone(cleanLook) });
+      setConfirmDelete(false);
+      setMessage("Style deleted.");
+    } catch (reason: unknown) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not delete this style.",
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setDefault = async () => {
+    if (!selected || busy) return;
+    setBusy("default");
+    setError("");
+    setMessage("");
+    try {
+      onChange(await setDefaultTemplate(selected.id));
+      setMessage("Default style updated.");
+    } catch (reason: unknown) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not set the default.",
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="stack" aria-busy={loading || !!busy}>
+      <div className="row-between-wrap gap-3">
+        <div>
+          <h2 className="card-title">Saved styles</h2>
+          <p className="muted small">
+            Create reusable looks, then apply them to the clip you are editing.
+          </p>
+        </div>
+        <div className="row gap-2">
+          <Button onClick={() => requestNewStyle()} disabled={!!busy}>
+            New style
+          </Button>
+          <Button
+            onClick={() => requestNewStyle(true)}
+            variant="secondary"
+            disabled={!clipLook || !!busy}
+          >
+            From current clip
+          </Button>
+        </div>
+      </div>
+      {loading && (
+        <p role="status" className="muted small">
+          Loading saved styles…
+        </p>
+      )}
+      {loadError && (
+        <div className="notice error" role="alert">
+          {loadError}{" "}
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onReload}
+            disabled={loading}
+          >
+            Retry styles
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+      {message && (
+        <p className="notice ok" role="status">
+          {message}
+        </p>
+      )}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section className="card p-5" aria-label="Style designer">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <fieldset
+              disabled={!payload || loading || !!busy}
+              className="stack min-w-0 border-0 p-0"
+            >
+              <div className="row gap-3 items-end">
+                <label
+                  className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-fg-muted"
+                  htmlFor="template-name"
+                >
+                  Style name
+                  <input
+                    id="template-name"
+                    name="style-name"
+                    className="input"
+                    maxLength={40}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    autoComplete="off"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={!name.trim() || !!busy}
+                >
+                  {busy === "save"
+                    ? "Saving…"
+                    : selectedIsBuiltIn
+                      ? "Save a copy"
+                      : "Save style"}
+                </button>
+                {selected && !selectedIsBuiltIn && (
+                  <Button
+                    onClick={() => void save(true)}
+                    variant="secondary"
+                    disabled={!!busy || !name.trim()}
+                  >
+                    Save a copy
+                  </Button>
+                )}
+              </div>
+              <div className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
+                <ClipStage look={look} />
+                <div className="grid content-start gap-3 sm:grid-cols-2">
+                  <label className="text-xs text-fg-muted">
+                    Caption font
+                    <select
+                      id="template-font"
+                      className="input mt-1 w-full"
+                      value={look.cap.font}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: { ...look.cap, font: event.target.value },
+                        })
+                      }
+                    >
+                      {[
+                        ...new Set([
+                          look.cap.font,
+                          ...Object.keys(payload?.fonts || {}),
+                        ]),
+                      ].map((font) => (
+                        <option key={font} value={font}>
+                          {font}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-xs text-fg-muted">
+                    Animation
+                    <select
+                      id="template-animation"
+                      className="input mt-1 w-full"
+                      value={look.cap.anim}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: {
+                            ...look.cap,
+                            anim: event.target.value as typeof look.cap.anim,
+                          },
+                        })
+                      }
+                    >
+                      {(payload?.anims.length
+                        ? payload.anims
+                        : ["pop", "box", "fill", "none"]
+                      ).map((anim) => (
+                        <option key={anim} value={anim}>
+                          {anim}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-xs text-fg-muted">
+                    Layout
+                    <select
+                      id="template-layout"
+                      className="input mt-1 w-full"
+                      value={look.layout}
+                      onChange={(event) =>
+                        setLook({ ...look, layout: event.target.value })
+                      }
+                    >
+                      {[
+                        ...new Set([
+                          look.layout,
+                          ...Object.keys(payload?.layouts || {}),
+                        ]),
+                      ].map((key) => (
+                        <option key={key} value={key}>
+                          {payload?.layouts[key] || key}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-xs text-fg-muted">
+                    Caption size
+                    <input
+                      id="template-caption-size"
+                      className="input mt-1 w-full"
+                      type="range"
+                      min="44"
+                      max="200"
+                      value={look.cap.size}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: {
+                            ...look.cap,
+                            size: Number(event.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="text-xs text-fg-muted">
+                    Highlight
+                    <input
+                      className="input mt-1 w-full"
+                      type="color"
+                      value={"#" + look.cap.hi}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: {
+                            ...look.cap,
+                            hi: event.target.value.slice(1).toUpperCase(),
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="text-xs text-fg-muted">
+                    Caption colour
+                    <input
+                      className="input mt-1 w-full"
+                      type="color"
+                      value={"#" + look.cap.color}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: {
+                            ...look.cap,
+                            color: event.target.value.slice(1).toUpperCase(),
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      id="template-captions"
+                      type="checkbox"
+                      checked={look.cap.show}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: { ...look.cap, show: event.target.checked },
+                        })
+                      }
+                    />
+                    Show captions
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      id="template-uppercase"
+                      type="checkbox"
+                      checked={look.cap.upper}
+                      onChange={(event) =>
+                        setLook({
+                          ...look,
+                          cap: { ...look.cap, upper: event.target.checked },
+                        })
+                      }
+                    />
+                    Uppercase captions
+                  </label>
+                </div>
+              </div>
+            </fieldset>
+          </form>
+          {selected && (
+            <div className="row mt-4 gap-2">
+              <Button
+                onClick={() => onApply(selected)}
+                disabled={!clipLook || dirty || !!busy}
+              >
+                Apply style to clip
+              </Button>
+              <Button
+                onClick={() => void setDefault()}
+                variant="secondary"
+                disabled={dirty || !!busy}
+              >
+                Set default
+              </Button>
+              {!selectedIsBuiltIn && (
+                <Button
+                  onClick={() => setConfirmDelete(true)}
+                  variant="secondary"
+                  disabled={!!busy}
+                >
+                  Delete style
+                </Button>
+              )}
+            </div>
+          )}
+          {!clipLook && (
+            <p className="mt-3 muted small">
+              Open a clip in the Clip editor tab to apply a saved style. You can
+              create styles without a clip.
+            </p>
+          )}
+          {dirty && (
+            <p className="mt-3 muted small">
+              Save your style changes before applying it to a clip.
+            </p>
+          )}
+          {confirmDelete && selected && (
+            <div className="notice error mt-4" role="alert">
+              <p>Delete “{selected.name}”? This cannot be undone.</p>
+              <div className="row mt-2 gap-2">
+                <Button
+                  onClick={() => void remove()}
+                  variant="danger"
+                  disabled={!!busy}
+                >
+                  Confirm delete
+                </Button>
+                <Button
+                  onClick={() => setConfirmDelete(false)}
+                  variant="secondary"
+                  disabled={!!busy}
+                >
+                  Keep style
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+        <aside className="space-y-2" aria-label="Saved style library">
+          {payload && !loading && !payload.templates.length && (
+            <p className="muted small">
+              No saved styles yet. Choose New style or start from the current
+              clip.
+            </p>
+          )}
+          {payload?.templates.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => requestSelection(template)}
+              disabled={!!busy}
+              aria-pressed={selectedId === template.id}
+              className={
+                "w-full rounded border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50 " +
+                (selectedId === template.id
+                  ? "border-primary-500 bg-surface-2"
+                  : "border-line bg-surface-3")
+              }
+            >
+              <span className="block font-semibold">{template.name}</span>
+              {payload.default === template.id && (
+                <span className="text-xs text-fg-muted">Default</span>
+              )}
+            </button>
+          ))}
+        </aside>
+      </div>
+      {pendingSelection && (
+        <Dialog
+          title="Discard style changes?"
+          description="Your unsaved style edits will be lost if you switch styles."
+          cancelLabel="Keep editing"
+          confirmLabel="Discard changes"
+          destructive
+          onCancel={() => setPendingSelection(null)}
+          onConfirm={confirmSelectionChange}
+        >
+          <p className="muted small">
+            Save the style first if you want to keep these edits.
+          </p>
+        </Dialog>
+      )}
+    </div>
+  );
+}
 
 interface ClipItem {
   id: string;
@@ -256,15 +1325,28 @@ export default function Studio() {
     const controller = new AbortController();
     const timer = window.setInterval(async () => {
       try {
-        const updated = await apiFetch<JobDetail>(`/api/jobs/${encodeURIComponent(jobId)}`, {
-          signal: controller.signal,
-        });
+        const updated = await apiFetch<JobDetail>(
+          `/api/jobs/${encodeURIComponent(jobId)}`,
+          {
+            signal: controller.signal,
+          },
+        );
         const fresh = updated.clips?.find((item) => item.id === selectedClipId);
-        if (controller.signal.aborted || !fresh || !["done", "error"].includes(fresh.status ?? "")) return;
+        if (
+          controller.signal.aborted ||
+          !fresh ||
+          !["done", "error"].includes(fresh.status ?? "")
+        )
+          return;
         setJob(updated);
-        setStatusNote(fresh.status === "done" ? "Clip ready to download." : "The clip could not be rendered.");
+        setStatusNote(
+          fresh.status === "done"
+            ? "Clip ready to download."
+            : "The clip could not be rendered.",
+        );
       } catch {
-        if (!controller.signal.aborted) setStatusNote("Waiting for the latest clip status.");
+        if (!controller.signal.aborted)
+          setStatusNote("Waiting for the latest clip status.");
       }
     }, 2500);
     return () => {
@@ -810,7 +1892,13 @@ export default function Studio() {
               <Button
                 variant="primary"
                 onClick={handleExportClip}
-                disabled={!clip || clip.status !== "done" || applying || lookChanged || trimChanged}
+                disabled={
+                  !clip ||
+                  clip.status !== "done" ||
+                  applying ||
+                  lookChanged ||
+                  trimChanged
+                }
               >
                 Download clip
               </Button>
