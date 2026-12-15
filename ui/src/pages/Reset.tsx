@@ -1,3 +1,8 @@
+/* Help users recover account access.
+
+The form requests an email link or accepts a new password when the URL contains
+a reset token. */
+
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { apiFetch } from "../lib/api";
@@ -10,7 +15,7 @@ export default function Reset() {
   const [sentMessage, setSentMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [searchParams] = useSearchParams();
-  const token = searchParams.get("token")?.trim() ?? "";
+  const token = (searchParams.get("token") ?? searchParams.get("t") ?? "").trim();
 
   const handleRequestSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
