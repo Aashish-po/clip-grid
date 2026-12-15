@@ -1,3 +1,9 @@
+/* Define browser routes for ClipGrid.
+
+Load pages on demand and group workspace routes under the shared layout and
+error boundaries.
+ */
+
 import { lazy } from "react";
 import {
   createBrowserRouter,
@@ -28,16 +34,29 @@ const Legal = lazy(() => import("./pages/Legal"));
 const Logout = lazy(() => import("./pages/Logout"));
 const Discover = lazy(() => import("./pages/Discover"));
 const Campaigns = lazy(() => import("./pages/Campaigns"));
-const Styles = lazy(() => import("./pages/Styles"));
 const Creators = lazy(() => import("./pages/Creators"));
 
-function PageRedirect({ to, hash }: { to: string; hash?: string }) {
+function PageRedirect({
+  to,
+  hash,
+  tab,
+}: {
+  to: string;
+  hash?: string;
+  tab?: string;
+}) {
   const location = useLocation();
+  let search = location.search;
+  if (tab) {
+    const params = new URLSearchParams(search);
+    params.set("tab", tab);
+    search = params.toString();
+  }
   return (
     <Navigate
       to={{
         pathname: to,
-        search: location.search,
+        search,
         hash: hash ?? location.hash,
       }}
       replace
@@ -78,7 +97,10 @@ const router = createBrowserRouter(
         <Route path="discover" element={<Discover />} />
         <Route path="campaigns" element={<Campaigns />} />
         <Route path="studio" element={<Studio />} />
-        <Route path="styles" element={<Styles />} />
+        <Route
+          path="styles"
+          element={<PageRedirect to="/app/studio" tab="styles" />}
+        />
         <Route path="library" element={<Library />} />
         <Route path="creators" element={<Creators />} />
         <Route path="autopilot" element={<Scheduler />} />

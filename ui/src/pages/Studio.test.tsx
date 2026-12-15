@@ -1,0 +1,66 @@
+/* Check saved clip styles and legacy links.
+
+Reopen the selected clip and verify that redirects preserve job parameters and
+the URL fragment.
+ */
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+import { apiFetch } from "../lib/api";
+import Studio from "./Studio";
+
+vi.mock("../lib/api", () => ({ apiFetch: vi.fn() }));
+vi.mock("../components/Layout", async () => ({
+  default: (await import("react-router-dom")).Outlet,
+}));
+
+it("saves the selected clip and restores its look on reopening", async () => {
+  const clip = { id: "c", start: 1, end: 8, status: "done", look: undefined };
+  const job = { id: "j", title: "Fixture", duration: 10, clips: [clip] };
+  vi.mocked(apiFetch).mockImplementation(async (path, options) => {
+    if (path === "/api/jobs") return [job];
+    if (path === "/api/jobs/j/clips/c" && options?.method === "PATCH") {
+      clip.look = JSON.parse(String(options.body)).look;
+    }
+    if (path.startsWith("/api/jobs/j")) return job;
+    return { templates: [], anims: [], layouts: {}, fonts: {} };
+  });
+  function open() {
+    const router = createMemoryRouter(
+      [{ path: "/app/studio", element: <Studio /> }],
+      {
+        initialEntries: ["/app/studio?job=j&clip=c"],
+      },
+    );
+    return render(<RouterProvider router={router} />);
+  }
+  const view = open();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Brand Overlay")).toBeEnabled(),
+  );
+  fireEvent.change(screen.getByLabelText("Brand Overlay"), {
+    target: { value: "New brand" },
+  });
+  fireEvent.click(screen.getByText("Save changes"));
+  await waitFor(() =>
+    expect(clip.look).toMatchObject({ brand_overlay: "New brand" }),
+  );
+  view.unmount();
+  open();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Brand Overlay")).toHaveValue("New brand"),
+  );
+});
+
+it("replaces legacy Styles history and keeps the job, other parameters and hash", async () => {
+  history.replaceState(null, "", "/app/styles?job=j&tab=old&ref=test#preview");
+  const length = history.length;
+  const { default: App } = await import("../App");
+  render(<App />);
+  await waitFor(() => expect(location.pathname).toBe("/app/studio"));
+  expect(location.search + location.hash).toBe(
+    "?job=j&tab=styles&ref=test#preview",
+  );
+  expect(history.length).toBe(length);
+});

@@ -1,6 +1,8 @@
-"""Regression tests for the ponytail audit fixes: ownership scoping on the DB
-creators/live-streams routers, dead-worker lease reclaim, bounded live caches,
-OAuth dead-grant detection, and the no-user sync token."""
+"""Guard against regressions in user isolation and worker cleanup.
+
+Cover creator and stream ownership, expired leases, cache bounds and account
+state.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from sqlalchemy import delete, select
 from app import accounts, ctx, db, jobs
 from app.db import creators_table, engine, live_streams_table
 from app.routers import creators as creators_router
-from app.routers import live as live_router
+from app.routers import live_console as live_router
 
 USER_A = "audit_user_a"
 USER_B = "audit_user_b"

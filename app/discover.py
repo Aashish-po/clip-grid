@@ -929,8 +929,8 @@ def _platform_rows(
     """
     try:
         return [dict(row) for row in cache.shared(key, TOP_TTL, make)]
-    except Unavailable as e:
-        notes.append(str(e))
+    except Unavailable:
+        notes.append(label)
         return []
     except Exception:  # noqa: BLE001 - an upstream shape we did not expect must not take the page down
         notes.append(label)

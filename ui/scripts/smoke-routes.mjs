@@ -1,5 +1,9 @@
-// Run after npm run build. Uses an installed Chromium browser and isolated API fixtures.
-// This tests page loading/navigation, not backend actions or real user data.
+/* Check navigation in the production build.
+
+Run after npm run build with Chromium installed. Isolated API fixtures keep
+these checks independent of real user data.
+ */
+
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -43,18 +47,15 @@ const redirectCases = [
   ["Logout", "/logout", "/login"],
   [null, "/app/dashboard?ref=smoke#recent", "/app?ref=smoke#recent"],
   [null, "/app/settings/apps?connected=youtube", "/app/settings?connected=youtube#apps-title"],
-  ["Styles", "/app/styles", "/app/studio?tab=styles"],
+  [null, "/app/styles", "/app/studio?tab=styles"],
   [null, "/app/styles?job=smoke-job&ref=old#preview", "/app/studio?job=smoke-job&ref=old&tab=styles#preview"],
 ];
-// Keep the old in-memory Autopilot mock until the workflow cleanup gate is met.
-const unroutedPages = ["Autopilot"];
 const routedPages = [...new Set([...pageCases, ...redirectCases].map(([module]) => module).filter(Boolean))];
 const sourcePages = (await readdir(join(uiRoot, "src", "pages")))
   .filter((name) => name.endsWith(".tsx") && !name.endsWith(".test.tsx"))
   .map((name) => name.slice(0, -4)).sort();
-assert.deepEqual(sourcePages, [...routedPages, ...unroutedPages].sort(),
-  "Every page module must have browser route coverage or an explicit reason to remain unrouted.");
-console.log(`PASS page inventory: ${routedPages.length} routed modules; legacy module retained: ${unroutedPages.join(", ")}`);
+assert.deepEqual(sourcePages, [...routedPages].sort(), "Every page module must have browser route coverage.");
+console.log(`PASS page inventory: ${routedPages.length} routed modules`);
 const browserPath = process.env.CHROMIUM_PATH || [
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -267,21 +268,22 @@ function serializeForJsExpression(value) {
 }
 async function evaluate(expression) {
   const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
   return result.result.value;
 }
 async function until(expression, label) {
   const started = Date.now();
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
-      const state = await evaluate(`(() => ({ matched: Boolean(${expression}), href: location.href }))()`);
+      // Page.navigate can return before the new document has a body.
+      const state = await evaluate(`(() => ({ matched: Boolean(document.body && (${expression})), href: location.href }))()`);
       lastKnownLocation = state.href;
       if (state.matched) {
         console.log(`WAIT ${label} ${Date.now() - started}ms`);
         return;
       }
     } catch (error) {
-      throw new Error(`Timed out while waiting for ${label} after ${Date.now() - started}ms; last location=${lastKnownLocation}; console errors=${JSON.stringify(consoleErrors.slice(-10))}; ${error.message}`);
+      throw new Error(`Evaluation failed while waiting for ${label} after ${Date.now() - started}ms; last location=${lastKnownLocation}; console errors=${JSON.stringify(consoleErrors.slice(-10))}; ${error.message}`);
     }
     await pause(100);
   }
@@ -338,6 +340,58 @@ async function pressKey(key, code, keyCode) {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}) });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 }
+async function checkDiscoveryLayouts(mobile) {
+  const pages = pageCases.filter(([name]) => name === "Discover" || name === "Campaigns");
+  const layouts = new Map();
+  async function settledLayout(path) {
+    // The heading mounts before the fixture resolves. Skeletons can add a scrollbar to main.
+    const ready = path === "/app/discover"
+      ? '.discover-page [aria-labelledby="live-list-title"] .discover-empty'
+      : ".campaigns-page .campaign-empty";
+    await until(`document.querySelector('main ${ready}') &&
+      document.querySelector('.sidebar:not(.open)')?.getAnimations().length === 0 &&
+      !document.querySelector('.scrim.show')`, `${path} loaded with drawer closed`);
+    const layout = await evaluate(`(async () => {
+      await document.fonts.ready;
+      const main = document.querySelector('main');
+      let previous, stable = 0;
+      for (let frame = 0; frame < 120; frame++) {
+        await new Promise(requestAnimationFrame);
+        const page = main.querySelector('.page');
+        const heading = page.querySelector('h1');
+        const sample = {
+          pane: main.clientWidth, scrollbar: main.offsetWidth - main.clientWidth,
+          page: page.offsetWidth, left: heading.offsetLeft - page.offsetLeft,
+          width: heading.offsetWidth, height: heading.offsetHeight,
+        };
+        const key = JSON.stringify([sample, main.scrollHeight, main.clientHeight]);
+        stable = key === previous ? stable + 1 : 0;
+        if (stable >= 2) return sample;
+        previous = key;
+      }
+    })()`);
+    assert(layout?.width > 0 && layout.height > 0, `${path} heading missing or layout unstable`);
+    assert.equal(exceptions.length, 0, exceptions.join("; "));
+    console.log(`LAYOUT ${path} ${JSON.stringify(layout)}`);
+    return layout;
+  }
+  for (const [, path, heading] of pages) {
+    await navigate(path, heading);
+    layouts.set(path, await settledLayout(path));
+  }
+  for (const [, path, heading] of pages) {
+    if (mobile) {
+      await evaluate("document.querySelector('.menu-btn').click()");
+      await until("document.querySelector('.sidebar.open')?.getAnimations().length === 0", "mobile drawer opens");
+    }
+    await evaluate(`document.querySelector('a.nav-link[href="${path}"]').click()`);
+    await waitForPage(path, heading);
+    assert.deepEqual(await settledLayout(path), layouts.get(path), path);
+    await screenshot(`${path.split('/').pop()}-${mobile ? 'mobile' : 'desktop'}`);
+  }
+  console.log(`PASS Discover and Campaigns in both orders on ${mobile ? 'mobile' : 'desktop'}`);
+}
+
 async function screenshot(name) {
   if (!process.env.UI_SMOKE_SCREENSHOTS) return;
   await mkdir(process.env.UI_SMOKE_SCREENSHOTS, { recursive: true });
@@ -601,7 +655,7 @@ try {
   assert.match(scheduleMutation?.body.scheduledFor, /Z$/);
   // The creation notice can appear while the approved delivery is still visible.
   await until(
-    `document.querySelector('article time')?.dateTime === ${JSON.stringify(scheduleMutation.body.scheduledFor)}`,
+    `document.querySelector('article time')?.dateTime === ${serializeForJsExpression(scheduleMutation.body.scheduledFor)}`,
     "new delivery in the schedule",
   );
   const rescheduleTime = new Date(Date.now() + 2 * 60 * 60 * 1000);
@@ -669,6 +723,7 @@ try {
   await evaluate("document.querySelector('a[href=\"/app/inbox\"]').click()");
   await until("document.querySelector('h1')?.textContent === 'Inbox'", "navigation after chunk failure");
   console.log("PASS failed chunk keeps navigation and another page can open");
+  await checkDiscoveryLayouts(false);
   await navigate("/app", "Dashboard");
   await screenshot("dashboard-desktop");
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -681,6 +736,7 @@ try {
   await until("!document.querySelector('#editor-panel-styles').hidden", "mobile saved styles tab");
   await until("!document.querySelector('.sidebar')?.classList.contains('open')", "mobile drawer closes after navigation");
   console.log("PASS retained page opens from the mobile drawer");
+  await checkDiscoveryLayouts(true);
   console.log("All route smoke checks passed. API data was mocked; backend actions were not exercised.");
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {

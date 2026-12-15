@@ -1,17 +1,70 @@
+/* Find channels to clip.
+
+Browse live streams, search for a channel and save a selection to Creators. */
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, RefObject } from "react";
 import { Plus, RefreshCw, Search, Users, PlayCircle } from "lucide-react";
 import { PageHeader } from "../components/ui";
 import { apiFetch, usePoll } from "../lib/api";
 import { useNavigate } from "react-router-dom";
-import {
-  getFamous,
-  getLive,
-  searchStreams,
-  type FamousStreamer,
-  type Stream,
-} from "../lib/discover";
 import "../styles/discover.css";
+
+interface Stream {
+  key: string;
+  name: string;
+  platform: "twitch" | "youtube" | "kick";
+  channels: Record<string, string>;
+  viewers: number;
+  title: string;
+  game: string;
+  lang: string;
+  thumb: string;
+  pic: string;
+  followers: number;
+  gated: boolean;
+}
+
+interface FamousStreamer {
+  key: string;
+  name: string;
+  channels: Record<string, string>;
+  cover: string;
+  pic: string;
+  live: { platform: string; viewers: number; embed: string; thumb: string; gated: boolean } | null;
+  followers: number;
+  group: string;
+}
+
+interface LiveResponse {
+  streams: Stream[];
+  langs: Record<string, string>;
+  /** One sentence per platform that is not answering. Empty when every platform replied. */
+  notes?: string[];
+}
+
+interface FamousResponse {
+  streamers: FamousStreamer[];
+  groups: Record<string, string>;
+  max_live: number;
+}
+
+function getLive(lang: string, kind: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ lang, kind });
+  return apiFetch<LiveResponse>(`/api/discover/live?${query}`, { signal });
+}
+
+function getFamous(signal?: AbortSignal) {
+  return apiFetch<FamousResponse>("/api/discover/famous", { signal });
+}
+
+function searchStreams(q: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ q });
+  return apiFetch<{ streams: Stream[]; q: string }>(
+    `/api/discover/search?${query}`,
+    { signal },
+  );
+}
 
 const EMPTY_STREAMS: Stream[] = [];
 

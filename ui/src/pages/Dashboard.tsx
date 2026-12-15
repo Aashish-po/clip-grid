@@ -1,15 +1,59 @@
+/* Start clipping jobs and track recent activity.
+
+The dashboard accepts video links and uploads and summarizes clips waiting in
+the Inbox. */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Check, Film, Link2, Upload } from "lucide-react";
 import { apiFetch, useSync } from "../lib/api";
 import { EmptyState, PageHeader } from "../components/ui";
-import { parseSource, SOURCE_LABEL } from "../lib/parseSource";
 import {
   ClipDetailModal,
   ClipMediaPreview,
 } from "../components/ClipDetailModal";
 import { clipKey, type ClipItem } from "../lib/clips";
+
+const SOURCE_LABEL: Record<SourceKind, string> = {
+  youtube: "YouTube",
+  twitch: "Twitch",
+  kick: "Kick",
+  direct: "Video file link",
+  other: "Link",
+};
+
+type SourceKind = "youtube" | "twitch" | "kick" | "direct" | "other";
+
+const hostIs = (host: string, domain: string) =>
+  host === domain || host.endsWith(`.${domain}`);
+
+/**
+ * Validates and classifies what the user pasted. Unknown hosts are still
+ * accepted ("other"), because the backend may support more sites than we list.
+ */
+function parseSource(raw: string): { kind: SourceKind; url: string } | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const candidate = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host.includes(".")) return null;
+
+  let kind: SourceKind = "other";
+  if (hostIs(host, "youtube.com") || host === "youtu.be") kind = "youtube";
+  else if (hostIs(host, "twitch.tv")) kind = "twitch";
+  else if (hostIs(host, "kick.com")) kind = "kick";
+  else if (VIDEO_EXTENSIONS.some((ext) => parsed.pathname.toLowerCase().endsWith(ext)))
+    kind = "direct";
+
+  return { kind, url: parsed.toString() };
+}
 
 interface InboxResponse {
   clips?: ClipItem[];

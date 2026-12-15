@@ -1,4 +1,7 @@
-"""Policy engine: rights-based autonomy levels and posting decisions."""
+"""Decide how much control a creator can delegate over publishing.
+
+Source rights and platform rules cap autonomy before individual post checks run.
+"""
 
 from __future__ import annotations
 
@@ -61,7 +64,7 @@ def check_post(
     kill_switch: bool = False,
     quiet_hours: bool = False,
     daily_count: int = 0,
-    daily_cap: int = 3,
+    daily_cap: int | None = 3,
     since_last_post_min: float = 9999.0,
     min_spacing_min: int = 120,
     score: float = 0.0,
@@ -74,7 +77,7 @@ def check_post(
 
     if kill_switch:
         return Decision(False, "kill switch active", final_level)
-    if daily_count >= daily_cap:
+    if daily_cap is not None and daily_count >= daily_cap:
         return Decision(False, "daily cap reached", final_level)
     if since_last_post_min < min_spacing_min:
         return Decision(False, "posting too soon", final_level)

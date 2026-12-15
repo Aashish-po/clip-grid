@@ -1,7 +1,9 @@
-"""Post queue: decides when each finished clip goes to which account, posts it, and tracks views.
+"""Manage delivery of finished clips across publishing accounts.
 
-Uses a database-backed outbox with idempotency keys for exactly-once guarantees.
-Integrates with the policy engine for rights-based autonomy decisions.
+Each destination has its own state so the queue can distinguish pending review,
+scheduled work and completed posts for the same clip.
+The database outbox uses idempotency keys to prevent duplicate deliveries.
+Publishing policy limits automation based on source rights.
 """
 
 from __future__ import annotations
@@ -210,7 +212,7 @@ def _decide_post_rights(
         kill_switch=kill_switch,
         quiet_hours=quiet_hours,
         daily_count=daily_count,
-        daily_cap=daily_cap,
+        daily_cap=None if manual else daily_cap,
         since_last_post_min=since_last_post_min,
         min_spacing_min=0 if manual else min_spacing_min,
         score=float(clip.get("score", 0)),

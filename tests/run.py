@@ -1,4 +1,4 @@
-"""Run the test suite against a throwaway copy of the app.
+"""Run the backend suite in isolated local and accounts modes.
 
     python tests/run.py
 
@@ -15,7 +15,8 @@ The suite runs in two phases because the tests assume two different server modes
 After the two server phases it also runs the frontend unit tests (`npm run test` in ui/,
 vitest over ui/src/**/*.test.*) when Node and the installed ui dependencies are present;
 otherwise that phase is skipped, like a missing fixture, so a Python-only checkout can
-still run the backend suite."""
+still run the backend suite.
+"""
 
 import json
 import os
@@ -205,13 +206,53 @@ def main() -> int:
             "local",
         ),
         ("abuse and limits", ["tests/test_abuse.py", BASE, str(ROOT)], "accounts"),
+        (
+            "account and public pages",
+            [
+                "-m",
+                "pytest",
+                "-v",
+                "tests/test_admin.py",
+                "tests/test_login.py",
+                "tests/test_signup.py",
+                "tests/test_reset.py",
+                "tests/test_logout.py",
+                "tests/test_landing.py",
+            ],
+            "accounts",
+        ),
+        (
+            "settings, legal pages and SPA fallback",
+            [
+                "-m",
+                "pytest",
+                "-v",
+                "tests/test_settings.py",
+                "tests/test_legal.py",
+                "tests/test_not_found.py",
+            ],
+            "local",
+        ),
         ("AI services", ["tests/test_ai.py", BASE], "local"),
         (
             "Hindi and Urdu captions in Roman letters",
             ["tests/test_roman.py", BASE],
             "local",
         ),
-        ("big uploads in pieces", ["tests/test_upload_parts.py", BASE], "local"),
+        (
+            "dashboard uploads and workflow pages",
+            [
+                "-m",
+                "pytest",
+                "-v",
+                "tests/test_dashboard.py",
+                "tests/test_inbox.py",
+                "tests/test_studio.py",
+                "tests/test_discover.py",
+                "tests/test_campaigns.py",
+            ],
+            "local",
+        ),
         (
             "connecting YouTube, Instagram and TikTok",
             ["tests/test_connect.py", BASE],
@@ -334,7 +375,7 @@ def main() -> int:
         ),
         (
             "live stream router, HLS proxy SSRF, and rolling-buffer clip endpoints",
-            ["tests/test_live_router.py"],
+            ["tests/test_live_console.py"],
             "local",
         ),
         (
@@ -359,7 +400,14 @@ def main() -> int:
         ),
         (
             "library route ownership and clip data",
-            ["-m", "pytest", "-q", "tests/test_library.py"],
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_library.py",
+                "tests/test_creators.py",
+                "tests/test_scheduler.py",
+            ],
             "local",
         ),
         ("alerts configuration and delivery", ["tests/test_alerts.py"], "local"),
