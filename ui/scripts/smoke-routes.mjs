@@ -655,7 +655,7 @@ try {
   assert.match(scheduleMutation?.body.scheduledFor, /Z$/);
   // The creation notice can appear while the approved delivery is still visible.
   await until(
-    `document.querySelector('article time')?.dateTime === ${JSON.stringify(scheduleMutation.body.scheduledFor)}`,
+    `document.querySelector('article time')?.dateTime === ${serializeForJsExpression(scheduleMutation.body.scheduledFor)}`,
     "new delivery in the schedule",
   );
   const rescheduleTime = new Date(Date.now() + 2 * 60 * 60 * 1000);
