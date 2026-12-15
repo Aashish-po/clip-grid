@@ -20,20 +20,25 @@
         content="ClipGrid turns long-form content into publishable short-form videos with AI-assisted workflows." />
     <link rel="icon" type="image/svg+xml" href="./public/favicon.svg" />
     <title>Clip Grid</title>
+    <script>
+        window.addEventListener('error', function (event) {
+            const asset = event.target;
+            if (asset instanceof HTMLScriptElement ||
+                (asset instanceof HTMLLinkElement && asset.rel === 'stylesheet')) {
+                const showRetry = () => document.getElementById('load-error').hidden = false;
+                if (document.body) showRetry();
+                else document.addEventListener('DOMContentLoaded', showRetry);
+            }
+        }, true);
+    </script>
     <script type="module" src="./src/main.tsx"></script>
 </head>
 
 <body>
-    <div id="root"></div>
-    <script>
-        function initApp() {
-            const root = document.getElementById("root");
-            if (root) {
-                root.setAttribute("data-page", "app");
-            }
-        }
-        initApp();
-    </script>
+    <div id="load-error" role="alert" hidden>
+        ClipGrid could not load all page files. <button onclick="location.reload()">Reload page</button>
+    </div>
+    <div id="root" data-page="app">Loading ClipGrid... <a href="">Reload page</a></div>
 </body>
 
 </html>
