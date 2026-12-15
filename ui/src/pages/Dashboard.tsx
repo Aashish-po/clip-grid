@@ -57,7 +57,10 @@ export default function Dashboard() {
   const [notice, setNotice] = useState<Notice>(null);
   const [touched, setTouched] = useState(false);
   const [aiSetup, setAiSetup] = useState({ has_key: false, provider: "" });
-  const [speechSetup, setSpeechSetup] = useState({ defaultInstalled: false });
+  const [speechSetup, setSpeechSetup] = useState({
+    defaultInstalled: false,
+    admin: false,
+  });
   const [recentClips, setRecentClips] = useState<ClipItem[]>([]);
   const [previewClip, setPreviewClip] = useState<ClipItem | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -83,6 +86,7 @@ export default function Dashboard() {
         provider: status?.ai?.provider ?? "",
       });
       setSpeechSetup({
+        admin: status?.user?.is_admin === true,
         defaultInstalled:
           status?.speech?.en?.state === "ready" ||
           status?.speech?.en?.state === "installed",
@@ -343,7 +347,9 @@ export default function Dashboard() {
                   {steps[i] ? String(i + 1) : <Check size={12} />}
                 </span>
                 <div>
-                  {step.external ? (
+                  {step.to === "/admin" && !speechSetup.admin ? (
+                    <span className="strong">Speech models</span>
+                  ) : step.external ? (
                     <a href={step.to} className="strong">
                       {step.label}
                     </a>
@@ -352,7 +358,11 @@ export default function Dashboard() {
                       {step.label}
                     </Link>
                   )}
-                  <p className="muted small">{step.hint}</p>
+                  <p className="muted small">
+                    {step.to === "/admin" && !speechSetup.admin
+                      ? "Ask your administrator to install any missing languages before uploading a video."
+                      : step.hint}
+                  </p>
                 </div>
               </li>
             ))}

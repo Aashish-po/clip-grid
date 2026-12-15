@@ -42,6 +42,7 @@ export default function Admin() {
   );
   const [speechModels, setSpeechModels] = useState<SpeechModelRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [allowed, setAllowed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -54,6 +55,9 @@ export default function Admin() {
     setRefreshing(true);
     setError("");
     try {
+      const status = await apiFetch<{ user: { is_admin: boolean } }>("/api/status");
+      setAllowed(status.user.is_admin);
+      if (!status.user.is_admin) return;
       const [ov, st, sp] = await Promise.all([
         apiFetch<AdminOverviewResponse>("/api/admin/overview"),
         apiFetch<StorageInfoResponse>("/api/storage"),
@@ -170,6 +174,17 @@ export default function Admin() {
       setBusyKey(null);
     }
   };
+
+  if (!allowed) {
+    return (
+      <main className="page stack">
+        <p role="status">
+          {loading ? "Checking access..." : error || "Only administrators can manage this workspace. Ask your administrator for help with speech models or storage."}
+        </p>
+        <Link to="/app" className="btn-secondary">Back to dashboard</Link>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-bg text-fg p-6">

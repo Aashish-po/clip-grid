@@ -213,6 +213,7 @@ export default function Campaigns() {
         source: data,
         rows: [saved, ...rows.filter((row) => row.key !== saved.key)],
       });
+      setActive((current) => current?.key === saved.key ? saved : current);
       setEditor(false);
       setNotice("Campaign saved.");
       setError("");
@@ -283,7 +284,7 @@ export default function Campaigns() {
 
   const loadCreators = async () => {
     try {
-      const rows = await apiFetch<Creator[]>("/api/creators");
+      const rows = await apiFetch<Creator[]>("/api/creator-profiles");
       setCreators(rows);
       if (rows.length) setCreatorId((current) => current || rows[0].id);
       setError("");

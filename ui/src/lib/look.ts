@@ -35,6 +35,8 @@ export interface ClipLook {
   captions: boolean;
   hook: string;
   look: {
+    auto_reframe?: boolean;
+    brand_overlay?: string;
     cap: CapLook;
     hook: HookLook;
     cam: { x: number; y: number; w: number; h: number } | null;
@@ -108,7 +110,9 @@ export function defaultLook(): ClipLook {
 export function lookOf(clip: { template?: string; look?: ClipLook["look"]; style?: string; layout?: string; captions?: boolean; hook?: string } | null): ClipLook {
   const base = defaultLook();
   if (!clip) return base;
-  if (clip.look) base.look = clip.look;
+  if (clip.look) base.look = structuredClone(clip.look);
+  base.look.auto_reframe ??= false;
+  base.look.brand_overlay ??= "";
   base.template = clip.template || clip.style || "bounce";
   base.style = clip.style || base.template;
   base.layout = clip.look?.layout || clip.layout || "blur";

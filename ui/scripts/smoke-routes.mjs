@@ -91,6 +91,7 @@ const fixtures = {
   "/api/ai/usage": { usage: [] },
   "/api/jobs": [], "/api/inbox": { clips: [] }, "/api/sync": { v: "1" },
   "/api/library": { clips: [], unaddressableCount: 0 },
+  "/api/creator-profiles": [],
   "/api/schedule": { items: [], nextCursor: null, capabilities: { platforms: [], accounts: [] } }, "/api/creators": [], "/api/ai": ai,
   "/api/apps": Object.fromEntries(["youtube", "instagram", "tiktok"].map((platform) => [platform, { ready: false, id_label: "Client ID", secret_label: "Client secret", id_hint: "", redirect: "/oauth/callback", https: false, from_dashboard: false }])),
   "/api/campaigns": { campaigns: [], source: "own", own: 0, public: false },
@@ -598,6 +599,11 @@ try {
   assert.equal(scheduleMutation?.body.expectedClipVersion, 7);
   assert.deepEqual(scheduleMutation?.body.accountIds, ["smoke-youtube"]);
   assert.match(scheduleMutation?.body.scheduledFor, /Z$/);
+  // The creation notice can appear while the approved delivery is still visible.
+  await until(
+    `document.querySelector('article time')?.dateTime === ${JSON.stringify(scheduleMutation.body.scheduledFor)}`,
+    "new delivery in the schedule",
+  );
   const rescheduleTime = new Date(Date.now() + 2 * 60 * 60 * 1000);
   const localScheduleTime = [
     rescheduleTime.getFullYear(),

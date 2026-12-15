@@ -1137,7 +1137,7 @@ function WebhookCard() {
         if (s.custom_webhook) setCustomUrl(s.custom_webhook);
         if (s.telegram_token) setTelegramToken(s.telegram_token);
         if (s.telegram_chat) setTelegramChat(s.telegram_chat);
-        if (Array.isArray(s.webhook_events) && s.webhook_events.length > 0) {
+        if (Array.isArray(s.webhook_events)) {
           setEvents(s.webhook_events);
         }
       })

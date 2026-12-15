@@ -134,6 +134,8 @@ def _src(raw: Any) -> dict[str, int] | None:
 
 
 DEFAULT_LOOK: dict[str, Any] = {
+    "auto_reframe": False,
+    "brand_overlay": "",
     "cap": _cap({}),
     "hook": _hook({}),
     "cam": None,
@@ -186,6 +188,8 @@ def clean_look(raw: Any) -> dict[str, Any]:
     cam_style = raw.get("cam_style")
     cs = cam_style if isinstance(cam_style, Mapping) else {}
     return {
+        "auto_reframe": _bool(raw.get("auto_reframe"), False),
+        "brand_overlay": str(raw.get("brand_overlay") or "").strip()[:40],
         "cap": _cap(cap if isinstance(cap, Mapping) else {}),
         "hook": _hook(hook if isinstance(hook, Mapping) else {}),
         "cam": _box(raw.get("cam")),

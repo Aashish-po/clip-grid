@@ -64,16 +64,22 @@ export default function CreatorsPage() {
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   const loadCreators = useCallback(async () => {
-    const data = await apiFetch<Creator[]>("/api/creators");
-    setCreators(Array.isArray(data) ? data : []);
-    setError("");
+    try {
+      const data = await apiFetch<Creator[]>("/api/creator-profiles");
+      setCreators(Array.isArray(data) ? data : []);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load creators");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     let mounted = true;
     async function fetchCreators() {
       try {
-        const data = await apiFetch<Creator[]>("/api/creators");
+        const data = await apiFetch<Creator[]>("/api/creator-profiles");
         if (mounted) {
           setCreators(Array.isArray(data) ? data : []);
           setError("");
@@ -115,7 +121,7 @@ export default function CreatorsPage() {
     setStatusMsg("");
     try {
       for (const id of duplicateIds) {
-        await apiFetch(`/api/creators/${encodeURIComponent(id)}`, {
+        await apiFetch(`/api/creator-profiles/${encodeURIComponent(id)}`, {
           method: "DELETE",
         });
       }
@@ -142,15 +148,21 @@ export default function CreatorsPage() {
       const payload = {
         ...formData,
         name: (formData.name || "").trim(),
+        channel: (formData.channel || "").trim(),
       };
+      if (!payload.name) throw new Error("Give the creator a name.");
+      if (!/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)\/[^/?#\s]/i.test(payload.channel))
+        throw new Error("Enter a YouTube, Twitch or Kick channel URL.");
+      if (Number(payload.min_len) >= Number(payload.max_len))
+        throw new Error("Shortest clip must be shorter than longest clip.");
       if (editing) {
-        await apiFetch(`/api/creators/${encodeURIComponent(editing)}`, {
+        await apiFetch(`/api/creator-profiles/${encodeURIComponent(editing)}`, {
           method: "PUT",
           body: JSON.stringify(payload),
         });
         setStatusMsg("Creator updated.");
       } else {
-        await apiFetch("/api/creators", {
+        await apiFetch("/api/creator-profiles", {
           method: "POST",
           body: JSON.stringify(payload),
         });
@@ -171,7 +183,7 @@ export default function CreatorsPage() {
   const handleDelete = async (id: string) => {
     setStatusMsg("");
     try {
-      await apiFetch(`/api/creators/${encodeURIComponent(id)}`, {
+      await apiFetch(`/api/creator-profiles/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
       setStatusMsg("Creator deleted.");
@@ -186,14 +198,14 @@ export default function CreatorsPage() {
 
   const handleStartLive = async (creator: Creator) => {
     const channelUrls = creator.channels ? Object.values(creator.channels) : [];
-    const targetUrl = channelUrls[0] || creator.channel;
+    const targetUrl = creator.channel || channelUrls[0];
     if (!targetUrl) {
       setError("Creator has no channels configured");
       return;
     }
     try {
       const result = await apiFetch<{ jobId: string }>(
-        `/api/creators/${encodeURIComponent(creator.id)}/clip-live`,
+        `/api/creators/${encodeURIComponent(creator.id)}/live/start`,
         {
           method: "POST",
           body: JSON.stringify({ url: targetUrl }),
@@ -221,7 +233,6 @@ export default function CreatorsPage() {
     setFormData({
       name: creator.name,
       channel: creator.channel || "",
-      channels: creator.channels,
       game: creator.game || "",
       style: creator.style || "bounce",
       layout: creator.layout || "blur",
@@ -440,9 +451,11 @@ export default function CreatorsPage() {
               </div>
 
               <div className="field">
-                <label htmlFor="creator-channel">Channel URL</label>
+                <label htmlFor="creator-channel">Channel URL *</label>
                 <input
                   id="creator-channel"
+                  required
+                  maxLength={300}
                   className="input"
                   type="url"
                   value={formData.channel ?? ""}

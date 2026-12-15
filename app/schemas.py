@@ -37,6 +37,11 @@ class CreatorCreate(BaseModel):
 class CreatorUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    game: str | None = None
+    auto_watch: bool | None = None
+    live_per_hour: int | None = Field(default=None, ge=1, le=60)
+    trigger_words: str | None = None
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     channel: str | None = None
     platform: str | None = None

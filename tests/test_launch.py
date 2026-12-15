@@ -139,7 +139,8 @@ with patch('uvicorn.Server.run') as run:
         reserved, kind, count = struct.unpack_from("<HHH", data, 0)
         self.assertEqual((reserved, kind), (0, 1))
         widths = {data[6 + 16 * i] or 256 for i in range(count)}
-        self.assertTrue({16, 32, 48, 256} <= widths)
+        missing = {16, 32, 48, 256} - widths
+        self.assertEqual(missing, set())
 
     def test_site_answering(self) -> None:
         """Only a marked ClipGrid health response counts as running."""
