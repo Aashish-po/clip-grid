@@ -91,16 +91,25 @@ export default function Layout() {
       current.get("clip") !== next.get("clip")
     );
   });
+  const [account, setAccount] = useState<{ label: string; admin: boolean } | null>(null);
   const confirmDiscard = () => blocker.proceed?.();
   const keepEditing = () => blocker.reset?.();
 
   useEffect(() => {
     let active = true;
-    apiFetch<{ features?: { discover?: boolean; campaigns?: boolean } }>(
+    apiFetch<{
+      accounts: boolean;
+      user: { is_admin: boolean; email: string; name: string };
+      features?: { discover?: boolean; campaigns?: boolean };
+    }>(
       "/api/status",
     )
       .then((status) => {
         if (active) {
+          setAccount({
+            label: status.accounts ? status.user.email || status.user.name : "Local",
+            admin: status.user?.is_admin === true,
+          });
           setFeatures({
             discover: status.features?.discover !== false,
             campaigns: status.features?.campaigns !== false,
@@ -243,12 +252,13 @@ export default function Layout() {
               <button
                 type="button"
                 className="account-btn"
+                aria-label="Account"
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((v) => !v)}
               >
                 <span className="avatar" aria-hidden="true">
-                  U
+                  {account?.label.charAt(0).toUpperCase() || "U"}
                 </span>
                 <span className="hide-sm">Account</span>
                 <ChevronDown
@@ -263,14 +273,16 @@ export default function Layout() {
 
               {menuOpen && (
                 <div className="menu" role="menu">
-                  <div className="menu-label">Workspace</div>
-                  <div className="menu-item" role="presentation">
-                    Local
+                  <div className="menu-label">
+                    {account ? (account.admin ? "Administrator" : "Member") : "Workspace"}
+                  </div>
+                  <div className="menu-item" role="presentation" style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>
+                    {account?.label || "Account"}
                   </div>
                   <hr className="divider" />
-                  <a className="menu-item" role="menuitem" href="/admin">
+                  {account?.admin && <a className="menu-item" role="menuitem" href="/admin">
                     Admin
-                  </a>
+                  </a>}
                   <a
                     className="menu-item danger"
                     role="menuitem"
