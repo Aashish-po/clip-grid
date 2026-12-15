@@ -543,16 +543,12 @@ def find_clips(
             window_failed = True
             log(f"AI window {a:.0f}-{b:.0f}s failed: {e}")
     note = ""
-    if not used_model:
+    # The requested count is a ceiling. A successful answer may contain no picks.
+    if window_failed and not used_model:
         found = fallback_by_loudness(db, words, max_clips, max_len, duration)
         note = "The AI was unavailable, so clips were picked by loudness only."
-    elif window_failed or len(found) < max_clips:
-        added = fallback_by_loudness(
-            db, words, max_clips - len(found), max_len, duration
-        )
-        found += added
-        if added:
-            note = "Clips were added by loudness after AI window failures."
+    elif window_failed:
+        note = "The AI could only review part of the video."
 
     use_scoring = bool(_SCORING_AVAILABLE and _sc_self_contained is not None) and (
         os.environ.get("CLIPGRID_SCORING", "").strip() in ("1", "true", "yes")

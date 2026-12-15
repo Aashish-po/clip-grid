@@ -95,6 +95,30 @@ class BrainAiContractTests(unittest.TestCase):
         ai._saved.clear()
         ai._saved.update(self.saved)
 
+    def test_loudness_requires_an_ai_failure(self) -> None:
+        words = [{"s": i, "e": i + 0.5, "w": "Hello."} for i in range(0, 60, 3)]
+        pick = {"start": 30, "end": 39, "score": 80, "title": "AI pick"}
+        for picks in ([], [pick]):
+            with (
+                self.subTest(picks=picks),
+                patch.object(brain, "ask_ai", return_value=(picks, "test", 10)),
+            ):
+                clips, info = brain.find_clips(
+                    words, [0] * 60, 60, min_len=3, max_len=10
+                )
+                self.assertEqual(len(clips), len(picks))
+                self.assertEqual(info["note"], "")
+                self.assertEqual(info["model"], "test")
+
+        notes: list[str] = []
+        with patch.object(brain, "ask_ai", side_effect=RuntimeError("offline")):
+            clips, info = brain.find_clips(
+                words, [0] * 60, 60, min_len=3, max_len=10, log=notes.append
+            )
+        self.assertTrue(clips)
+        self.assertIn("loudness", info["note"])
+        self.assertIn("offline", notes[0])
+
     def test_find_clips_returns_all_canned_clips_with_model_and_empty_log(self) -> None:
         # Realistic transcript with clear sentence boundaries and pauses around each canned clip.
         phrases = [
