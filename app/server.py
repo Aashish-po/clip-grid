@@ -625,13 +625,18 @@ def _direct_file(directory: Path, name: str) -> Path | None:
     return None
 
 
+def _static_suffix(name: str) -> str:
+    stem, _, extension = name.rpartition(".")
+    if not stem or not all(c.isalnum() or c in "_.-" for c in stem):
+        return ""
+    return "." + extension
+
+
 @fastapi_app.get("/brand/{name}")
 def brand(request: Request, name: str) -> Response:
     candidate = _direct_file(ui.resolve() / "brand", name)
-    if (
-        not re.fullmatch(r"[\w.\-]+\.(svg|png|ico|webp|jpg|jpeg|mp4)", name)
-        or candidate is None
-    ):
+    allowed = {".svg", ".png", ".ico", ".webp", ".jpg", ".jpeg", ".mp4"}
+    if candidate is None or _static_suffix(name) not in allowed:
         return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
     etag = _etag_for(candidate)
     if (resp := _check_etag(request, etag)) is not None:
@@ -645,19 +650,13 @@ def brand(request: Request, name: str) -> Response:
 @fastapi_app.get("/assets/{name}")
 def asset(request: Request, name: str) -> Response:
     candidate = _direct_file(ui.resolve() / "assets", name)
-    if (
-        not re.fullmatch(
-            r"[\w.\-]+\.(js|mjs|css|svg|png|jpg|jpeg|webp|ico|woff2|woff|json)",
-            name,
-        )
-        or candidate is None
-    ):
+    suffix = _static_suffix(name)
+    if suffix not in ASSET_MEDIA_TYPES or candidate is None:
         return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
     etag = _etag_for(candidate)
     if (resp := _check_etag(request, etag)) is not None:
         return resp
-    suffix = candidate.suffix.lower()
-    media_type = ASSET_MEDIA_TYPES.get(suffix, "application/octet-stream")
+    media_type = ASSET_MEDIA_TYPES[suffix]
     headers = {"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"}
     if etag:
         headers["ETag"] = etag

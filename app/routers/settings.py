@@ -627,7 +627,13 @@ async def test_webhook(
     if tg_token or tg_chat or url == "telegram":
         if not (tg_token and tg_chat):
             raise HTTPException(400, "Telegram bot token and chat ID are required")
-        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", tg_token):
+        bot_id, _, secret = tg_token.partition(":")
+        if not (
+            tg_token.isascii()
+            and bot_id.isdigit()
+            and secret
+            and all(c.isalnum() or c in "_-" for c in secret)
+        ):
             raise HTTPException(400, "Invalid Telegram bot token.")
         endpoint = httpx.URL("https://api.telegram.org").copy_with(
             path=f"/bot{quote(tg_token, safe=':')}/sendMessage"

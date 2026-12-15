@@ -12,12 +12,14 @@ from app import accounts
 
 
 def test_telegram_test_notification(page_client):
-    body = {"telegram_chat": "123", "telegram_token": "invalid"}
+    body = {"telegram_chat": "123"}
     with patch.object(
         httpx.AsyncClient, "post", return_value=httpx.Response(200)
     ) as post:
-        invalid = page_client.post("/api/webhooks/test", json=body)
-        assert invalid.status_code == 400
+        for token in ("invalid", "0" * 10000, ":abc", "123:", "123:a:b", "123:\u00e9"):
+            body["telegram_token"] = token
+            invalid = page_client.post("/api/webhooks/test", json=body)
+            assert invalid.status_code == 400
         post.assert_not_awaited()
         body["telegram_token"] = "123:fixture_A-B"
         result = page_client.post("/api/webhooks/test", json=body)
