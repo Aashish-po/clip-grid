@@ -891,7 +891,8 @@ def disconnect_live_stream(stream_id: str) -> Response:
         try:
             session.stop("Disconnected from Live Console")
         except (OSError, RuntimeError, ValueError) as exc:
-            log.debug("Failed to stop live session for %s: %s", stream_id, exc)
+            safe_stream_id = re.sub(r"[\r\n]", "", stream_id)
+            log.debug("Failed to stop live session for %s: %s", safe_stream_id, exc)
 
     with engine.begin() as conn:
         result = conn.execute(
