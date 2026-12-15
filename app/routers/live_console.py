@@ -53,6 +53,7 @@ def _sanitize_for_log(value: Any) -> str:
     """Return a single-line, log-safe representation of user-controlled input."""
     return str(value).replace("\r", "").replace("\n", "")
 
+
 log = logging.getLogger("clipgrid.live")
 
 # Cache refreshed master manifests for 25 minutes so signed CDN URLs don't expire mid-stream.
