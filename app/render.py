@@ -468,13 +468,54 @@ PIP_W = 380  # how wide the facecam is in the 1080-wide frame
 PIP_MARGIN = 26
 
 
+def _speaker_center(src: Path, start: float, end: float) -> float:
+    """Estimate the dominant speaker from lower-face motion in a bounded sample."""
+    import cv2
+    from cv2.data import haarcascades
+
+    detector = cv2.CascadeClassifier(
+        haarcascades + "haarcascade_frontalface_default.xml"
+    )
+    video = cv2.VideoCapture(str(src))
+    centers = []
+    try:
+        for i in range(12):
+            video.set(cv2.CAP_PROP_POS_MSEC, (start + (end - start) * i / 12) * 1000)
+            ok, frame = video.read()
+            if not ok or detector.empty():
+                break
+            ok, following = video.read()
+            if not ok:
+                break
+            size = (480, max(1, round(480 * frame.shape[0] / frame.shape[1])))
+            gray = cv2.cvtColor(cv2.resize(frame, size), cv2.COLOR_BGR2GRAY)
+            diff = cv2.absdiff(
+                gray, cv2.cvtColor(cv2.resize(following, size), cv2.COLOR_BGR2GRAY)
+            )
+            candidates = []
+            for x, y, w, h in detector.detectMultiScale(gray, minNeighbors=5):
+                mouth = diff[y + h * 2 // 3 : y + h, x + w // 4 : x + 3 * w // 4]
+                candidates.append((float(mouth.mean()), (x + w / 2) / size[0]))
+            if candidates:
+                centers.append(max(candidates)[1])
+    finally:
+        video.release()
+    return sorted(centers)[len(centers) // 2] if centers else 0.5
+
+
 def _filter(
     layout: str,
     fg_h: int,
     facecam: Sequence[int | float] | None = None,
     W: int = config.OUT_W,
     H: int = config.OUT_H,
+    speaker: float | None = None,
 ) -> str:
+    if speaker is not None:
+        return (
+            f"[0:v]fps={config.OUT_FPS},scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:'clip(iw*{speaker:.6f}-ow/2,0,iw-ow)':(ih-oh)/2,setsar=1[v0];"
+        )
     if layout == "gameplay" and facecam:
         # The game fills the screen, and the webcam sits in the top corner of it, so a viewer sees
         # the play and the face at the same time.
@@ -543,13 +584,16 @@ def _render_in(
     meta: Mapping[str, str] | None = None,
     W: int = config.OUT_W,
     H: int = config.OUT_H,
+    speaker: float | None = None,
 ) -> dict[str, Any]:
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
     for font_file in config.FONTS_DIR.glob("*.ttf"):
         shutil.copyfile(font_file, work / "f" / font_file.name)
-    fc = _filter(layout, fg_h, face, W, H) + f"[v0]ass={name}.ass:fontsdir=f[v]"
+    fc = (
+        _filter(layout, fg_h, face, W, H, speaker) + f"[v0]ass={name}.ass:fontsdir=f[v]"
+    )
     base = [
         "ffmpeg",
         "-y",
@@ -695,6 +739,9 @@ def render_clip(
     if layout == "gameplay" and not (face and len(face) == 4):
         layout = "crop"  # no webcam found: the game fills the screen, which is still the right shape
     resolved_hook_y = _hook_y(layout, hook_y, face)
+    speaker = (
+        _speaker_center(src, start, end) if look and look["auto_reframe"] else None
+    )
     ass = build_ass(
         words
         if (
@@ -714,6 +761,12 @@ def render_clip(
         W,
         H,
     )
+    if look and (brand := _clean(look["brand_overlay"])):
+        size = min(48, int(W * 0.85 / len(brand)))
+        ass += (
+            f"\nDialogue: 5,{_ts(0)},{_ts(end - start)},Hook,,0,0,0,,"
+            f"{{\\an8\\pos({W // 2},{H // 24})\\fs{size}\\bord3\\c&HFFFFFF&}}{brand}\n"
+        )
     # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
     # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
     # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
@@ -738,6 +791,7 @@ def render_clip(
             ass,
             face=face,
             meta=meta,
+            speaker=speaker,
             W=W,
             H=H,
         )
