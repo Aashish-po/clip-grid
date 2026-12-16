@@ -8,7 +8,7 @@ import asyncio
 import collections
 import socket
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -290,6 +290,35 @@ def test_clip_live_stream_returns_409_when_buffer_insufficient():
 # ---------------------------------------------------------------------------
 # 3. Live Status Telemetry from live.SESSIONS & jobs.all_jobs()
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["connecting", "ended", "error", "done"])
+def test_status_does_not_invent_buffer_or_keep_finished_capture_recording(state):
+    stream_id = "live_status_regression"
+    if state in {"connecting", "ended"}:
+        session = _make_fake_session(stream_id, buffer_sec=0)
+        session.ended = state == "ended"
+        live_mod.SESSIONS[stream_id] = cast(live_mod.Session, session)
+    with (
+        patch.object(live_router, "_require_uid", return_value="owner"),
+        patch.object(live_router, "engine"),
+        patch.object(
+            live_router,
+            "_row_to_dict",
+            return_value={
+                "id": stream_id,
+                "status": "live",
+                "source_url": "https://twitch.tv/streamer",
+                "started_at": "2026-01-01T00:00:00+00:00",
+            },
+        ),
+        patch("app.jobs.all_jobs", return_value=[]),
+        patch("app.jobs.get", return_value={"status": state}),
+    ):
+        status = live_router.get_live_stream_status(stream_id)
+    assert status["isRecording"] is (state == "connecting")
+    assert status["state"] == ("recording" if state == "connecting" else "ended")
+    assert status["bufferSeconds"] == 0
 
 
 def test_get_live_stream_status_reads_live_sessions_and_all_jobs():

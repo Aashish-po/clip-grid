@@ -3,7 +3,13 @@
 Verify focus and selection after polling and clear the URL parameter so later
 refreshes respect deselection. */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InboxPage from "./Inbox";
@@ -87,10 +93,12 @@ beforeEach(() => {
   vi.clearAllMocks();
 
   Element.prototype.scrollIntoView = vi.fn();
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
-    cb(performance.now());
-    return 0;
-  });
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(
+    (cb: FrameRequestCallback) => {
+      cb(performance.now());
+      return 0;
+    },
+  );
 
   vi.mocked(usePoll).mockReturnValue({
     data: { clips: MOCK_CLIPS },
@@ -105,24 +113,67 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([1, 2])("refreshes once after rejecting %i clip(s)", async count => {
+it.each([1, 2])("refreshes once after rejecting %i clip(s)", async (count) => {
   const reload = vi.fn();
-  vi.mocked(usePoll).mockReturnValue({ data: { clips: MOCK_CLIPS, failures: [] }, loading: false, error: "", reload });
+  vi.mocked(usePoll).mockReturnValue({
+    data: { clips: MOCK_CLIPS, failures: [] },
+    loading: false,
+    error: "",
+    reload,
+  });
   renderInbox("/app/inbox");
   if (count === 1) fireEvent.click(screen.getAllByText("Reject")[0]);
   else {
-    for (const checkbox of screen.getAllByRole("checkbox")) fireEvent.click(checkbox);
+    for (const checkbox of screen.getAllByRole("checkbox"))
+      fireEvent.click(checkbox);
     fireEvent.click(screen.getByText("Reject Selected"));
   }
   await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   expect(apiFetch).toHaveBeenCalledTimes(count);
-  expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/clips\/clip_live_\d\/reject$/), expect.objectContaining({ method: "POST" }));
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringMatching(/\/clips\/clip_live_\d\/reject$/),
+    expect.objectContaining({ method: "POST" }),
+  );
 });
 
-it.each(["", "Offline"])("distinguishes an empty inbox from a failed read: %s", error => {
-  vi.mocked(usePoll).mockReturnValue({ data: { clips: [], failures: [] }, loading: false, error, reload: vi.fn() });
+it.each(["", "Offline"])(
+  "distinguishes an empty inbox from a failed read: %s",
+  (error) => {
+    vi.mocked(usePoll).mockReturnValue({
+      data: { clips: [], failures: [] },
+      loading: false,
+      error,
+      reload: vi.fn(),
+    });
+    renderInbox("/app/inbox");
+    expect(
+      screen.getByText(
+        error ? /Could not load inbox: Offline/ : "Inbox is empty",
+      ),
+    ).toBeVisible();
+  },
+);
+
+it("directs an offline-channel failure to Live Console", () => {
+  vi.mocked(usePoll).mockReturnValue({
+    data: {
+      clips: [],
+      failures: [
+        {
+          id: "offline",
+          title: "Channel",
+          error: "This channel is offline. Start recording when it goes live.",
+        },
+      ],
+    },
+    loading: false,
+    error: "",
+    reload: vi.fn(),
+  });
   renderInbox("/app/inbox");
-  expect(screen.getByText(error ? /Could not load inbox: Offline/ : "Inbox is empty")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Open Live Console" }),
+  ).toHaveAttribute("href", "/app/live-console");
 });
 
 describe("InboxPage ?clipId= deep linking", () => {
@@ -267,9 +318,7 @@ describe("InboxPage ?clipId= deep linking", () => {
 
     // Non-blocking notice is shown while ?clipId= remains in the URL
     expect(
-      screen.getByText(
-        /Waiting for clip "clip_live_3" to finish processing/i,
-      ),
+      screen.getByText(/Waiting for clip "clip_live_3" to finish processing/i),
     ).toBeInTheDocument();
     expect(screen.queryByText(/clip selected/i)).not.toBeInTheDocument();
     expect(screen.getByTestId("current-search")).toHaveTextContent(

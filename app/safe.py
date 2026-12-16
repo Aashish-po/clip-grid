@@ -11,4 +11,26 @@ def friendly(e: Any, limit: int = 600) -> str:
     reports only as "the system cannot find the file specified", is said in plain words with what to do."""
     from . import tools
 
-    return tools.explain(e) or _PATH.sub("[file]", str(e)[-limit:])
+    explained = tools.explain(e)
+    if explained:
+        return explained
+    text = str(e)
+    if re.search(
+        r"(?:channel is not currently live|channel is not live right now)",
+        text,
+        re.IGNORECASE,
+    ):
+        return (
+            "This channel is offline. Start recording when it goes live, "
+            "or use a recorded-video link or upload instead."
+        )
+    if "No speech model files" in text:
+        return "The speech model is missing. Install it under Account, Admin, Speech Models, then try again."
+    if isinstance(e, FileNotFoundError) or (
+        "[Errno 2]" in text and "No such file or directory" in text
+    ):
+        return (
+            "A file needed to process this video is missing. Check that your storage drive "
+            "is connected, then submit the video link or upload the original video again."
+        )
+    return _PATH.sub("[file]", text[-limit:])

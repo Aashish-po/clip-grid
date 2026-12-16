@@ -118,7 +118,7 @@ def resolve(url: str) -> dict[str, Any]:
     except Exception as e:
         if media.note_refusal(url, e):
             raise NotLive(media.YT_BLOCKED) from e
-        raise NotLive(str(e)[-200:]) from e
+        raise NotLive(media_safe(e)) from e
 
     info: Mapping[str, Any] = raw_info if isinstance(raw_info, Mapping) else {}
     if not info or not info.get("is_live"):
@@ -370,7 +370,8 @@ class Session:
         ended, so it stops showing as recording and gives its place to the next one."""
         try:
             self._ingest_loop()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
+            logger.exception("Live recording failed for job %s", self.job["id"])
             self.job["error"] = f"Recording stopped: {media_safe(e)}"
         finally:
             self.ended = True

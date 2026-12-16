@@ -713,7 +713,7 @@ def get_live_stream_status(stream_id: str) -> dict[str, Any]:
     elapsed = max(0, int((now - started_at).total_seconds()))
     is_live_row = data.get("status") == "live"
 
-    fallback_buffer = min(90, elapsed) if is_live_row else 0
+    fallback_buffer = 0
     source_url_raw = data.get("source_url") or ""
     source_url = source_url_raw if isinstance(source_url_raw, str) else ""
     telemetry = _collect_live_job_telemetry(
@@ -722,6 +722,15 @@ def get_live_stream_status(stream_id: str) -> dict[str, Any]:
         source_url=source_url,
     )
     is_recording = is_live_row or telemetry["hasActiveSession"]
+    session = live_mod.SESSIONS.get(stream_id)
+    if session is not None and _session_owned(session):
+        is_recording = not (
+            getattr(session, "ended", False) or session.user_stopped or session.finished
+        )
+    else:
+        job = jobs.get(stream_id)
+        if job is not None and job.get("status") in {"done", "error", "cancelled"}:
+            is_recording = False
 
     return {
         "jobId": stream_id,

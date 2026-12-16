@@ -52,6 +52,37 @@ class SafeTests(unittest.TestCase):
         result = safe.friendly(None)
         self.assertEqual(result, "None")
 
+    def test_missing_file_has_recovery_instructions_without_path(self) -> None:
+        err = FileNotFoundError(2, "No such file or directory", "/private/video.mp4")
+        with patch("app.tools.explain", return_value=""):
+            for value in (
+                err,
+                str(err),
+                "[Errno 2] No such file or directory: '[file]'",
+            ):
+                result = safe.friendly(value)
+                self.assertIn("storage drive", result)
+                self.assertIn("upload the original video again", result)
+                self.assertNotIn("/private", result)
+                self.assertNotIn("[file]", result)
+
+    def test_offline_channel_has_actionable_message(self) -> None:
+        for message in (
+            "Could not start recording: ERROR: [youtube:tab] @channel: The channel is not currently live",
+            "This channel is not live right now.",
+        ):
+            result = safe.friendly(message)
+            self.assertIn("This channel is offline", result)
+            self.assertIn("when it goes live", result)
+
+    def test_missing_speech_model_keeps_model_guidance(self) -> None:
+        with patch("app.tools.explain", return_value=""):
+            result = safe.friendly(
+                FileNotFoundError("No speech model files in /private/models")
+            )
+        self.assertIn("speech model is missing", result)
+        self.assertNotIn("/private", result)
+
     def test_friendly_custom_limit(self) -> None:
         """friendly() respects custom limit parameter."""
         err = RuntimeError("a" * 500)

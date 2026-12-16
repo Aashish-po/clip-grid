@@ -15,6 +15,7 @@ from fastapi import (
 from app import (
     jobs,
     posting,
+    safe,
 )
 
 router = APIRouter()
@@ -68,7 +69,7 @@ def list_inbox() -> dict[str, Any]:
         {
             "id": j["id"],
             "title": j.get("title") or j["source"].get("name"),
-            "error": j.get("error"),
+            "error": safe.friendly(j["error"]) if j.get("error") else None,
         }
         for j in all_jobs
         if j.get("status") == "error"
