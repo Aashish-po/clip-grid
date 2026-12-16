@@ -457,12 +457,20 @@ def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -
     from yt_dlp.utils import DownloadError
 
     transfer_denied = "unable to download video data: HTTP Error 403"
+
+    def denied(error: Exception) -> bool:
+        text = str(error)
+        # AVERROR_HTTP_FORBIDDEN is signed on Unix and unsigned on Windows.
+        return transfer_denied in text or bool(
+            re.search(r"ffmpeg exited with code (?:3436169992|-858797304)\b", text)
+        )
+
     opts = {**opts, "outtmpl": str(job_dir / f"{stem}.%(ext)s")}
     try:
         with _youtube_guard(url), _ydl(opts) as ydl:
             ydl.download([url])
     except DownloadError as exc:
-        if transfer_denied not in str(exc):
+        if not denied(exc):
             raise
         # A short probe can succeed even when the full M4A transfer is denied.
         # A different format must never resume the first transfer's partial file.
@@ -479,7 +487,7 @@ def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -
             with _youtube_guard(url), _ydl(retry_opts) as ydl:
                 ydl.download([url])
         except DownloadError as retry_error:
-            if transfer_denied not in str(retry_error):
+            if not denied(retry_error):
                 raise
             raise DownloadError(
                 f"The video provider refused the {'audio' if audio else 'video'} download twice (HTTP 403). "

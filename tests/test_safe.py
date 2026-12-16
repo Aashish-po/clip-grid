@@ -9,6 +9,12 @@ from app import safe
 
 
 class SafeTests(unittest.TestCase):
+    def test_friendly_removes_terminal_colors(self) -> None:
+        with patch("app.tools.explain", return_value=""):
+            self.assertEqual(
+                safe.friendly("\x1b[0;31mERROR:\x1b[0m failed"), "ERROR: failed"
+            )
+
     def test_friendly_returns_error_message(self) -> None:
         """friendly() returns the error message."""
         err = ValueError("something went wrong")

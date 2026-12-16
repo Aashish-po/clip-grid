@@ -14,7 +14,7 @@ def friendly(e: Any, limit: int = 600) -> str:
     explained = tools.explain(e)
     if explained:
         return explained
-    text = str(e)
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", str(e))
     if re.search(
         r"(?:channel is not currently live|channel is not live right now)",
         text,

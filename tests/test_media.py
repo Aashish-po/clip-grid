@@ -13,6 +13,62 @@ from app import media
 
 
 class MediaTests(unittest.TestCase):
+    def test_section_retries_ffmpeg_forbidden_codes(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        for code in (3436169992, -858797304):
+            with (
+                self.subTest(code=code),
+                TemporaryDirectory() as directory,
+                patch.object(media, "_ydl") as factory,
+            ):
+                root = Path(directory)
+                output = root / "slice_retry.mp4"
+                output.write_bytes(b"video")
+                download = factory.return_value.__enter__.return_value.download
+                download.side_effect = [
+                    DownloadError(
+                        f"\x1b[0;31mERROR:\x1b[0m ffmpeg exited with code {code}"
+                    ),
+                    0,
+                ]
+                self.assertEqual(
+                    media.download_section(
+                        "https://example.com/video", root, "slice", 2, 10
+                    ),
+                    output,
+                )
+                first, retry = (call.args[0] for call in factory.call_args_list)
+                self.assertTrue(retry["check_formats"])
+                self.assertFalse(retry["continuedl"])
+                self.assertIs(first["download_ranges"], retry["download_ranges"])
+
+    def test_section_forbidden_retry_is_bounded(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        with TemporaryDirectory() as directory, patch.object(media, "_ydl") as factory:
+            download = factory.return_value.__enter__.return_value.download
+            download.side_effect = DownloadError("ffmpeg exited with code 3436169992")
+            with self.assertRaisesRegex(
+                DownloadError, "refused the video download twice"
+            ):
+                media.download_section(
+                    "https://example.com/video", Path(directory), "slice", 2, 10
+                )
+            self.assertEqual(download.call_count, 2)
+
+    def test_section_does_not_retry_other_ffmpeg_errors(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        with TemporaryDirectory() as directory, patch.object(media, "_ydl") as factory:
+            download = factory.return_value.__enter__.return_value.download
+            download.side_effect = DownloadError("ffmpeg exited with code 1")
+            with self.assertRaisesRegex(DownloadError, "code 1"):
+                media.download_section(
+                    "https://example.com/video", Path(directory), "slice", 2, 10
+                )
+            self.assertEqual(download.call_count, 1)
+
     def test_video_transfer_retry_preserves_format_and_range(self) -> None:
         from yt_dlp.utils import DownloadError
 
