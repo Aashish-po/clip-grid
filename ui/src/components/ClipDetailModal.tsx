@@ -14,7 +14,6 @@ import {
   type ClipItem,
   clipDownloadUrl,
   clipScore,
-  clipThumbUrl,
   clipVideoUrl,
   formatDuration,
   resolveClipPoster,
@@ -34,8 +33,23 @@ export function ClipMediaPreview({
   children,
 }: ClipMediaPreviewProps) {
   const posterUrl = resolveClipPoster(item);
-  const fallbackThumb = clipThumbUrl(item);
+  const fallbackThumb = `/media/${item.jobId}/thumb.jpg`;
   const videoUrl = clipVideoUrl(item);
+  const previewKey = `${item.jobId}:${item.clipId}:${item.clipVersion}:${posterUrl}`;
+  const [imageFailure, setImageFailure] = useState({
+    key: previewKey,
+    count: 0,
+  });
+  const failures = imageFailure.key === previewKey ? imageFailure.count : 0;
+  const imageUrl = failures === 0 ? posterUrl : fallbackThumb;
+  const imageMissing = failures >= (posterUrl === fallbackThumb ? 1 : 2);
+  const status = item.clip.status;
+  const unavailableLabel =
+    status === "error"
+      ? "Clip could not be created"
+      : status === "queued" || status === "rendering"
+        ? "Clip is being created"
+        : "Preview unavailable";
 
   return (
     <div
@@ -65,28 +79,28 @@ export function ClipMediaPreview({
       }}
       className={`relative ${heightClass} w-full bg-black overflow-hidden cursor-pointer group select-none`}
     >
-      {/* Default static thumbnail (clip.jpg) */}
-      <img
-        src={posterUrl}
-        alt={item.title || "Clip thumbnail"}
-        loading="lazy"
-        onError={(e) => {
-          if (
-            e.currentTarget.src !== fallbackThumb &&
-            !e.currentTarget.dataset.retried
-          ) {
-            e.currentTarget.dataset.retried = "1";
-            e.currentTarget.src = fallbackThumb;
+      {imageMissing ? (
+        <div className="absolute inset-0 flex items-center justify-center text-sm text-muted">
+          {unavailableLabel}
+        </div>
+      ) : (
+        <img
+          key={`${previewKey}:${imageUrl}`}
+          src={imageUrl}
+          alt={item.title || "Clip thumbnail"}
+          loading="lazy"
+          onError={() =>
+            setImageFailure({ key: previewKey, count: failures + 1 })
           }
-        }}
-        className="absolute inset-0 w-full h-full object-cover opacity-95 group-hover:opacity-0 transition-opacity duration-200"
-      />
+          className={`absolute inset-0 w-full h-full object-cover opacity-95 ${videoUrl ? "group-hover:opacity-0" : ""} transition-opacity duration-200`}
+        />
+      )}
 
       {/* Muted video preview — only loads and plays on hover */}
       {videoUrl && (
         <video
           src={videoUrl}
-          poster={posterUrl}
+          poster={imageMissing ? undefined : imageUrl}
           preload="none"
           playsInline
           muted
