@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $made = @()
 foreach ($folder in ([string]$env:PC_FOLDERS).Split('|')) {
-  if (-not $folder) { $folder = [Environment]::GetFolderPath('Desktop'); $menu = [Environment]::GetFolderPath('Programs'); $list = @($folder, $menu) } else { $list = @($folder) }
+  if (-not $folder) { $folder = Join-Path $env:USERPROFILE 'Desktop'; $menu = [Environment]::GetFolderPath('Programs'); $list = @($folder, $menu) } else { $list = @($folder) }
   foreach ($f in $list) {
     $path = Join-Path $f 'Clipgrid.lnk'
     $link = $shell.CreateShortcut($path)
