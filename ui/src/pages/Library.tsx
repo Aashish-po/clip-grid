@@ -205,7 +205,7 @@ export default function LibraryPage() {
   const handleAction = async (
     jobId: string,
     clipId: string,
-    action: "reject" | "post",
+    action: "reject" | "post" | "remake",
   ) => {
     if (action === "post") {
       const target = clips.find(
@@ -214,17 +214,29 @@ export default function LibraryPage() {
       if (target) setPostTargets([target]);
       return;
     }
+    if (actionLoading) return;
     const key = clipKey(jobId, clipId);
     setActionLoading(`${key}-${action}`);
     setErrorMsg("");
     setStatusMsg("");
     try {
-      await apiFetch(
-        `/api/jobs/${encodeURIComponent(jobId)}/clips/${encodeURIComponent(clipId)}/${action}`,
-        { method: "POST" },
-      );
+      const path = `/api/jobs/${encodeURIComponent(jobId)}/clips/${encodeURIComponent(clipId)}`;
+      if (action === "remake") {
+        const target = clips.find(
+          (item) => item.jobId === jobId && item.clipId === clipId,
+        );
+        if (!target || target.clip.status !== "error") return;
+        await apiFetch(path, {
+          method: "PATCH",
+          body: JSON.stringify({ start: target.start }),
+        });
+      } else {
+        await apiFetch(`${path}/${action}`, { method: "POST" });
+      }
       setSelectedIds((prev) => prev.filter((id) => id !== key));
-      setStatusMsg("Clip rejected.");
+      setStatusMsg(
+        action === "remake" ? "Making this clip again." : "Clip rejected.",
+      );
       reload();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Action failed");
@@ -622,6 +634,26 @@ export default function LibraryPage() {
                   </ClipMediaPreview>
 
                   <div className="p-4 pb-2 space-y-2">
+                    {item.clip.status === "error" && (
+                      <div className="space-y-2">
+                        <p className="text-xs text-red">
+                          {item.clip.error ||
+                            "Clip could not be created. Try making it again."}
+                        </p>
+                        <button
+                          type="button"
+                          className="btn-secondary w-full"
+                          disabled={actionLoading !== null}
+                          onClick={() =>
+                            void handleAction(item.jobId, item.clipId, "remake")
+                          }
+                        >
+                          {actionLoading === `${key}-remake`
+                            ? "Queuing clip..."
+                            : "Save and re-make"}
+                        </button>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs text-fg-secondary cursor-pointer">
                         <input

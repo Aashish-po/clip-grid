@@ -155,7 +155,7 @@ class RecoveryTests(unittest.TestCase):
             self.jobs._run_job(self.job)
         self.restart()
 
-        def render(job: Any, clip: Any, words: Any) -> None:
+        def render(job: Any, clip: Any, words: Any, began: Any = None) -> None:
             self.assertEqual(words, self.words)
             self.movie.write_bytes(b"video")
             clip.update(status="done", file=self.movie.name)

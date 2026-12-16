@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
 from . import config, roman, templates
 from .media import NO_WINDOW, run
+
+logger = logging.getLogger(__name__)
 
 W, H = config.OUT_W, config.OUT_H
 
@@ -567,6 +571,7 @@ def _hook_y(
 
 
 _qsv_ok: bool | None = None
+_nvenc_ok: bool | None = None
 RENDER_SECONDS = 600  # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
@@ -586,7 +591,7 @@ def _render_in(
     H: int = config.OUT_H,
     speaker: float | None = None,
 ) -> dict[str, Any]:
-    global _qsv_ok
+    global _qsv_ok, _nvenc_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
     for font_file in config.FONTS_DIR.glob("*.ttf"):
@@ -625,6 +630,25 @@ def _render_in(
             base += ["-metadata", f"{k}={v}"]
     base += ["-movflags", "+faststart", "-pix_fmt"]
     encoders: list[tuple[str, list[str]]] = []
+    if _nvenc_ok is not False:
+        encoders.append(
+            (
+                "nvenc",
+                [
+                    "yuv420p",
+                    "-c:v",
+                    "h264_nvenc",
+                    "-preset",
+                    "p4",
+                    "-rc",
+                    "vbr",
+                    "-cq",
+                    "23",
+                    "-b:v",
+                    "0",
+                ],
+            )
+        )
     if _qsv_ok is not False:
         encoders.append(
             (
@@ -644,23 +668,63 @@ def _render_in(
         ("x264", ["yuv420p", "-c:v", "libx264", "-crf", "21", "-preset", "veryfast"])
     )
     err: str | None = None
+    deadline = time.monotonic() + RENDER_SECONDS
     for label, enc in encoders:
-        p = subprocess.run(
-            base + enc + [f"{name}.mp4"],
-            cwd=work,
-            capture_output=True,
-            check=False,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=NO_WINDOW,
-            timeout=RENDER_SECONDS,
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("ffmpeg", RENDER_SECONDS)
+        began = time.monotonic()
+        logger.info(
+            "Clip encode started: clip=%s encoder=%s duration=%.2fs",
+            name,
+            label,
+            end - start,
+        )
+        try:
+            p = subprocess.run(
+                base + enc + [f"{name}.mp4"],
+                cwd=work,
+                capture_output=True,
+                check=False,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=NO_WINDOW,
+                timeout=min(remaining, RENDER_SECONDS / 3)
+                if label != "x264"
+                else remaining,
+            )
+        except subprocess.TimeoutExpired:
+            logger.warning(
+                "Clip encode timed out: clip=%s encoder=%s elapsed=%.2fs",
+                name,
+                label,
+                time.monotonic() - began,
+            )
+            if label == "nvenc":
+                _nvenc_ok = False
+            elif label == "qsv":
+                _qsv_ok = False
+            else:
+                raise
+            err = f"{label} encoder timed out"
+            continue
+        logger.info(
+            "Clip encode finished: clip=%s encoder=%s elapsed=%.2fs returncode=%s",
+            name,
+            label,
+            time.monotonic() - began,
+            p.returncode,
         )
         if p.returncode == 0:
+            if label == "nvenc":
+                _nvenc_ok = True
             if label == "qsv":
                 _qsv_ok = True
             break
         err = p.stderr[-1200:]
+        if label == "nvenc":
+            _nvenc_ok = False
         if label == "qsv":
             _qsv_ok = False
     else:
@@ -742,6 +806,7 @@ def render_clip(
     speaker = (
         _speaker_center(src, start, end) if look and look["auto_reframe"] else None
     )
+    caption_began = time.monotonic()
     ass = build_ass(
         words
         if (
@@ -760,6 +825,11 @@ def render_clip(
         look["hook"] if isinstance(look, Mapping) else None,
         W,
         H,
+    )
+    logger.info(
+        "Caption events built: clip=%s elapsed=%.3fs",
+        name,
+        time.monotonic() - caption_began,
     )
     if look and (brand := _clean(look["brand_overlay"])):
         size = min(48, int(W * 0.85 / len(brand)))

@@ -1,5 +1,13 @@
 # ClipGrid
 
+![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi)
+![React](https://img.shields.io/badge/React-20232A?style=flat&logo=react)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat&logo=typescript)
+![Python](https://img.shields.io/badge/Python-3.11%2B-blue?style=flat&logo=python)
+![npm](https://img.shields.io/badge/npm-CB3837?style=flat&logo=npm)
+[![Issues](https://img.shields.io/github/issues/Aashish-po/Clip-forge?style=flat&logo=github)](https://github.com/Aashish-po/Clip-forge/issues)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](LICENSE)
+
 ![ClipGrid App Preview](ui/public/preview.png)
 
 ClipGrid turns recordings and live streams into short vertical videos. Drop a file on the Dashboard or paste a YouTube, Twitch or Kick link. Review highlights in the Inbox, choose a caption style and download an MP4. You can do this on your own computer without a cloud AI key or a social account.
@@ -41,6 +49,8 @@ If you missed a moment while streaming, use **Clip Last 30s** in Live Console wh
 - **Publishing** connects to YouTube, Instagram and TikTok. Check scheduled deliveries in **Scheduler**.
 
 ## How It Works
+
+For video links, a selected range downloads only that part's audio plus up to 29.5 seconds of alignment context on each side. Sources longer than 40 minutes and explicitly selected ranges fetch video only for the clips that are made. Fractional cut times and transcript timestamps stay relative to the original source. Downloads use limited retries and 20-second network read timeouts; these limits do not impose a total job deadline. Stage timing logs help distinguish downloading, audio decoding, alignment, and encoding delays.
 
 ### End-to-End Pipeline
 

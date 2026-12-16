@@ -1088,6 +1088,7 @@ interface ClipItem {
   end?: number;
   status?: string;
   style?: string;
+  error?: string;
   layout?: string;
   captions?: boolean;
   template?: string;
@@ -1273,9 +1274,12 @@ export default function Studio() {
           setError("That video is no longer available.");
           return;
         }
-        const wanted = askedJob ||
-          jobs.find((item) => item.status === "done" && item.clips?.length)?.id ||
-          jobs.find((item) => item.status !== "error" && item.clips?.length)?.id ||
+        const wanted =
+          askedJob ||
+          jobs.find((item) => item.status === "done" && item.clips?.length)
+            ?.id ||
+          jobs.find((item) => item.status !== "error" && item.clips?.length)
+            ?.id ||
           jobs[0]?.id;
         if (wanted) {
           await loadJob(wanted, askedClip || "", controller.signal);
@@ -1379,6 +1383,7 @@ export default function Studio() {
 
   /** Send the new look to the server, which makes the clip again. */
   const applyLook = async () => {
+    if (applying || rendering) return;
     if (!clip || !job) {
       setStatusNote("Pick a clip first.");
       return;
@@ -1409,7 +1414,7 @@ export default function Studio() {
       const currentLook = lookOf(fresh);
       setLook(currentLook);
       setSaved(structuredClone(currentLook));
-      setStatusNote("Making this clip again with the new look.");
+      setStatusNote("Making this clip again.");
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Could not change the look.",
@@ -1420,7 +1425,7 @@ export default function Studio() {
   };
 
   const handleSave = () => {
-    if (lookChanged || trimChanged) {
+    if (clip?.status === "error" || lookChanged || trimChanged) {
       void applyLook();
       return;
     }
@@ -1880,17 +1885,19 @@ export default function Studio() {
 
           {/* Sticky Bottom Action Bar */}
           <div className="p-4 border-t border-line bg-surface-1 flex items-center justify-between shrink-0">
-            <span className={`text-xs ${error ? "text-red" : "text-fg-muted"}`}>
-              {error || statusNote}
+            <span className={`text-xs ${error || clip?.status === "error" ? "text-red" : "text-fg-muted"}`}>
+              {error ||
+                (clip?.status === "error" ? clip.error : "") ||
+                statusNote}
             </span>
             <div className="flex items-center gap-3">
               <Button
                 variant="secondary"
                 onClick={handleSave}
-                disabled={applying}
+                disabled={!clip || applying || rendering}
                 loading={applying}
               >
-                Save changes
+                {clip?.status === "error" ? "Save and re-make" : "Save changes"}
               </Button>
               <Button
                 variant="primary"

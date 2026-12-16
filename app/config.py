@@ -246,6 +246,9 @@ MAX_UPLOAD_MB = int(
 UPLOAD_PART_MB = max(5, int(env("CLIPGRID_UPLOAD_PART_MB", "40")))
 # The most videos that may ever run at once. How many actually run is decided by how busy the machine is (load.py).
 JOB_WORKERS = int(env("CLIPGRID_JOB_WORKERS") or max(2, os.cpu_count() or 4))
+# Shared per-process stage ceilings, independent of the number of video jobs.
+DOWNLOAD_WORKERS = max(1, int(env("CLIPGRID_DOWNLOAD_WORKERS", "2")))
+RENDER_WORKERS = max(1, int(env("CLIPGRID_RENDER_WORKERS", "1")))
 MAX_ACTIVE_JOBS_PER_USER = int(
     _limit("CLIPGRID_MAX_JOBS_PER_USER", "5")
 )  # videos sent and worked on at once

@@ -16,7 +16,11 @@ vi.mock("../components/Layout", async () => ({
 }));
 
 it("opens a completed clip ahead of a newer failed download", async () => {
-  const job = { id: "ready", status: "done", clips: [{ id: "c", start: 1, end: 8 }] };
+  const job = {
+    id: "ready",
+    status: "done",
+    clips: [{ id: "c", start: 1, end: 8 }],
+  };
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === "/api/jobs") return [{ id: "failed", status: "error" }, job];
     if (path === "/api/jobs/ready") return job;
@@ -24,7 +28,9 @@ it("opens a completed clip ahead of a newer failed download", async () => {
   });
   const router = createMemoryRouter([{ path: "/", element: <Studio /> }]);
   render(<RouterProvider router={router} />);
-  await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/jobs/ready", expect.anything()));
+  await waitFor(() =>
+    expect(apiFetch).toHaveBeenCalledWith("/api/jobs/ready", expect.anything()),
+  );
 });
 
 it("saves the selected clip and restores its look on reopening", async () => {
@@ -64,6 +70,60 @@ it("saves the selected clip and restores its look on reopening", async () => {
     expect(screen.getByLabelText("Brand Overlay")).toHaveValue("New brand"),
   );
 });
+
+it.each(["error", "done", "queued", "rendering"])(
+  "handles saving an unchanged %s clip",
+  async (status) => {
+    const clip = {
+      id: "c",
+      start: 1,
+      end: 8,
+      status,
+      error: "Download timed out.",
+    };
+    const job = { id: "j", duration: 10, clips: [clip] };
+    vi.mocked(apiFetch).mockClear();
+    vi.mocked(apiFetch).mockImplementation(async (path, options) => {
+      if (path === "/api/jobs") return [job];
+      if (options?.method === "PATCH") {
+        return { ...job, clips: [{ ...clip, status: "queued" }] };
+      }
+      if (path.startsWith("/api/jobs/j")) return job;
+      return { templates: [], anims: [], layouts: {}, fonts: {} };
+    });
+    const router = createMemoryRouter(
+      [{ path: "/app/studio", element: <Studio /> }],
+      { initialEntries: ["/app/studio?job=j&clip=c"] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Brand Overlay")).toBeEnabled(),
+    );
+    const button = screen.getByRole("button", {
+      name: status === "error" ? "Save and re-make" : "Save changes",
+    });
+    if (status === "queued" || status === "rendering")
+      expect(button).toBeDisabled();
+    fireEvent.click(button);
+    if (status === "error") {
+      await waitFor(() =>
+        expect(apiFetch).toHaveBeenCalledWith(
+          "/api/jobs/j/clips/c",
+          expect.objectContaining({ method: "PATCH" }),
+        ),
+      );
+      expect(
+        screen.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+    } else {
+      expect(
+        vi
+          .mocked(apiFetch)
+          .mock.calls.some(([, options]) => options?.method === "PATCH"),
+      ).toBe(false);
+    }
+  },
+);
 
 it("replaces legacy Styles history and keeps the job, other parameters and hash", async () => {
   history.replaceState(null, "", "/app/styles?job=j&tab=old&ref=test#preview");

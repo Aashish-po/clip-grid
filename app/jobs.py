@@ -17,7 +17,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
 
@@ -49,6 +49,7 @@ from . import (
 )
 
 logger = logging.getLogger(__name__)
+_render_slots = threading.BoundedSemaphore(config.RENDER_WORKERS)
 
 
 class _FairQueue:
@@ -485,6 +486,7 @@ HIDDEN = (
     "_checkpoint",
     "_captured",
     "_stage_cache_key",
+    "_audio_origin",
 )
 
 
@@ -987,16 +989,23 @@ def _f(v: Any) -> float:
         return -1.0
 
 
-def render_one(job: dict[str, Any], clip: dict[str, Any], words: Any) -> None:
+def render_one(
+    job: dict[str, Any],
+    clip: dict[str, Any],
+    words: Any,
+    began: dict[Any, Any] | None = None,
+) -> None:
+    if began is not None:
+        began[clip["id"]] = time.monotonic()
     # Governor: never render while the machine (or GPU) is hot. Wait a few seconds between checks so a
     # short spike does not hold things up, but a sustained one does.
     while load.gpu_busy() or load.busy():
+        if clip.get("status") == "error":
+            return
         clip["status"] = "queued"
         save(job)
         time.sleep(5)
     d = Path(job["dir"])
-    clip["status"] = "rendering"
-    save(job)
     try:
         if not clip.get("src") and not job.get("source_path"):
             _piece_again(job, clip)
@@ -1015,9 +1024,38 @@ def render_one(job: dict[str, Any], clip: dict[str, Any], words: Any) -> None:
         near = (
             _caption_words(job, clip, words, off) if clip.get("captions", True) else []
         )
-        out = render.render_clip(
-            src, d / "clips", clip["id"], local, near, job["width"], job["height"]
-        )
+        if began is not None:
+            began.pop(clip["id"], None)
+        if clip.get("status") == "error":
+            return
+        if not _render_slots.acquire(timeout=CLIP_MINUTES * 60):
+            raise TimeoutError(
+                "The render queue stayed busy too long. Try making this clip again."
+            )
+        try:
+            if clip.get("status") == "error":
+                return
+            if began is not None:
+                began[clip["id"]] = time.monotonic()
+            clip["status"] = "rendering"
+            save(job)
+            with media._stage_timer("clip_render", f"{job['id']}:{clip['id']}"):
+                out = render.render_clip(
+                    src,
+                    d / "clips",
+                    clip["id"],
+                    local,
+                    near,
+                    job["width"],
+                    job["height"],
+                )
+            if began is not None:
+                began.pop(clip["id"], None)
+        finally:
+            _render_slots.release()
+        # A watchdog may have marked the clip while FFmpeg was finishing.
+        if clip.get("status") == "error":
+            return
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
         post = {
             k: clip[k]
@@ -1098,10 +1136,9 @@ CLIP_MINUTES = float(
 def _wait_for_clips(
     job: dict[str, Any], futures: Any, began: dict[Any, Any], workers: int
 ) -> None:
-    """Wait for a video's clips, but not for ever. A clip that hangs (a download that stalls, an encoder that
-    freezes) used to keep the whole video "in progress", and no other clip could be re-made. Now it is marked as
-    failed after CLIP_MINUTES and the video finishes with the clips that did work."""
-    left, given_up = list(futures), 0
+    """Bound preparation and active rendering; slot waiting has its own deadline."""
+    left = list(futures)
+    abandoned: list[Future[None]] = []
     late = "This clip took too long and was stopped. Open it and press Save and re-make to try again."
     while left:
         still = []
@@ -1110,10 +1147,15 @@ def _wait_for_clips(
                 f.result()
                 continue
             t = began.get(clip["id"])
-            if (t and time.time() - t > CLIP_MINUTES * 60) or (
-                not t and given_up >= workers
-            ):
-                given_up += 1
+            expired = t is not None and time.monotonic() - t > CLIP_MINUTES * 60
+            stranded = (
+                t is None
+                and sum(task.running() for task in abandoned) >= workers
+                and f.cancel()
+            )
+            if expired or stranded:
+                if expired:
+                    abandoned.append(f)
                 clip.update(status="error", error=late)
                 creators.log(
                     job["creator"],
@@ -1147,6 +1189,47 @@ def _english_part(job: dict[str, Any], clip: dict[str, Any]) -> list[Any] | None
 
 LONG_VIDEO = 40 * 60  # above this, fetch only the pieces that become clips
 PAD = 8  # seconds kept either side of a fetched piece, so clips can be re-trimmed
+AUDIO_CONTEXT = PAD + 20 + 1.5  # correlation search and caption refinement context
+
+
+def _source_range(options: dict[str, Any], duration: float) -> tuple[float, float]:
+    """Validate before transfers without changing persisted options/checkpoint keys."""
+    start = options.get("range_start")
+    end = options.get("range_end")
+    for value in (start, end):
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError("That part of the video isn't valid.")
+    start = start if start is not None else 0.0
+    # Old saved jobs used zero for an unspecified end.
+    if end == 0:
+        end = None
+    end = (
+        end if end is not None else (duration or start + config.MAX_VIDEO_HOURS * 3600)
+    )
+    if duration > 0:
+        end = min(end, duration)
+    if end <= start:
+        raise ValueError("Choose a range containing audio.")
+    if end - start > config.MAX_VIDEO_HOURS * 3600:
+        raise RuntimeError(
+            f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options."
+        )
+    return float(start), float(end)
+
+
+def _audio_slice(
+    job: dict[str, Any], audio: Any, start: int, end: int
+) -> tuple[Any, int]:
+    """Translate absolute sample bounds into a bounded buffer and its actual start."""
+    origin = job.get("_audio_origin", 0)
+    a = max(0, min(len(audio), start - origin))
+    b = max(a, min(len(audio), end - origin))
+    return audio[a:b], origin + a
 
 
 def _piece_again(job: dict[str, Any], clip: dict[str, Any]) -> None:
@@ -1208,7 +1291,10 @@ def _fetch_piece(job: dict[str, Any], clip: dict[str, Any], full_audio: Any) -> 
         part = media.load_audio(wav)
         wav.unlink(missing_ok=True)
         meta = media.probe(piece)
-        off = media.find_offset(full_audio, part, want)
+        with media._stage_timer("piece_alignment", f"{job['id']}:{clip['id']}"):
+            off = media.find_offset(
+                full_audio, part, want, origin=job.get("_audio_origin", 0)
+            )
         clip.update(
             src=str(piece),
             src_offset=round(off, 2),
@@ -1377,12 +1463,7 @@ def _download_source(
         raise RuntimeError(
             "That link is a channel or playlist, not a single video. Paste the link of one video."
         )
-    if (
-        (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-    ) > config.MAX_VIDEO_HOURS * 3600:
-        raise RuntimeError(
-            f"That is longer than {config.MAX_VIDEO_HOURS:g} hours. Choose a shorter part of it under Options."
-        )
+    start, end = _source_range(o, meta["duration"])
     if meta["is_live"]:
         raise RuntimeError(
             "This link is a live stream, so it would never finish downloading. Open the creator, "
@@ -1397,8 +1478,8 @@ def _download_source(
     if not job.get("thumb") and media.save_thumb(d, url=src["url"]):
         _set(job, thumb=True)
     usage.set_context(job["creator"], meta["title"])
-    span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-    pieces = span > LONG_VIDEO or meta["duration"] <= 0
+    selected = o.get("range_start") is not None or o.get("range_end") is not None
+    pieces = selected or meta["duration"] > LONG_VIDEO or meta["duration"] <= 0
     if (
         not pieces
     ):  # shorter video: fetch all of it in the background while the audio is worked on
@@ -1412,7 +1493,17 @@ def _download_source(
             seen[0] = p
             _set(job, progress=0.03 + 0.1 * p)
 
-    audio_file = media.download_audio(src["url"], d, got)
+    job["_audio_origin"] = 0
+    if pieces:
+        # Normalize the origin once; every consumer works in integer 16 kHz samples.
+        job["_audio_origin"] = int(max(0.0, start - AUDIO_CONTEXT) * 16000)
+        audio_start = job["_audio_origin"] / 16000
+        audio_end = min(meta["duration"] or end + AUDIO_CONTEXT, end + AUDIO_CONTEXT)
+        audio_file = media.download_audio(
+            src["url"], d, got, start=audio_start, end=audio_end
+        )
+    else:
+        audio_file = media.download_audio(src["url"], d, got)
     return audio_file, pieces, video
 
 
@@ -1433,9 +1524,11 @@ def _prepare_source(
     if src["type"] == "url":
         audio_file, pieces, video = _download_source(job, fetch)
     else:
+        job["_audio_origin"] = 0
         video = None
         pieces, audio_file = False, Path(src["path"])
         info = media.probe(audio_file)
+        _source_range(job["options"], info["duration"])
         if info["duration"] > config.MAX_VIDEO_HOURS * 3600:
             raise RuntimeError(
                 f"That video is longer than {config.MAX_VIDEO_HOURS:g} hours, which is the limit."
@@ -1450,13 +1543,19 @@ def _prepare_source(
         if not job.get("thumb") and media.save_thumb(d, video=audio_file):
             _set(job, thumb=True)
     wav = d / "audio.wav"
-    media.extract_audio(audio_file, wav)
+    if src["type"] == "url" and pieces:
+        media.extract_audio(audio_file, wav, reset_timestamps=True)
+    else:
+        media.extract_audio(audio_file, wav)
     audio = media.load_audio(wav)
     wav.unlink(missing_ok=True)
     if src["type"] == "url":
         audio_file.unlink(missing_ok=True)
     if not job["duration"]:
-        job["duration"] = len(audio) / 16000
+        job["duration"] = min(
+            (job.get("_audio_origin", 0) + len(audio)) / 16000,
+            (job["options"].get("range_start") or 0) + config.MAX_VIDEO_HOURS * 3600,
+        )
     return audio, pieces, video
 
 
@@ -1515,7 +1614,7 @@ def _clip_renderer(
     whole_video = _video_download(job, video, notes)
 
     def make(clip: dict[str, Any], words_now: Any, audio: Any = audio) -> None:
-        began[clip["id"]] = time.time()
+        began[clip["id"]] = time.monotonic()
         if (
             src["type"] == "url"
             and not src.get("is_live")
@@ -1530,13 +1629,14 @@ def _clip_renderer(
                 min(hi, int((clip["end"] + 1.5) * 16000)),
             )
             try:
+                clip_audio, a0 = _audio_slice(job, audio, a0, b0)
                 tw = [
                     dict(
                         w,
                         s=round(w["s"] + a0 / 16000, 2),
                         e=round(w["e"] + a0 / 16000, 2),
                     )
-                    for w in transcribe.transcribe(audio[a0:b0], lang=yt_model)
+                    for w in transcribe.transcribe(clip_audio, lang=yt_model)
                 ]
             except Exception:  # noqa: BLE001 - the clip is still made, with YouTube's words
                 tw = []
@@ -1544,7 +1644,7 @@ def _clip_renderer(
                 exact[clip["id"]] = (a0 / 16000, b0 / 16000, tw)
                 words_now = tw
         if clip["status"] != "error":
-            render_one(job, clip, words_now)
+            render_one(job, clip, words_now, began)
 
     return make
 
@@ -1743,7 +1843,10 @@ def _transcriber(
                     )
 
             heard[i] = ahead.submit(
-                ctx.bind(transcribe.transcribe), audio[a_:b_], tp, speech
+                ctx.bind(transcribe.transcribe),
+                _audio_slice(job, audio, a_, b_)[0],
+                tp,
+                speech,
             )
 
     def block(i: int) -> Any:
@@ -1772,7 +1875,7 @@ def _process_blocks(
     done_blocks = job["done_blocks"]
     if restored == done_blocks == len(blocks):
         return
-    db = media.loudness_per_second(audio[lo:hi])
+    db = media.loudness_per_second(_audio_slice(job, audio, lo, hi)[0])
     face: Any = False
     transcribe_block = _transcriber(job, blocks, audio, speech, ahead, restored)
 
@@ -1850,8 +1953,9 @@ def _process_video(
     if not complete:
         _prepare_speech(job, speech)
     audio, pieces, video = _prepare_source(job, fetch)
-    lo = int((o["range_start"] or 0) * 16000)
-    hi = min(len(audio), int(o["range_end"] * 16000)) if o["range_end"] else len(audio)
+    start, end = _source_range(o, job["duration"])
+    lo = int(start * 16000)
+    hi = min(job.get("_audio_origin", 0) + len(audio), int(end * 16000))
     span = (hi - lo) / 16000
     if hi <= lo:
         raise ValueError("Choose a range containing audio.")
@@ -1941,10 +2045,10 @@ def _run_job(job: dict[str, Any]) -> None:
     if pending or not complete:
         fetch = ThreadPoolExecutor(1)
         ahead = ThreadPoolExecutor(2, thread_name_prefix="ahead")
-        cpus = os.cpu_count() or 4
         renders = ThreadPoolExecutor(
-            2 if cpus < 8 else min(6, cpus // 6)
-        )  # more clips made at once on a bigger machine
+            config.DOWNLOAD_WORKERS + config.RENDER_WORKERS,
+            thread_name_prefix="clip",
+        )  # preparation may overlap encoding; shared stage slots bound heavy work
         try:
             _process_video(job, words, restored, pending, notes, fetch, renders, ahead)
         finally:

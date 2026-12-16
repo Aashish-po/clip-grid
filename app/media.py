@@ -6,8 +6,10 @@ import base64
 import contextlib
 import json
 import logging
+import math
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
@@ -23,6 +25,7 @@ from . import config
 logger = logging.getLogger(__name__)
 
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_download_slots = threading.BoundedSemaphore(config.DOWNLOAD_WORKERS)
 
 # Pause YouTube downloads temporarily if the server hits bot verification ("sign in to confirm").
 YT_PAUSE = 600
@@ -139,6 +142,28 @@ class _Quiet:
         pass
 
 
+@contextlib.contextmanager
+def _stage_timer(
+    stage: str, identifier: str = "", section: tuple[float, float] | None = None
+) -> Generator[None, None, None]:
+    """Log only fixed stage labels, outcome and elapsed time, never provider URLs."""
+    began = time.monotonic()
+    outcome = "error"
+    identifier = re.sub(r"[^A-Za-z0-9_.-]", "_", identifier)[:100]
+    logger.info("Media stage=%s item=%s section=%s started", stage, identifier, section)
+    try:
+        yield
+        outcome = "done"
+    finally:
+        logger.info(
+            "Media stage=%s item=%s outcome=%s elapsed=%.3fs",
+            stage,
+            identifier,
+            outcome,
+            time.monotonic() - began,
+        )
+
+
 def cookie_opts() -> dict[str, Any]:
     """Return yt-dlp cookiefile and optional PO-token extractor_args."""
     opts: dict[str, Any] = {}
@@ -174,7 +199,7 @@ def _biggest(job_dir: Path, stem: str) -> Path:
 
 def info(url: str) -> dict[str, Any]:
     """Fetch basic metadata (title, uploader, duration, live flag, thumbnail, kind) without downloading."""
-    with _youtube_guard(url), _ydl({}) as ydl:
+    with _stage_timer("metadata"), _youtube_guard(url), _ydl({}) as ydl:
         raw_info = ydl.extract_info(url, download=False)
     meta: dict[str, Any] = dict(raw_info) if isinstance(raw_info, Mapping) else {}
     return {
@@ -345,10 +370,16 @@ def _ydl(opts: Mapping[str, Any]) -> Any:
         "playlistend": 1,
         "socket_timeout": 20,
         "concurrent_fragment_downloads": 4,
-        "retries": 10,
-        "fragment_retries": 10,
+        "retries": 2,
+        "fragment_retries": 2,
+        "extractor_retries": 1,
+        "file_access_retries": 1,
+        "retry_sleep_functions": {
+            kind: lambda attempt: min(0.5 * (attempt + 1), 2.0)
+            for kind in ("http", "fragment", "extractor", "file_access")
+        },
         "sleep_interval": 1,
-        "max_sleep_interval": 3,
+        "max_sleep_interval": 1,
         **cookie_opts(),
         **opts,
     }
@@ -438,8 +469,11 @@ def download_audio(
     url: str,
     job_dir: Path,
     on_progress: Callable[[float], Any] | None = None,
+    *,
+    start: float | None = None,
+    end: float | None = None,
 ) -> Path:
-    """Download the audio stream for url into job_dir and return the resulting file path."""
+    """Download audio, optionally restricted to a source-absolute section."""
 
     def hook(d: Mapping[str, Any]) -> None:
         total = d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -450,10 +484,35 @@ def download_audio(
         "format": "ba[ext=m4a]/ba/worst",
         "progress_hooks": [hook],
     }
-    return _download_stream(url, job_dir, "audio_src", opts)
+    if start is not None or end is not None:
+        from yt_dlp.utils import download_range_func
+
+        start, end = _section_bounds(start if start is not None else 0.0, end)
+        opts.update(
+            download_ranges=download_range_func((), [(start, end)]),  # type: ignore
+            force_keyframes_at_cuts=True,
+            external_downloader_args={
+                "ffmpeg_i": ["-rw_timeout", "20000000"],
+                "ffmpeg_o": ["-vn", "-af", "asetpts=PTS-STARTPTS"],
+            },
+        )
+    return _download_stream(
+        url,
+        job_dir,
+        # Interrupted older jobs may still contain a full audio_src download.
+        "audio_window" if start is not None else "audio_src",
+        opts,
+        section=(start, end) if start is not None and end is not None else None,
+    )
 
 
-def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -> Path:
+def _download_stream(
+    url: str,
+    job_dir: Path,
+    stem: str,
+    opts: dict[str, Any],
+    section: tuple[float, float] | None = None,
+) -> Path:
     from yt_dlp.utils import DownloadError
 
     transfer_denied = "unable to download video data: HTTP Error 403"
@@ -466,16 +525,27 @@ def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -
         )
 
     opts = {**opts, "outtmpl": str(job_dir / f"{stem}.%(ext)s")}
+    audio = stem in ("audio_src", "audio_window")
+    stage = "audio_download" if audio else "video_download"
+    if opts.get("force_keyframes_at_cuts"):
+        stage += "_encode"
+    identifier = (
+        f"{job_dir.parent.name if job_dir.name == 'clips' else job_dir.name}:{stem}"
+    )
     try:
-        with _youtube_guard(url), _ydl(opts) as ydl:
+        with (
+            _download_slots,
+            _stage_timer(stage, identifier, section),
+            _youtube_guard(url),
+            _ydl(opts) as ydl,
+        ):
             ydl.download([url])
     except DownloadError as exc:
         if not denied(exc):
             raise
         # A short probe can succeed even when the full M4A transfer is denied.
         # A different format must never resume the first transfer's partial file.
-        audio = stem == "audio_src"
-        stem = "audio_retry" if audio else f"{stem}_retry"
+        stem = "audio_retry" if stem == "audio_src" else f"{stem}_retry"
         retry_opts = {
             **opts,
             "format": "ba[ext!=m4a]/ba/worst" if audio else opts["format"],
@@ -484,7 +554,12 @@ def _download_stream(url: str, job_dir: Path, stem: str, opts: dict[str, Any]) -
             "outtmpl": str(job_dir / f"{stem}.%(ext)s"),
         }
         try:
-            with _youtube_guard(url), _ydl(retry_opts) as ydl:
+            with (
+                _download_slots,
+                _stage_timer(stage + "_retry", identifier, section),
+                _youtube_guard(url),
+                _ydl(retry_opts) as ydl,
+            ):
                 ydl.download([url])
         except DownloadError as retry_error:
             if not denied(retry_error):
@@ -518,16 +593,36 @@ def download_section(
     """Download a [start, end] video slice into out_dir as stem.<ext> and return its path."""
     from yt_dlp.utils import download_range_func
 
+    start, end = _section_bounds(start, end)
     out_dir.mkdir(parents=True, exist_ok=True)
-    int_ranges = [(int(max(0.0, start)), int(end))]
     opts: dict[str, Any] = {
         "format": _video_format(height),
         "merge_output_format": "mp4",
-        "download_ranges": download_range_func((), int_ranges),
+        # yt-dlp accepts fractional seconds but declares integer-only ranges.
+        "download_ranges": download_range_func((), [(start, end)]),  # type: ignore[list-item]  # pyright: ignore[reportArgumentType]
+        # yt-dlp's socket_timeout does not apply to FFmpeg's network reads.
+        "external_downloader_args": {"ffmpeg_i": ["-rw_timeout", "20000000"]},
     }
     if exact:
         opts["force_keyframes_at_cuts"] = True
-    return _download_stream(url, out_dir, stem, opts)
+    return _download_stream(url, out_dir, stem, opts, section=(start, end))
+
+
+def _section_bounds(start: float, end: float | None) -> tuple[float, float]:
+    if (
+        any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in (start, end)
+        )
+        or start < 0
+        or end is None
+        or not math.isfinite(end)
+        or end <= start
+    ):
+        raise ValueError("Choose a valid start and end for this part of the video.")
+    return start, end
 
 
 def find_offset(
@@ -535,11 +630,13 @@ def find_offset(
     part: np.ndarray[Any, np.dtype[Any]],
     expected: float,
     search: float = 20.0,
+    origin: int = 0,
 ) -> float:
-    """Align part inside full around expected (seconds) via FFT cross-correlation."""
+    """Return source-absolute alignment; origin is full's first 16 kHz sample."""
     n = min(len(part), 30 * 16000)
-    a0 = max(0, int((expected - search) * 16000))
-    hay = full[a0 : int((expected + search) * 16000) + n].astype(np.float32)
+    a0 = max(0, int((expected - search) * 16000) - origin)
+    b0 = max(0, int((expected + search) * 16000) - origin + n)
+    hay = full[a0:b0].astype(np.float32)
     needle = part[:n].astype(np.float32)
     # Fall back to expected when audio is too short, missing from window, or silent.
     if n < 16000 or len(hay) < n or float(np.abs(needle).mean()) < 20:
@@ -548,7 +645,7 @@ def find_offset(
     corr = np.fft.irfft(
         np.fft.rfft(hay, size) * np.conj(np.fft.rfft(needle, size)), size
     )[: len(hay) - n + 1]
-    return float((a0 + int(np.argmax(corr))) / 16000.0)
+    return float((origin + a0 + int(np.argmax(corr))) / 16000.0)
 
 
 def probe(path: Path) -> dict[str, Any]:
@@ -604,31 +701,33 @@ def probe(path: Path) -> dict[str, Any]:
     return {"width": w, "height": h, "duration": duration}
 
 
-def extract_audio(src: Path, wav: Path) -> None:
+def extract_audio(src: Path, wav: Path, *, reset_timestamps: bool = False) -> None:
     """Extract mono 16 kHz PCM WAV from src, aligned to t=0 and capped by MAX_VIDEO_HOURS."""
     # aresample with first_pts=0 keeps timestamp 0 aligned even if the source audio starts late.
-    run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            str(src),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-t",
-            str(int(config.MAX_VIDEO_HOURS * 3600) + 60),
-            "-af",
-            "aresample=async=1:first_pts=0",
-            "-c:a",
-            "pcm_s16le",
-            str(wav),
-        ]
-    )
+    with _stage_timer("audio_decode", f"{wav.parent.name}:{wav.stem}"):
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-t",
+                str(int(config.MAX_VIDEO_HOURS * 3600) + 60),
+                "-af",
+                ("asetpts=PTS-STARTPTS," if reset_timestamps else "")
+                + "aresample=async=1:first_pts=0",
+                "-c:a",
+                "pcm_s16le",
+                str(wav),
+            ]
+        )
 
 
 def load_audio(wav: Path) -> np.ndarray[Any, np.dtype[Any]]:
