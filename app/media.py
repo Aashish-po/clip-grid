@@ -598,8 +598,8 @@ def download_section(
     opts: dict[str, Any] = {
         "format": _video_format(height),
         "merge_output_format": "mp4",
-        # yt-dlp accepts fractional seconds but declares integer-only ranges.
-        "download_ranges": download_range_func((), [(start, end)]),  # type: ignore[list-item]  # pyright: ignore[reportArgumentType]
+        # Some yt-dlp declarations restrict ranges to integers despite float support.
+        "download_ranges": cast(Any, download_range_func)((), [(start, end)]),
         # yt-dlp's socket_timeout does not apply to FFmpeg's network reads.
         "external_downloader_args": {"ffmpeg_i": ["-rw_timeout", "20000000"]},
     }
