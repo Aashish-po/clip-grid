@@ -26,8 +26,7 @@ class MediaTests(unittest.TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch.object(render, "_nvenc_ok", None),
-            patch.object(render, "_qsv_ok", False),
+            patch.dict(render._encoder_ok, nvenc=None, qsv=False),
             patch.object(config, "FONTS_DIR", Path(directory)),
             patch.object(
                 subprocess,
@@ -45,7 +44,7 @@ class MediaTests(unittest.TestCase):
                 root, root / "src.mp4", root, "clip", 1, 3, "crop", 1920, ""
             )
             self.assertEqual(encode.call_count, 2)
-            self.assertFalse(render._nvenc_ok)
+            self.assertFalse(render._encoder_ok["nvenc"])
             self.assertIn("libx264", encode.call_args.args[0])
             self.assertLessEqual(
                 encode.call_args_list[0].kwargs["timeout"], render.RENDER_SECONDS / 3
@@ -94,8 +93,7 @@ class MediaTests(unittest.TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch.object(render, "_nvenc_ok", None),
-            patch.object(render, "_qsv_ok", False),
+            patch.dict(render._encoder_ok, nvenc=None, qsv=False),
             patch.object(config, "FONTS_DIR", Path(directory)),
             patch.object(subprocess, "run") as encode,
             patch.object(render, "run"),
@@ -113,8 +111,40 @@ class MediaTests(unittest.TestCase):
             self.assertIn("h264_nvenc", commands[0])
             self.assertIn("libx264", commands[1])
             self.assertIn("veryfast", commands[1])
-            self.assertFalse(render._nvenc_ok)
+            self.assertFalse(render._encoder_ok["nvenc"])
             self.assertEqual(result["file"], "clip.mp4")
+
+    def test_qsv_failure_is_cached_and_falls_back_to_software(self) -> None:
+        for failure in (
+            subprocess.TimeoutExpired("ffmpeg", 200),
+            MagicMock(returncode=1, stderr="QSV unavailable"),
+        ):
+            with (
+                self.subTest(failure=failure),
+                TemporaryDirectory() as directory,
+                patch.dict(render._encoder_ok, nvenc=False, qsv=None),
+                patch.object(config, "FONTS_DIR", Path(directory)),
+                patch.object(
+                    subprocess,
+                    "run",
+                    side_effect=[failure, MagicMock(returncode=0), MagicMock(returncode=0)],
+                ) as encode,
+                patch.object(render, "run"),
+                patch.object(shutil, "move"),
+            ):
+                root = Path(directory)
+                for name in ("first", "second"):
+                    work = root / name
+                    work.mkdir()
+                    render._render_in(
+                        work, root / "src.mp4", root, name, 1, 3, "crop", 1920, ""
+                    )
+                commands = [call.args[0] for call in encode.call_args_list]
+                self.assertEqual(len(commands), 3)
+                self.assertIn("h264_qsv", commands[0])
+                self.assertIn("libx264", commands[1])
+                self.assertIn("libx264", commands[2])
+                self.assertFalse(render._encoder_ok["qsv"])
 
     def test_section_bounds_network_reads_for_both_ffmpeg_inputs(self) -> None:
         from yt_dlp import YoutubeDL

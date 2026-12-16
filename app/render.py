@@ -12,6 +12,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
+from app import templates
+
 from . import config, roman
 from .media import NO_WINDOW, run
 
@@ -570,8 +572,7 @@ def _hook_y(
     return hook_y
 
 
-_qsv_ok: bool | None = None
-_nvenc_ok: bool | None = None
+_encoder_ok: dict[str, bool | None] = {"qsv": None, "nvenc": None}
 RENDER_SECONDS = 600  # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
 
 
@@ -591,7 +592,6 @@ def _render_in(
     H: int = config.OUT_H,
     speaker: float | None = None,
 ) -> dict[str, Any]:
-    global _qsv_ok, _nvenc_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
     for font_file in config.FONTS_DIR.glob("*.ttf"):
@@ -630,7 +630,7 @@ def _render_in(
             base += ["-metadata", f"{k}={v}"]
     base += ["-movflags", "+faststart", "-pix_fmt"]
     encoders: list[tuple[str, list[str]]] = []
-    if _nvenc_ok is not False:
+    if _encoder_ok["nvenc"] is not False:
         encoders.append(
             (
                 "nvenc",
@@ -649,7 +649,7 @@ def _render_in(
                 ],
             )
         )
-    if _qsv_ok is not False:
+    if _encoder_ok["qsv"] is not False:
         encoders.append(
             (
                 "qsv",
@@ -702,9 +702,9 @@ def _render_in(
                 time.monotonic() - began,
             )
             if label == "nvenc":
-                _nvenc_ok = False
+                _encoder_ok["nvenc"] = False
             elif label == "qsv":
-                _qsv_ok = False
+                _encoder_ok["qsv"] = False
             else:
                 raise
             err = f"{label} encoder timed out"
@@ -718,15 +718,15 @@ def _render_in(
         )
         if p.returncode == 0:
             if label == "nvenc":
-                _nvenc_ok = True
+                _encoder_ok["nvenc"] = True
             if label == "qsv":
-                _qsv_ok = True
+                _encoder_ok["qsv"] = True
             break
         err = p.stderr[-1200:]
         if label == "nvenc":
-            _nvenc_ok = False
+            _encoder_ok["nvenc"] = False
         if label == "qsv":
-            _qsv_ok = False
+            _encoder_ok["qsv"] = False
     else:
         raise RuntimeError(f"Render failed: {err}")
     cover_t = min(1.2, (end - start) / 2.0)
