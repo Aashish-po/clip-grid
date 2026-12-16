@@ -127,7 +127,11 @@ class MediaTests(unittest.TestCase):
                 patch.object(
                     subprocess,
                     "run",
-                    side_effect=[failure, MagicMock(returncode=0), MagicMock(returncode=0)],
+                    side_effect=[
+                        failure,
+                        MagicMock(returncode=0),
+                        MagicMock(returncode=0),
+                    ],
                 ) as encode,
                 patch.object(render, "run"),
                 patch.object(shutil, "move"),
