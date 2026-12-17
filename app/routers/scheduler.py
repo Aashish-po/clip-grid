@@ -293,9 +293,8 @@ def reject_clip(
         "done",
         "ready",
         "pending",
-        "queued",
-        "rendering",
         "candidate",
+        "error",
     }
     if clip.get("status") not in REJECTABLE_STATUSES:
         raise ContractHTTPError(
@@ -333,9 +332,12 @@ def reject_clip(
                 "This clip already has a delivery. Manage it from the Scheduler.",
             )
         conn.commit()
-    if not clip.get("rejected"):
-        clip["rejected"] = True
-        jobs.save(job)
+    try:
+        deleted = account.delete_clip(job["id"], clip["id"])
+    except account.Busy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(404, "No such clip")
     return {"jobId": job["id"], "clipId": clip["id"], "rejected": True}
 
 

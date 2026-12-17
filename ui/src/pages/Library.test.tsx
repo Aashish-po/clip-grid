@@ -51,11 +51,40 @@ it("rejects by stable clip ID and refreshes", async () => {
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByText("Reject"));
-  await screen.findByText("Clip rejected.");
+  await screen.findByText("Clip removed.");
   expect(apiFetch).toHaveBeenCalledWith("/api/jobs/j/clips/c/reject", {
     method: "POST",
   });
+  expect(screen.queryByRole("heading", { name: "Highlight" })).toBeNull();
   expect(reload).toHaveBeenCalledOnce();
+});
+
+it("hides clips already marked rejected by the server", () => {
+  vi.mocked(usePoll).mockReturnValue({
+    data: {
+      clips: [
+        {
+          jobId: "j",
+          clipId: "c",
+          title: "Rejected highlight",
+          clip: { id: "c", rejected: true },
+          duration: 10,
+          score: 80,
+        },
+      ],
+      unaddressableCount: 0,
+    },
+    loading: false,
+    error: "",
+    reload: vi.fn(),
+  });
+  render(
+    <MemoryRouter>
+      <Library />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText("Rejected highlight")).toBeNull();
+  expect(screen.getByText("No clips yet")).toBeVisible();
 });
 
 it("falls back to the job thumbnail and explains an unavailable clip", () => {

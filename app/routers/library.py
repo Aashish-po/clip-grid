@@ -6,7 +6,7 @@ an ID so the client can explain missing entries.
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from app import jobs
 
@@ -14,7 +14,8 @@ router = APIRouter(tags=["library"])
 
 
 @router.get("/api/library")
-def list_library() -> dict[str, Any]:
+def list_library(response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
     clips: list[dict[str, Any]] = []
     unaddressable_count = 0
 
@@ -22,6 +23,8 @@ def list_library() -> dict[str, Any]:
         job = jobs.public(raw_job)
         source = job.get("source") or {}
         for clip in job.get("clips", []):
+            if clip.get("rejected"):
+                continue
             clip_id = clip.get("id")
             if not clip_id:
                 unaddressable_count += 1

@@ -89,6 +89,7 @@ export default function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [removedKeys, setRemovedKeys] = useState<string[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
@@ -106,9 +107,16 @@ export default function LibraryPage() {
     error: loadError,
     reload,
   } = usePoll(async (signal) => {
-    return apiFetch<LibraryResponse>("/api/library", { signal });
+    return apiFetch<LibraryResponse>("/api/library", {
+      signal,
+      cache: "no-store",
+    });
   }, 5000);
-  const clips = pollData?.clips ?? [];
+  const clips = (pollData?.clips ?? []).filter(
+    (item) =>
+      !item.clip?.rejected &&
+      !removedKeys.includes(clipKey(item.jobId, item.clipId)),
+  );
   const unaddressableCount = pollData?.unaddressableCount ?? 0;
 
   const updateFilter = useCallback(
@@ -234,8 +242,11 @@ export default function LibraryPage() {
         await apiFetch(`${path}/${action}`, { method: "POST" });
       }
       setSelectedIds((prev) => prev.filter((id) => id !== key));
+      if (action === "reject") {
+        setRemovedKeys((prev) => [...new Set([...prev, key])]);
+      }
       setStatusMsg(
-        action === "remake" ? "Making this clip again." : "Clip rejected.",
+        action === "remake" ? "Making this clip again." : "Clip removed.",
       );
       reload();
     } catch (err: unknown) {
@@ -275,7 +286,10 @@ export default function LibraryPage() {
     setSelectedIds((previous) =>
       previous.filter((id) => !succeeded.includes(id)),
     );
-    if (succeeded.length) setStatusMsg(`Rejected ${succeeded.length} clip(s).`);
+    if (action === "reject" && succeeded.length) {
+      setRemovedKeys((previous) => [...new Set([...previous, ...succeeded])]);
+    }
+    if (succeeded.length) setStatusMsg(`Removed ${succeeded.length} clip(s).`);
     if (failures.length) setErrorMsg(failures.join(" "));
     reload();
     setActionLoading(null);
@@ -575,7 +589,6 @@ export default function LibraryPage() {
             const isFallback = String(item.clip.reason || "").includes(
               "AI was unavailable",
             );
-            const isRejected = Boolean(item.clip.rejected);
             const durationSec = Math.round(
               item.duration || item.end - item.start,
             );
@@ -679,11 +692,6 @@ export default function LibraryPage() {
                           ⚠ Loudness
                         </span>
                       )}
-                      {isRejected && (
-                        <span className="text-fg-muted font-medium shrink-0">
-                          ⊘ Rejected
-                        </span>
-                      )}
                     </div>
 
                     <h3
@@ -698,11 +706,11 @@ export default function LibraryPage() {
                 <div className="p-4 pt-2 flex gap-2">
                   <button
                     type="button"
-                    disabled={isRejected || actionLoading === `${key}-reject`}
+                    disabled={actionLoading === `${key}-reject`}
                     onClick={() =>
                       void handleAction(item.jobId, item.clipId, "reject")
                     }
-                    className={`btn-secondary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
+                    className="btn-secondary flex-1"
                     style={{
                       padding: "var(--s2) var(--s3)",
                       fontSize: "var(--text-xs)",
@@ -712,11 +720,11 @@ export default function LibraryPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={isRejected || actionLoading === `${key}-post`}
+                    disabled={actionLoading === `${key}-post`}
                     onClick={() =>
                       void handleAction(item.jobId, item.clipId, "post")
                     }
-                    className={`btn-primary flex-1 ${isRejected ? "opacity-50 cursor-not-allowed" : ""}`}
+                    className="btn-primary flex-1"
                     style={{
                       padding: "var(--s2) var(--s3)",
                       fontSize: "var(--text-xs)",
