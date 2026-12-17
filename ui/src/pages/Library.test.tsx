@@ -27,7 +27,7 @@ it("shows the empty library without clip actions", () => {
   expect(screen.queryByRole("button", { name: "Post" })).toBeNull();
 });
 
-it("rejects by stable clip ID and refreshes", async () => {
+it("removes by stable clip ID through the library delete route and refreshes", async () => {
   const reload = vi.fn();
   const clips = [
     {
@@ -52,8 +52,8 @@ it("rejects by stable clip ID and refreshes", async () => {
   );
   fireEvent.click(screen.getByText("Reject"));
   await screen.findByText("Clip removed.");
-  expect(apiFetch).toHaveBeenCalledWith("/api/jobs/j/clips/c/reject", {
-    method: "POST",
+  expect(apiFetch).toHaveBeenCalledWith("/api/library/j/c", {
+    method: "DELETE",
   });
   expect(screen.queryByRole("heading", { name: "Highlight" })).toBeNull();
   expect(reload).toHaveBeenCalledOnce();

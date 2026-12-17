@@ -103,7 +103,7 @@ def test_library_hides_rejected_clips_and_disables_caching(
     assert result["unaddressableCount"] == 0
 
 
-def test_rejecting_a_clip_deletes_it_from_the_library_and_disk(
+def test_deleting_from_library_removes_clip_and_its_files(
     page_client: TestClient, monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:
     job_dir = tmp_path / "job-0001"
@@ -118,6 +118,8 @@ def test_rejecting_a_clip_deletes_it_from_the_library_and_disk(
     }
     for name, data in files.items():
         (clips_dir / name).write_bytes(data)
+    (clips_dir / "clip-two.mp4").write_bytes(b"keep")
+    (job_dir / "source.mp4").write_bytes(b"source video")
     clip = {
         "id": "clip-one",
         "start": 0,
@@ -127,8 +129,59 @@ def test_rejecting_a_clip_deletes_it_from_the_library_and_disk(
         "cover": "clip-one.jpg",
         "src": str(clips_dir / "clip-one.src.mp4"),
     }
+    kept = {
+        "id": "clip-two",
+        "start": 10,
+        "end": 20,
+        "status": "done",
+        "file": "clip-two.mp4",
+    }
     job = {
         "id": "job-0001",
+        "created": 1,
+        "user": auth.local_user().id,
+        "dir": str(job_dir),
+        "status": "done",
+        "source": {},
+        "clips": [clip, kept],
+    }
+    owner = auth.local_user()
+    monkeypatch.setattr(jobs, "_jobs", {"job-0001": job})
+    monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0001": job}})
+
+    response = page_client.delete("/api/library/job-0001/clip-one")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "jobId": "job-0001",
+        "clipId": "clip-one",
+        "deleted": True,
+    }
+    assert [item["id"] for item in jobs._jobs["job-0001"]["clips"]] == ["clip-two"]
+    for name in files:
+        assert not (clips_dir / name).exists()
+    assert (clips_dir / "clip-two.mp4").exists()
+    assert (job_dir / "source.mp4").exists()
+    assert [
+        item["clipId"] for item in page_client.get("/api/library").json()["clips"]
+    ] == ["clip-two"]
+
+
+def test_shared_reject_keeps_soft_rejection_for_inbox_and_scheduler(
+    page_client: TestClient, monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    job_dir = tmp_path / "job-0002"
+    clips_dir = job_dir / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "clip-one.mp4").write_bytes(b"video")
+    clip = {
+        "id": "clip-one",
+        "start": 0,
+        "end": 10,
+        "status": "done",
+        "file": "clip-one.mp4",
+    }
+    job = {
+        "id": "job-0002",
         "created": 1,
         "user": auth.local_user().id,
         "dir": str(job_dir),
@@ -137,17 +190,57 @@ def test_rejecting_a_clip_deletes_it_from_the_library_and_disk(
         "clips": [clip],
     }
     owner = auth.local_user()
-    monkeypatch.setattr(jobs, "_jobs", {"job-0001": job})
-    monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0001": job}})
+    monkeypatch.setattr(jobs, "_jobs", {"job-0002": job})
+    monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0002": job}})
 
-    response = page_client.post("/api/jobs/job-0001/clips/clip-one/reject")
+    response = page_client.post("/api/jobs/job-0002/clips/clip-one/reject")
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "jobId": "job-0001",
+        "jobId": "job-0002",
         "clipId": "clip-one",
         "rejected": True,
     }
-    assert jobs._jobs["job-0001"]["clips"] == []
-    for name in files:
-        assert not (clips_dir / name).exists()
+    kept = jobs._jobs["job-0002"]["clips"][0]
+    assert kept["rejected"] is True
+    assert (clips_dir / "clip-one.mp4").exists()
     assert page_client.get("/api/library").json()["clips"] == []
+    assert page_client.get("/api/inbox").json()["clips"] == []
+
+
+def test_library_delete_respects_active_delivery_guard(
+    page_client: TestClient, monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    job_dir = tmp_path / "job-0003"
+    clips_dir = job_dir / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "clip-one.mp4").write_bytes(b"video")
+    clip = {
+        "id": "clip-one",
+        "start": 0,
+        "end": 10,
+        "status": "done",
+        "file": "clip-one.mp4",
+    }
+    job = {
+        "id": "job-0003",
+        "created": 1,
+        "user": auth.local_user().id,
+        "dir": str(job_dir),
+        "status": "done",
+        "source": {},
+        "clips": [clip],
+    }
+    owner = auth.local_user()
+    monkeypatch.setattr(jobs, "_jobs", {"job-0003": job})
+    monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0003": job}})
+    from app.routers import library as library_router
+
+    monkeypatch.setattr(
+        library_router.posting, "cancel_clip_deliveries", lambda *_: False
+    )
+
+    response = page_client.delete("/api/library/job-0003/clip-one")
+    assert response.status_code == 409
+    assert response.json()["code"] == "DELIVERY_ALREADY_QUEUED"
+    assert jobs._jobs["job-0003"]["clips"] == [clip]
+    assert (clips_dir / "clip-one.mp4").exists()

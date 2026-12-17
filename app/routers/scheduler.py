@@ -293,51 +293,23 @@ def reject_clip(
         "done",
         "ready",
         "pending",
+        "queued",
+        "rendering",
         "candidate",
-        "error",
     }
     if clip.get("status") not in REJECTABLE_STATUSES:
         raise ContractHTTPError(
             409, "CLIP_NOT_READY", "This clip is not ready for review."
         )
-    with db.engine.connect() as conn:
-        conn.execute(
-            db.posts.update()
-            .where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == clip["id"],
-                    db.posts.c.state.in_((posting.SCHEDULED, posting.PENDING_REVIEW)),
-                )
-            )
-            .values(state=posting.CANCELLED, updated_at=time.time())
+    if not posting.cancel_clip_deliveries(job["id"], clip["id"]):
+        raise ContractHTTPError(
+            409,
+            "DELIVERY_ALREADY_QUEUED",
+            "This clip already has a delivery. Manage it from the Scheduler.",
         )
-        active = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.user_id == ctx.uid(),
-                    db.posts.c.job_id == job["id"],
-                    db.posts.c.clip_id == clip["id"],
-                    db.posts.c.state.in_(
-                        (posting.UPLOADING, posting.PROCESSING, posting.PUBLISHED)
-                    ),
-                )
-            )
-        ).fetchone()
-        if active:
-            raise ContractHTTPError(
-                409,
-                "DELIVERY_ALREADY_QUEUED",
-                "This clip already has a delivery. Manage it from the Scheduler.",
-            )
-        conn.commit()
-    try:
-        deleted = account.delete_clip(job["id"], clip["id"])
-    except account.Busy as exc:
-        raise HTTPException(409, str(exc)) from exc
-    if not deleted:
-        raise HTTPException(404, "No such clip")
+    if not clip.get("rejected"):
+        clip["rejected"] = True
+        jobs.save(job)
     return {"jobId": job["id"], "clipId": clip["id"], "rejected": True}
 
 

@@ -6,9 +6,10 @@ an ID so the client can explain missing entries.
 
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Response
 
-from app import jobs
+from app import account, jobs, posting
+from app.api_contracts import ContractHTTPError, _clip_or_404, _job_or_404
 
 router = APIRouter(tags=["library"])
 
@@ -55,3 +56,28 @@ def list_library(response: Response) -> dict[str, Any]:
             )
 
     return {"clips": clips, "unaddressableCount": unaddressable_count}
+
+
+@router.delete("/api/library/{jid}/{cid}")
+def delete_library_clip(jid: str, cid: str) -> dict[str, Any]:
+    job = _job_or_404(jid)
+    clip = _clip_or_404(job, cid)
+    if clip.get("status") in ("queued", "rendering"):
+        raise ContractHTTPError(
+            409,
+            "CLIP_BUSY",
+            "This clip is still being made. Wait for it to finish first.",
+        )
+    if not posting.cancel_clip_deliveries(job["id"], clip["id"]):
+        raise ContractHTTPError(
+            409,
+            "DELIVERY_ALREADY_QUEUED",
+            "This clip already has a delivery. Manage it from the Scheduler.",
+        )
+    try:
+        deleted = account.delete_clip(job["id"], clip["id"])
+    except account.Busy as exc:
+        raise ContractHTTPError(409, "CLIP_BUSY", str(exc)) from exc
+    if not deleted:
+        raise HTTPException(404, "No such clip")
+    return {"jobId": job["id"], "clipId": clip["id"], "deleted": True}

@@ -238,6 +238,11 @@ export default function LibraryPage() {
           method: "PATCH",
           body: JSON.stringify({ start: target.start }),
         });
+      } else if (action === "reject") {
+        await apiFetch(
+          `/api/library/${encodeURIComponent(jobId)}/${encodeURIComponent(clipId)}`,
+          { method: "DELETE" },
+        );
       } else {
         await apiFetch(`${path}/${action}`, { method: "POST" });
       }
@@ -272,10 +277,17 @@ export default function LibraryPage() {
     const failures: string[] = [];
     for (const item of targets) {
       try {
-        await apiFetch(
-          `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/${action}`,
-          { method: "POST", body: JSON.stringify({}) },
-        );
+        if (action === "reject") {
+          await apiFetch(
+            `/api/library/${encodeURIComponent(item.jobId)}/${encodeURIComponent(item.clipId)}`,
+            { method: "DELETE" },
+          );
+        } else {
+          await apiFetch(
+            `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/${action}`,
+            { method: "POST", body: JSON.stringify({}) },
+          );
+        }
         succeeded.push(clipKey(item.jobId, item.clipId));
       } catch (err: unknown) {
         failures.push(

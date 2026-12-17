@@ -96,6 +96,32 @@ def forget(uid: str) -> None:
     _posts = [p for p in _posts if p.get("user") != uid]
 
 
+def cancel_clip_deliveries(job_id: str, clip_id: str) -> bool:
+    """Cancel open review/scheduled posts for a clip unless an active delivery blocks removal."""
+    scope = sa.and_(
+        db.posts.c.user_id == ctx.uid(),
+        db.posts.c.job_id == job_id,
+        db.posts.c.clip_id == clip_id,
+    )
+    with db.engine.connect() as conn:
+        conn.execute(
+            db.posts.update()
+            .where(scope, db.posts.c.state.in_((SCHEDULED, PENDING_REVIEW)))
+            .values(state=CANCELLED, updated_at=time.time())
+        )
+        active = conn.execute(
+            db.posts.select().where(
+                scope,
+                db.posts.c.state.in_((UPLOADING, PROCESSING, PUBLISHED)),
+            )
+        ).fetchone()
+        if active is not None:
+            conn.rollback()
+            return False
+        conn.commit()
+    return True
+
+
 def _idempotency_key(
     clip_id: str,
     account_id: str,
