@@ -150,6 +150,71 @@ class MediaTests(unittest.TestCase):
                 self.assertIn("libx264", commands[2])
                 self.assertFalse(render._encoder_ok["qsv"])
 
+    def test_finished_encode_logs_effective_speed(self) -> None:
+        from app import render
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(render._encoder_ok, nvenc=True, qsv=False),
+            patch.dict(render._encoder_retry_at, clear=True),
+            patch.object(config, "FONTS_DIR", Path(directory)),
+            patch.object(subprocess, "run", return_value=MagicMock(returncode=0)),
+            patch.object(render, "run"),
+            patch.object(shutil, "move"),
+            self.assertLogs(render.logger, level="INFO") as logs,
+        ):
+            root = Path(directory)
+            render._render_in(
+                root, root / "src.mp4", root, "clip", 1, 3, "crop", 1920, ""
+            )
+        output = "\n".join(logs.output)
+        self.assertIn("encoder=nvenc", output)
+        self.assertRegex(output, r"elapsed=\d+\.\d{2}s")
+        self.assertRegex(output, r"speed=\d+\.\d{2}x")
+
+    def test_nvenc_retries_after_cooldown(self) -> None:
+        from app import render
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(render._encoder_ok, nvenc=None, qsv=False),
+            patch.dict(render._encoder_retry_at, clear=True),
+            patch.dict(render._encoder_failures, nvenc=0, qsv=0),
+            patch.object(config, "FONTS_DIR", Path(directory)),
+            patch.object(
+                subprocess,
+                "run",
+                side_effect=[
+                    MagicMock(returncode=1, stderr="NVENC unavailable"),
+                    MagicMock(returncode=0),
+                    MagicMock(returncode=0),
+                ],
+            ) as encode,
+            patch.object(render, "run"),
+            patch.object(shutil, "move"),
+        ):
+            root = Path(directory)
+            first = root / "first"
+            second = root / "second"
+            first.mkdir()
+            second.mkdir()
+            render._render_in(
+                first, root / "src.mp4", root, "first", 1, 3, "crop", 1920, ""
+            )
+            self.assertFalse(render._encoder_ok["nvenc"])
+            self.assertIn("h264_nvenc", encode.call_args_list[0].args[0])
+            self.assertIn("libx264", encode.call_args_list[1].args[0])
+            self.assertIn("nvenc", render._encoder_retry_at)
+            # Simulate the cooldown having passed: the next clip probes NVENC again.
+            render._encoder_retry_at["nvenc"] = time.monotonic() - 1
+            render._render_in(
+                second, root / "src.mp4", root, "second", 1, 3, "crop", 1920, ""
+            )
+            self.assertIn("h264_nvenc", encode.call_args_list[2].args[0])
+            self.assertTrue(render._encoder_ok["nvenc"])
+            self.assertNotIn("nvenc", render._encoder_retry_at)
+            self.assertEqual(render._encoder_failures["nvenc"], 0)
+
     def test_section_bounds_network_reads_for_both_ffmpeg_inputs(self) -> None:
         from yt_dlp import YoutubeDL
         from yt_dlp.downloader.external import FFmpegFD
@@ -245,10 +310,48 @@ class MediaTests(unittest.TestCase):
                 )
             self.assertEqual(download.call_count, 1)
 
-    def test_video_transfer_retry_preserves_format_and_range(self) -> None:
+    def test_video_transfer_retry_switches_format_and_preserves_range(self) -> None:
+        from yt_dlp import YoutubeDL
         from yt_dlp.utils import DownloadError
 
         url = "https://example.com/video"
+        formats = [
+            {
+                "format_id": "137",
+                "url": "https://example.com/v.mp4",
+                "ext": "mp4",
+                "height": 480,
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+            },
+            {
+                "format_id": "248",
+                "url": "https://example.com/v.webm",
+                "ext": "webm",
+                "height": 480,
+                "vcodec": "vp9",
+                "acodec": "none",
+            },
+            {
+                "format_id": "140",
+                "url": "https://example.com/a.m4a",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+            },
+            {
+                "format_id": "251",
+                "url": "https://example.com/a.webm",
+                "ext": "webm",
+                "vcodec": "none",
+                "acodec": "opus",
+            },
+        ]
+        selection_ctx = {
+            "formats": formats,
+            "incomplete_formats": False,
+            "has_merged_format": False,
+        }
         for stem in ("source", "slice"):
             with (
                 self.subTest(stem=stem),
@@ -270,10 +373,128 @@ class MediaTests(unittest.TestCase):
                 first, retry = (call.args[0] for call in factory.call_args_list)
                 self.assertTrue(retry["check_formats"])
                 self.assertFalse(retry["continuedl"])
-                self.assertEqual(first["format"], retry["format"])
+                self.assertNotEqual(first["format"], retry["format"])
+                self.assertIn("[vcodec!^=avc1]", retry["format"])
                 if stem == "slice":
                     self.assertIs(first["download_ranges"], retry["download_ranges"])
                     self.assertTrue(retry["force_keyframes_at_cuts"])
+                with YoutubeDL({"quiet": True}) as ydl:
+                    for options, expected_video in [(first, "137"), (retry, "248")]:
+                        select = ydl.build_format_selector(options["format"])
+                        picked = next(iter(select(selection_ctx)))
+                        video = [
+                            f
+                            for f in picked["requested_formats"]
+                            if f["vcodec"] != "none"
+                        ]
+                        self.assertEqual(video[0]["format_id"], expected_video)
+
+    def test_whole_video_bounds_ffmpeg_network_reads(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(media, "_ydl") as factory:
+            root = Path(directory)
+            (root / "source.mp4").write_bytes(b"video")
+            media.download("https://example.com/video", root)
+            options = factory.call_args.args[0]
+
+        self.assertEqual(
+            options["external_downloader_args"],
+            {"ffmpeg_i": ["-rw_timeout", "20000000"]},
+        )
+
+    def test_stall_watchdog_aborts_trickling_transfers_and_resets_between_streams(
+        self,
+    ) -> None:
+        from yt_dlp.utils import DownloadError
+
+        clock = [100.0]
+        watch = media._StallWatch(30.0, clock=lambda: clock[0])
+        watch({"status": "downloading", "ctx_id": "video", "downloaded_bytes": 0})
+        clock[0] += 10
+        watch(
+            {
+                "status": "downloading",
+                "ctx_id": "video",
+                "downloaded_bytes": media._STALL_MIN_BYTES,
+            }
+        )
+        clock[0] += 20
+        # A second stream starts with its own progress baseline.
+        watch({"status": "downloading", "ctx_id": "audio", "downloaded_bytes": 0})
+        clock[0] += 20
+        with self.assertRaisesRegex(DownloadError, "stopped making progress"):
+            # One extra byte is not meaningful progress.
+            watch(
+                {
+                    "status": "downloading",
+                    "ctx_id": "video",
+                    "downloaded_bytes": media._STALL_MIN_BYTES + 1,
+                }
+            )
+        watch.reset()
+        clock[0] += 100
+        watch({"status": "downloading", "ctx_id": "video", "downloaded_bytes": 0})
+
+    def test_stalled_transfer_is_not_retried_as_403(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(media, "DOWNLOAD_STALL_SECONDS", 0.0),
+            patch.object(media, "_ydl") as factory,
+        ):
+
+            def download(urls: list[str]) -> None:
+                for hook in factory.call_args.args[0]["progress_hooks"]:
+                    hook(
+                        {
+                            "status": "downloading",
+                            "ctx_id": "video",
+                            "downloaded_bytes": 0,
+                        }
+                    )
+                    hook(
+                        {
+                            "status": "downloading",
+                            "ctx_id": "video",
+                            "downloaded_bytes": 0,
+                        }
+                    )
+
+            factory.return_value.__enter__.return_value.download.side_effect = download
+            with self.assertRaisesRegex(DownloadError, "stopped making progress"):
+                media.download_audio("https://example.com/video", Path(directory))
+            self.assertEqual(factory.call_count, 1)
+
+    def test_403_retry_resets_stall_watchdog_progress(self) -> None:
+        from yt_dlp.utils import DownloadError
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(media, "DOWNLOAD_STALL_SECONDS", 0.0),
+            patch.object(media, "_ydl") as factory,
+        ):
+            root = Path(directory)
+            (root / "audio_retry.webm").write_bytes(b"audio")
+
+            def download(urls: list[str]) -> None:
+                hooks = factory.call_args.args[0]["progress_hooks"]
+                for hook in hooks:
+                    hook(
+                        {
+                            "status": "downloading",
+                            "ctx_id": "audio",
+                            "downloaded_bytes": 0,
+                        }
+                    )
+                if factory.call_count == 1:
+                    raise DownloadError("unable to download video data: HTTP Error 403")
+
+            factory.return_value.__enter__.return_value.download.side_effect = download
+            result = media.download_audio("https://example.com/video", root)
+            self.assertEqual(result, root / "audio_retry.webm")
+            first, retry = (call.args[0] for call in factory.call_args_list)
+            self.assertEqual(len(first["progress_hooks"]), 2)
+            self.assertEqual(first["progress_hooks"], retry["progress_hooks"])
 
     def test_audio_rechecks_formats_after_transfer_403(self) -> None:
         from yt_dlp.utils import DownloadError

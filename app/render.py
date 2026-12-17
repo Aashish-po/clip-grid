@@ -571,7 +571,41 @@ def _hook_y(
 
 
 _encoder_ok: dict[str, bool | None] = {"qsv": None, "nvenc": None}
+# A failed hardware encoder is skipped for the clips that follow, but only for a while: a transient error
+# (driver reset, too many concurrent NVENC sessions) should not push every later clip onto CPU until restart.
+ENCODER_RETRY_SECONDS = 60.0
+ENCODER_MAX_RETRY_SECONDS = 300.0
+_encoder_failures: dict[str, int] = {"qsv": 0, "nvenc": 0}
+_encoder_retry_at: dict[str, float] = {}
 RENDER_SECONDS = 600  # one clip's video encode; far beyond normal, so a frozen encoder is stopped, not waited on
+
+
+def _encoder_ready(label: str) -> bool:
+    """Whether this hardware encoder may be tried now, re-enabling it once its retry cooldown passes."""
+    if _encoder_ok.get(label) is not False:
+        return True
+    retry_at = _encoder_retry_at.get(label)
+    if retry_at is None or time.monotonic() < retry_at:
+        return False
+    _encoder_ok[label] = None
+    return True
+
+
+def _encoder_succeeded(label: str) -> None:
+    _encoder_ok[label] = True
+    _encoder_failures[label] = 0
+    _encoder_retry_at.pop(label, None)
+
+
+def _encoder_failed(label: str) -> None:
+    """Skip a failed hardware encoder for a growing cooldown, while the current clip falls back to CPU."""
+    _encoder_ok[label] = False
+    failures = _encoder_failures.get(label, 0) + 1
+    _encoder_failures[label] = failures
+    delay = min(
+        ENCODER_RETRY_SECONDS * (2 ** (failures - 1)), ENCODER_MAX_RETRY_SECONDS
+    )
+    _encoder_retry_at[label] = time.monotonic() + delay
 
 
 def _render_in(
@@ -628,7 +662,7 @@ def _render_in(
             base += ["-metadata", f"{k}={v}"]
     base += ["-movflags", "+faststart", "-pix_fmt"]
     encoders: list[tuple[str, list[str]]] = []
-    if _encoder_ok["nvenc"] is not False:
+    if _encoder_ready("nvenc"):
         encoders.append(
             (
                 "nvenc",
@@ -647,7 +681,7 @@ def _render_in(
                 ],
             )
         )
-    if _encoder_ok["qsv"] is not False:
+    if _encoder_ready("qsv"):
         encoders.append(
             (
                 "qsv",
@@ -699,32 +733,35 @@ def _render_in(
                 label,
                 time.monotonic() - began,
             )
-            if label == "nvenc":
-                _encoder_ok["nvenc"] = False
-            elif label == "qsv":
-                _encoder_ok["qsv"] = False
+            if label in _encoder_ok:
+                _encoder_failed(label)
             else:
                 raise
             err = f"{label} encoder timed out"
             continue
+        elapsed = time.monotonic() - began
+        speed = (end - start) / elapsed if elapsed > 0 else 0.0
         logger.info(
-            "Clip encode finished: clip=%s encoder=%s elapsed=%.2fs returncode=%s",
+            "Clip encode finished: clip=%s encoder=%s elapsed=%.2fs speed=%.2fx returncode=%s",
             name,
             label,
-            time.monotonic() - began,
+            elapsed,
+            speed,
             p.returncode,
         )
         if p.returncode == 0:
-            if label == "nvenc":
-                _encoder_ok["nvenc"] = True
-            if label == "qsv":
-                _encoder_ok["qsv"] = True
+            if label in _encoder_ok:
+                _encoder_succeeded(label)
             break
         err = p.stderr[-1200:]
-        if label == "nvenc":
-            _encoder_ok["nvenc"] = False
-        if label == "qsv":
-            _encoder_ok["qsv"] = False
+        logger.warning(
+            "Clip encode failed: clip=%s encoder=%s returncode=%s",
+            name,
+            label,
+            p.returncode,
+        )
+        if label in _encoder_ok:
+            _encoder_failed(label)
     else:
         raise RuntimeError(f"Render failed: {err}")
     cover_t = min(1.2, (end - start) / 2.0)

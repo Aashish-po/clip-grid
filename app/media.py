@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 
 NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _download_slots = threading.BoundedSemaphore(config.DOWNLOAD_WORKERS)
+# yt-dlp's socket_timeout does not cover FFmpeg's network reads.
+_FFMPEG_READ_TIMEOUT = "20000000"
+# Abort downloads that stop making meaningful progress instead of holding a slot forever.
+DOWNLOAD_STALL_SECONDS = 45.0
+_STALL_MIN_BYTES = 1024.0
 
 # Pause YouTube downloads temporarily if the server hits bot verification ("sign in to confirm").
 YT_PAUSE = 600
@@ -183,6 +188,15 @@ def cookie_opts() -> dict[str, Any]:
 def _video_format(height: int) -> str:
     """Build the yt-dlp format selector capped at the requested vertical resolution."""
     return f"bv*[height<={height}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<={height}]+ba/b[height<={height}]/b"
+
+
+def _video_retry_format(height: int) -> str:
+    """Prefer non-AVC1/non-M4A streams when the first video format transfer is denied."""
+    return (
+        f"bv*[height<={height}][vcodec!^=avc1]+ba[ext!=m4a]/"
+        f"bv*[height<={height}][vcodec!^=avc1]+ba/"
+        f"bv*[height<={height}]+ba/b[height<={height}]/b"
+    )
 
 
 def _biggest(job_dir: Path, stem: str) -> Path:
@@ -465,6 +479,53 @@ def save_thumb(job_dir: Path, url: str = "", video: Path | None = None) -> bool:
     return False
 
 
+class _StallWatch:
+    """Progress hook that aborts a transfer when meaningful byte progress stops."""
+
+    def __init__(
+        self,
+        stall_seconds: float,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.stall_seconds = stall_seconds
+        self._clock = clock or time.monotonic
+        self._streams: dict[Any, tuple[float, float]] = {}
+
+    def reset(self) -> None:
+        self._streams.clear()
+
+    def __call__(self, progress: Mapping[str, Any]) -> None:
+        from yt_dlp.utils import DownloadError
+
+        status = progress.get("status")
+        key = progress.get("ctx_id")
+        if key is None:
+            key = progress.get("tmpfilename") or progress.get("filename") or ""
+        if status == "finished":
+            self._streams.pop(key, None)
+            return
+        if status != "downloading":
+            return
+        raw = progress.get("downloaded_bytes")
+        downloaded = float(raw) if isinstance(raw, (int, float)) else 0.0
+        now = self._clock()
+        previous = self._streams.get(key)
+        if previous is None:
+            self._streams[key] = (downloaded, now)
+            return
+        last_bytes, last_time = previous
+        # Require a useful amount of new data so a trickling connection cannot
+        # keep resetting the stall timer one byte at a time.
+        if downloaded - last_bytes >= _STALL_MIN_BYTES:
+            self._streams[key] = (downloaded, now)
+            return
+        if now - last_time >= self.stall_seconds:
+            raise DownloadError(
+                "The download stopped making progress and was cancelled. "
+                "Try again, or upload a local copy of the video."
+            )
+
+
 def download_audio(
     url: str,
     job_dir: Path,
@@ -492,7 +553,7 @@ def download_audio(
             download_ranges=download_range_func((), [(start, end)]),  # type: ignore
             force_keyframes_at_cuts=True,
             external_downloader_args={
-                "ffmpeg_i": ["-rw_timeout", "20000000"],
+                "ffmpeg_i": ["-rw_timeout", _FFMPEG_READ_TIMEOUT],
                 "ffmpeg_o": ["-vn", "-af", "asetpts=PTS-STARTPTS"],
             },
         )
@@ -512,6 +573,8 @@ def _download_stream(
     stem: str,
     opts: dict[str, Any],
     section: tuple[float, float] | None = None,
+    *,
+    retry_format: str | None = None,
 ) -> Path:
     from yt_dlp.utils import DownloadError
 
@@ -524,7 +587,11 @@ def _download_stream(
             re.search(r"ffmpeg exited with code (?:3436169992|-858797304)\b", text)
         )
 
-    opts = {**opts, "outtmpl": str(job_dir / f"{stem}.%(ext)s")}
+    outtmpl = str(job_dir / f"{stem}.%(ext)s")
+    watchdog = _StallWatch(DOWNLOAD_STALL_SECONDS)
+    hooks = list(opts.get("progress_hooks") or [])
+    hooks.append(watchdog)
+    opts = {**opts, "progress_hooks": hooks, "outtmpl": outtmpl}
     audio = stem in ("audio_src", "audio_window")
     stage = "audio_download" if audio else "video_download"
     if opts.get("force_keyframes_at_cuts"):
@@ -533,6 +600,7 @@ def _download_stream(
         f"{job_dir.parent.name if job_dir.name == 'clips' else job_dir.name}:{stem}"
     )
     try:
+        watchdog.reset()
         with (
             _download_slots,
             _stage_timer(stage, identifier, section),
@@ -548,12 +616,14 @@ def _download_stream(
         stem = "audio_retry" if stem == "audio_src" else f"{stem}_retry"
         retry_opts = {
             **opts,
-            "format": "ba[ext!=m4a]/ba/worst" if audio else opts["format"],
+            "format": retry_format
+            or ("ba[ext!=m4a]/ba/worst" if audio else opts["format"]),
             "check_formats": True,
             "continuedl": False,
             "outtmpl": str(job_dir / f"{stem}.%(ext)s"),
         }
         try:
+            watchdog.reset()
             with (
                 _download_slots,
                 _stage_timer(stage + "_retry", identifier, section),
@@ -577,7 +647,14 @@ def download(url: str, job_dir: Path, height: int = 720) -> Path:
         url,
         job_dir,
         "source",
-        {"format": _video_format(height), "merge_output_format": "mp4"},
+        {
+            "format": _video_format(height),
+            "merge_output_format": "mp4",
+            "external_downloader_args": {
+                "ffmpeg_i": ["-rw_timeout", _FFMPEG_READ_TIMEOUT]
+            },
+        },
+        retry_format=_video_retry_format(height),
     )
 
 
@@ -600,12 +677,18 @@ def download_section(
         "merge_output_format": "mp4",
         # Some yt-dlp declarations restrict ranges to integers despite float support.
         "download_ranges": cast(Any, download_range_func)((), [(start, end)]),
-        # yt-dlp's socket_timeout does not apply to FFmpeg's network reads.
-        "external_downloader_args": {"ffmpeg_i": ["-rw_timeout", "20000000"]},
+        "external_downloader_args": {"ffmpeg_i": ["-rw_timeout", _FFMPEG_READ_TIMEOUT]},
     }
     if exact:
         opts["force_keyframes_at_cuts"] = True
-    return _download_stream(url, out_dir, stem, opts, section=(start, end))
+    return _download_stream(
+        url,
+        out_dir,
+        stem,
+        opts,
+        section=(start, end),
+        retry_format=_video_retry_format(height),
+    )
 
 
 def _section_bounds(start: float, end: float | None) -> tuple[float, float]:
