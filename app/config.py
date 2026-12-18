@@ -166,6 +166,9 @@ COOKIE_SITES = tuple(COOKIE_DOMAINS)
 
 def cookie_path(site: str) -> Path:
     """Return the cookies.txt path for site, keeping the legacy YouTube override."""
+    site = (site or "").strip().lower()
+    if site not in COOKIE_DOMAINS:
+        raise ValueError(f"Unknown cookie site: {site}")
     if site == "youtube":
         return YT_COOKIES
     return DATA_DIR / f"{site}-cookies.txt"
