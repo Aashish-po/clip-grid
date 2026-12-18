@@ -54,7 +54,7 @@ except ModuleNotFoundError:
 # Post states
 
 # Legacy in-memory mirror kept for tests/compat; production state lives in db.posts.
-_posts: list[dict[str, Any]] = []
+_unused_posts: list[dict[str, Any]] = []
 _enqueue_lock = threading.RLock()
 _wake = threading.Event()
 PENDING_REVIEW = "pending_review"
@@ -92,8 +92,8 @@ def forget(uid: str) -> None:
         )
         conn.commit()
 
-    global _posts
-    _posts = [p for p in _posts if p.get("user") != uid]
+    global _unused_posts
+    _unused_posts = [p for p in _unused_posts if p.get("user") != uid]
 
 
 def cancel_clip_deliveries(job_id: str, clip_id: str) -> bool:
