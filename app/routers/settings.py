@@ -65,9 +65,11 @@ def isHttpUrl(value: str) -> bool:
         return False
 
 
-def _is_youtube_cookie_domain(raw_domain: str) -> bool:
+def _is_site_cookie_domain(site: str, raw_domain: str) -> bool:
     host = raw_domain.strip().lstrip(".").split(":", 1)[0].lower()
-    return host == "youtube.com" or host.endswith(".youtube.com")
+    return any(
+        host == d or host.endswith("." + d) for d in config.COOKIE_DOMAINS.get(site, ())
+    )
 
 
 def _back(**q: Any) -> RedirectResponse:
@@ -127,25 +129,28 @@ def delete_account(
     return {"ok": True}
 
 
-# ================================================================ youtube cookies
+# ================================================================ source cookies
 
 
-@router.get("/api/youtube-cookies")
-def yt_cookies_get(request: Request) -> dict[str, Any]:
-    _admin(request)
-    f = config.YT_COOKIES
+def _cookie_site(site: str) -> str:
+    site = (site or "").strip().lower()
+    if site not in config.COOKIE_DOMAINS:
+        raise HTTPException(404, "Unknown site.")
+    return site
+
+
+def _cookie_get(site: str) -> dict[str, Any]:
+    f = config.cookie_path(site)
     return {
+        "site": site,
         "saved": f.is_file(),
         "updated": int(f.stat().st_mtime) if f.is_file() else 0,
     }
 
 
-@router.put("/api/youtube-cookies")
-def yt_cookies_put(
-    request: Request, body: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
+def _cookie_put(request: Request, body: dict[str, Any], site: str) -> dict[str, Any]:
     _admin(request)
-    f = config.YT_COOKIES.resolve()
+    f = config.cookie_path(site).resolve()
     text = str(body.get("text") or "")
     if body.get("remove"):
         f.unlink(missing_ok=True)
@@ -156,12 +161,12 @@ def yt_cookies_put(
             if line.strip() and not line.startswith("# ")
         ]
         if len(text) > 1_000_000 or not any(
-            len(r) == 7 and _is_youtube_cookie_domain(r[0]) for r in rows
+            len(r) == 7 and _is_site_cookie_domain(site, r[0]) for r in rows
         ):
             raise HTTPException(
                 400,
-                "That doesn't look like a cookies.txt file with YouTube cookies in it. Export it "
-                'from a browser signed in to YouTube, with an extension such as "Get cookies.txt LOCALLY".',
+                f"That doesn't look like a cookies.txt file with {site} cookies in it. Export it "
+                f'from a browser signed in to {site}, with an extension such as "Get cookies.txt LOCALLY".',
             )
         text = (
             text
@@ -172,8 +177,36 @@ def yt_cookies_put(
         f.write_text(text, encoding="utf-8")
         with contextlib.suppress(OSError):
             f.chmod(0o600)
-    media._yt_refused_until = 0.0
-    return yt_cookies_get(request)
+    if site == "youtube":
+        media._yt_refused_until = 0.0
+    return _cookie_get(site)
+
+
+@router.get("/api/site-cookies")
+def site_cookies_get(request: Request, site: str = Query("youtube")) -> dict[str, Any]:
+    _admin(request)
+    return _cookie_get(_cookie_site(site))
+
+
+@router.put("/api/site-cookies")
+def site_cookies_put(
+    request: Request, body: dict[str, Any] = Body(...), site: str = Query("youtube")
+) -> dict[str, Any]:
+    return _cookie_put(request, body, _cookie_site(site))
+
+
+# Kept so older clients keep working.
+@router.get("/api/youtube-cookies")
+def yt_cookies_get(request: Request) -> dict[str, Any]:
+    _admin(request)
+    return _cookie_get("youtube")
+
+
+@router.put("/api/youtube-cookies")
+def yt_cookies_put(
+    request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    return _cookie_put(request, body, "youtube")
 
 
 # ================================================================ settings

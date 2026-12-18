@@ -148,6 +148,38 @@ YT_TRANSCRIPT = env("CLIPGRID_YT_TRANSCRIPT", "1") != "0"
 # YouTube often refuses servers in data centres ("sign in to confirm you're not a bot"). Cookies from a signed-in
 # YouTube account get past that: an admin pastes them under Settings, Connected apps, and they are kept in this file.
 YT_COOKIES = Path(env("CLIPGRID_YT_COOKIES") or DATA_DIR / "youtube-cookies.txt")
+# Sites that may ask for a sign-in before yt-dlp can read a video. An admin can paste browser cookies for any of
+# them under Settings; each site keeps its own file so cookies never leak between sites.
+COOKIE_DOMAINS: dict[str, tuple[str, ...]] = {
+    "youtube": ("youtube.com", "youtu.be"),
+    "twitch": ("twitch.tv",),
+    "kick": ("kick.com",),
+    "tiktok": ("tiktok.com",),
+    "instagram": ("instagram.com",),
+    "facebook": ("facebook.com", "fb.watch"),
+    "x": ("x.com", "twitter.com"),
+    "rumble": ("rumble.com",),
+    "vimeo": ("vimeo.com",),
+}
+COOKIE_SITES = tuple(COOKIE_DOMAINS)
+
+
+def cookie_path(site: str) -> Path:
+    """Return the cookies.txt path for site, keeping the legacy YouTube override."""
+    if site == "youtube":
+        return YT_COOKIES
+    return DATA_DIR / f"{site}-cookies.txt"
+
+
+def cookie_site_for(host: str) -> str | None:
+    """Return the cookie site whose domain covers host, or None."""
+    host = (host or "").lower()
+    for site, domains in COOKIE_DOMAINS.items():
+        if any(host == d or host.endswith("." + d) for d in domains):
+            return site
+    return None
+
+
 # the compact model for processors; a machine with a graphics card sets CLIPGRID_ASR_MODEL to the full-precision one
 ASR_MODEL_NAME = env("CLIPGRID_ASR_MODEL", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8")
 ASR_MODEL_DIR = MODELS_DIR / ASR_MODEL_NAME
@@ -272,7 +304,9 @@ MAX_CREATORS = int(_limit("CLIPGRID_MAX_CREATORS"))  # creators one account may 
 ALLOWED_SITES = tuple(
     s.strip().lower()
     for s in env(
-        "CLIPGRID_ALLOWED_SITES", "youtube.com,youtu.be,twitch.tv,kick.com"
+        "CLIPGRID_ALLOWED_SITES",
+        "youtube.com,youtu.be,twitch.tv,kick.com,tiktok.com,"
+        "instagram.com,facebook.com,fb.watch,x.com,twitter.com,rumble.com,vimeo.com",
     ).split(",")
     if s.strip()
 )

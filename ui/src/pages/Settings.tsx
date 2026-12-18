@@ -2405,6 +2405,127 @@ function LocalAppCard({ busy, setBusy }: SystemControls) {
   );
 }
 
+const COOKIE_SOURCES: [string, string][] = [
+  ["youtube", "YouTube"],
+  ["twitch", "Twitch"],
+  ["kick", "Kick"],
+  ["tiktok", "TikTok"],
+  ["instagram", "Instagram"],
+  ["facebook", "Facebook"],
+  ["x", "X"],
+  ["rumble", "Rumble"],
+  ["vimeo", "Vimeo"],
+];
+
+function SourceCookiesCard() {
+  const [site, setSite] = useState("youtube");
+  const [state, reload] = useSettingsData<{ saved: boolean; updated: number }>(
+    `/api/site-cookies?site=${site}`,
+  );
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message>(null);
+
+  async function upload(file: File) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const text = await file.text();
+      await apiFetch(`/api/site-cookies?site=${site}`, {
+        method: "PUT",
+        body: JSON.stringify({ text }),
+      });
+      setMessage({ tone: "ok", text: `Cookies saved for ${site}.` });
+      reload();
+    } catch (err) {
+      setMessage({ tone: "error", text: errText(err, "Could not save cookies.") });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm(`Remove saved cookies for ${site}?`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await apiFetch(`/api/site-cookies?site=${site}`, {
+        method: "PUT",
+        body: JSON.stringify({ remove: true }),
+      });
+      setMessage({ tone: "ok", text: `Removed cookies for ${site}.` });
+      reload();
+    } catch (err) {
+      setMessage({ tone: "error", text: errText(err, "Could not remove cookies.") });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card stack" aria-labelledby="source-cookies-title">
+      <div>
+        <h2 id="source-cookies-title" className="card-title">
+          Download Cookies
+        </h2>
+        <p className="muted small">
+          Some sites ask for a sign-in before a download. Export a cookies.txt
+          file from a signed-in browser and add it here for that site.
+        </p>
+      </div>
+      <label className="stack">
+        <span className="small muted">Site</span>
+        <select
+          value={site}
+          onChange={(event) => setSite(event.target.value)}
+          disabled={busy}
+        >
+          {COOKIE_SOURCES.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {state.status === "loading" ? (
+        <p className="muted small">Checking saved cookies...</p>
+      ) : state.status === "error" ? (
+        <LoadError message={state.message} onRetry={reload} />
+      ) : (
+        <p className="muted small">
+          {state.data.saved
+            ? `Saved. Last updated ${new Date(state.data.updated * 1000).toLocaleString()}.`
+            : "No cookies saved for this site."}
+        </p>
+      )}
+      <Notice message={message} />
+      <div className="row flex-wrap justify-end gap-3">
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={busy || state.status !== "ready" || !state.data.saved}
+          onClick={() => void remove()}
+        >
+          Remove
+        </button>
+        <label className="btn-secondary">
+          {busy ? "Saving..." : "Add cookies.txt"}
+          <input
+            type="file"
+            accept=".txt,text/plain"
+            hidden
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void upload(file);
+            }}
+          />
+        </label>
+      </div>
+    </section>
+  );
+}
+
 /*------------------------------------------------------------------- page*/
 
 export default function SettingsPage() {
@@ -2582,6 +2703,7 @@ export default function SettingsPage() {
       </section>
 
       <WebhookCard />
+      {admin && <SourceCookiesCard />}
       {admin && <LocalAppCard busy={busy} setBusy={setBusy} />}
     </div>
   );
