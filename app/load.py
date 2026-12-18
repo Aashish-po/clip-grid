@@ -100,12 +100,11 @@ def _cpu_times() -> tuple[int, int]:
     """(busy, total) processor time so far, in any unit."""
     if sys.platform == "win32":
         import ctypes
-        from ctypes import wintypes
 
         idle, kernel, user = (
-            wintypes.FILETIME(),
-            wintypes.FILETIME(),
-            wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
         )
         windll = getattr(ctypes, "windll", None)
         if windll is not None:
