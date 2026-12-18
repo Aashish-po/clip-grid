@@ -171,6 +171,12 @@ _CREATOR_ID_RE = re.compile(r"^[\w\-]{1,64}$")
 _CREATOR_FILE_RE = re.compile(r"^[\w.\-]{1,128}$")
 
 
+def avatar_path(cid: str, platform: str) -> Path:
+    if platform not in PLATFORMS:
+        raise ValueError("Invalid platform.")
+    return _creator_artifact_path(_root(), cid, f"avatar-{platform}.img")
+
+
 def _creator_dir(creators_root: Path, cid: str) -> Path:
     if not _CREATOR_ID_RE.fullmatch(cid or "") or cid in (".", ".."):
         raise ValueError("Invalid creator ID.")
