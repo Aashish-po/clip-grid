@@ -162,6 +162,17 @@ COOKIE_DOMAINS: dict[str, tuple[str, ...]] = {
     "vimeo": ("vimeo.com",),
 }
 COOKIE_SITES = tuple(COOKIE_DOMAINS)
+# Literal filenames, so no user-supplied text ever reaches a path expression.
+_COOKIE_FILENAMES: dict[str, str] = {
+    "twitch": "twitch-cookies.txt",
+    "kick": "kick-cookies.txt",
+    "tiktok": "tiktok-cookies.txt",
+    "instagram": "instagram-cookies.txt",
+    "facebook": "facebook-cookies.txt",
+    "x": "x-cookies.txt",
+    "rumble": "rumble-cookies.txt",
+    "vimeo": "vimeo-cookies.txt",
+}
 
 
 def cookie_path(site: str) -> Path:
@@ -171,7 +182,7 @@ def cookie_path(site: str) -> Path:
         raise ValueError(f"Unknown cookie site: {site}")
     if site == "youtube":
         return YT_COOKIES
-    return DATA_DIR / f"{site}-cookies.txt"
+    return DATA_DIR / _COOKIE_FILENAMES[site]
 
 
 def cookie_site_for(host: str) -> str | None:

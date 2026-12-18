@@ -191,14 +191,14 @@ def _creator_artifact_path(creators_root: Path, cid: str, filename: str) -> Path
     if not _CREATOR_FILE_RE.fullmatch(filename or "") or filename in (".", ".."):
         raise ValueError("Invalid creator file name.")
     cdir = _creator_dir(creators_root, cid)
-def artifact_path(cid: str, filename: str) -> Path:
-    return _creator_artifact_path(_root(), cid, filename)
-
-
     artifact = (cdir / filename).resolve()
     if not artifact.is_relative_to(cdir):
         raise ValueError("Creator file path escapes directory.")
     return artifact
+
+
+def artifact_path(cid: str, filename: str) -> Path:
+    return _creator_artifact_path(_root(), cid, filename)
 
 
 def _number(value: Any) -> float:

@@ -27,7 +27,9 @@ try:
 
     _psutil = _psutil_mod
 except ImportError:
-    logger.debug("Optional dependency 'psutil' is unavailable; using built-in load probes.")
+    logger.debug(
+        "Optional dependency 'psutil' is unavailable; using built-in load probes."
+    )
 
 _pynvml: Any = None
 try:
@@ -35,7 +37,9 @@ try:
 
     _pynvml = _pynvml_mod
 except ImportError:
-    logger.debug("Optional dependency 'pynvml' is unavailable; GPU load via NVML disabled.")
+    logger.debug(
+        "Optional dependency 'pynvml' is unavailable; GPU load via NVML disabled."
+    )
 
 
 def _percent(primary: str, documented: str, default: float) -> float:
@@ -100,6 +104,7 @@ def _cpu_times() -> tuple[int, int]:
     """(busy, total) processor time so far, in any unit."""
     if sys.platform == "win32":
         import ctypes
+        import ctypes.wintypes
 
         idle, kernel, user = (
             ctypes.wintypes.FILETIME(),

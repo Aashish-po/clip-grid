@@ -57,7 +57,7 @@ def test_creator_avatar_fetched_on_first_visit(page_client, monkeypatch):
 
     calls: list[str] = []
 
-    def fetch(url: str) -> dict:
+    def fetch(url: str) -> dict[str, object]:
         calls.append(url)
         return {
             "platform": "Twitch",
