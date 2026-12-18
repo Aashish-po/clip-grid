@@ -997,26 +997,24 @@ def render_one(
 ) -> None:
     if began is not None:
         began[clip["id"]] = time.monotonic()
-    # Governor: never render while the machine (or GPU) is hot. Wait a few seconds between checks so a
-    # short spike does not hold things up, but a sustained one does. The wait is bounded: a machine that
-    # stays busy must not leave a video hanging at "Finishing the clips" forever.
-    waiting_since = time.monotonic()
-    while load.gpu_busy() or load.busy():
-        if clip.get("status") == "error":
-            return
-        clip["status"] = "queued"
+    # Governor: never render while the machine (or GPU) is hot. New work waits for room, backing off,
+    # and waiting is not clip work: the deadline below runs only once the machine let the clip through.
+    clip["status"] = "queued"
+    save(job)
+    if not load.wait_for_room(
+        stop=lambda: clip.get("status") == "error", seconds=BUSY_WAIT_MINUTES * 60
+    ):
+        clip.update(status="error", error=BUSY_LATE)
+        creators.log(
+            job["creator"],
+            f"Clip could not start, the machine stayed busy: {clip.get('title') or clip.get('hook') or clip['id']}",
+        )
         save(job)
-        if began is not None:
-            # waiting for the machine is not clip work
-            began[clip["id"]] = time.monotonic()
-        if time.monotonic() - waiting_since >= BUSY_WAIT_MINUTES * 60:
-            logger.info(
-                "Machine still busy after %g minutes; rendering %s anyway",
-                BUSY_WAIT_MINUTES,
-                clip["id"],
-            )
-            break
-        time.sleep(5)
+        return
+    if clip.get("status") == "error":
+        return
+    if began is not None:
+        began[clip["id"]] = time.monotonic()
     d = Path(job["dir"])
     try:
         if not clip.get("src") and not job.get("source_path"):
@@ -1144,8 +1142,9 @@ CLIP_MINUTES = float(
     config.env("CLIPGRID_CLIP_MINUTES", "15")
 )  # the longest one clip may take to make
 BUSY_WAIT_MINUTES = float(
-    config.env("CLIPGRID_BUSY_WAIT_MINUTES", "2")
-)  # after this, a busy machine must not hold clips forever
+    config.env("CLIPGRID_BUSY_WAIT_MINUTES", "15")
+)  # how long a clip may wait for the machine to free up before it is told plainly
+BUSY_LATE = "The machine stayed too busy to make this clip. Close some other apps and press Save and re-make."
 
 
 def _wait_for_clips(

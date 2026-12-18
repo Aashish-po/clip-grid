@@ -854,7 +854,9 @@ class IngestionTests(unittest.TestCase):
         with (
             patch.object(load, "busy", side_effect=[True, True, False]),
             patch.object(load, "gpu_busy", return_value=False),
+            patch.object(time, "sleep"),
             patch.object(jobs, "save"),
+            patch.object(creators, "log"),
             patch.object(
                 render, "render_clip", side_effect=RuntimeError("encode failed")
             ),
@@ -862,8 +864,54 @@ class IngestionTests(unittest.TestCase):
             jobs.render_one(job, clip, [], began)
         self.assertEqual(clip["status"], "error")
         self.assertEqual(clip["error"], "encode failed")
-        # once when work starts, once per wait for the machine, once again for the encode itself
-        self.assertGreaterEqual(len(began.stamps), 4)
+        # stamped when work starts, again once the machine let the clip through, and again when a
+        # render slot opens; none of the waiting itself counts against the clip
+        self.assertEqual(len(began.stamps), 3)
+
+    def test_a_machine_that_stays_busy_ends_the_clip_with_a_plain_reason(self) -> None:
+        from app import jobs
+
+        clip = {"id": "clip", "start": 1, "end": 3, "captions": False}
+        job = {
+            "id": "job",
+            "creator": None,
+            "dir": ".",
+            "source_path": "source.mp4",
+            "duration": 10,
+            "width": 640,
+            "height": 360,
+        }
+        with (
+            patch.object(load, "busy", return_value=True),
+            patch.object(load, "gpu_busy", return_value=False),
+            patch.object(time, "monotonic", side_effect=[0.0, 10_000.0]),
+            patch.object(jobs, "save"),
+            patch.object(creators, "log"),
+            patch.object(render, "render_clip") as encode,
+        ):
+            jobs.render_one(job, clip, [])
+        self.assertEqual(clip["status"], "error")
+        self.assertEqual(clip["error"], jobs.BUSY_LATE)
+        encode.assert_not_called()
+
+    def test_ram_floor_scales_with_the_machine(self) -> None:
+        previous = load._ram_floor
+        try:
+            load._ram_floor = None
+            with patch.object(load, "_ram_total_gb", return_value=15.2):
+                self.assertAlmostEqual(
+                    load._ram_floor_gb(), min(load.MIN_FREE_RAM_GB, 15.2 * 0.05)
+                )
+            load._ram_floor = None
+            with patch.object(load, "_ram_total_gb", return_value=64.0):
+                self.assertAlmostEqual(
+                    load._ram_floor_gb(), min(load.MIN_FREE_RAM_GB, 64.0 * 0.05)
+                )
+            load._ram_floor = None
+            with patch.object(load, "_ram_total_gb", return_value=0.0):
+                self.assertAlmostEqual(load._ram_floor_gb(), load.MIN_FREE_RAM_GB)
+        finally:
+            load._ram_floor = previous
 
     def setUp(self) -> None:
         from app import jobs

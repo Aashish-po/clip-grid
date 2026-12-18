@@ -12,6 +12,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from . import config
@@ -36,14 +37,27 @@ try:
 except ImportError:
     pass
 
-BUSY_CPU = float(
-    config.env("CLIPGRID_BUSY_CPU", "82")
+
+def _percent(primary: str, documented: str, default: float) -> float:
+    """A percentage, from either the percentage variable or the 0-1 variable the .env template documents."""
+    raw = config.env(primary)
+    if raw:
+        return float(raw)
+    return float(config.env(documented, str(default / 100))) * 100
+
+
+BUSY_CPU = _percent(
+    "CLIPGRID_BUSY_CPU", "CLIPGRID_GOVERNOR_MAX_CPU", 82
 )  # percent: above this, no extra videos are started
+BUSY_GPU = _percent(
+    "CLIPGRID_BUSY_GPU", "CLIPGRID_GOVERNOR_MAX_GPU", 85
+)  # percent: above this, renders are deferred
 MIN_FREE_RAM_GB = float(config.env("CLIPGRID_MIN_FREE_RAM_GB", "1.5"))
 MIN_FREE_DISK_GB = float(config.env("CLIPGRID_MIN_FREE_DISK_GB", "3"))
-BUSY_GPU = float(
-    config.env("CLIPGRID_BUSY_GPU", "85")
-)  # percent: above this, renders are deferred
+# How long a check waits before looking again, doubling up to MAX_PAUSE, so a short spike is ridden
+# out without spinning and a sustained one is still noticed quickly.
+PAUSE = float(config.env("CLIPGRID_GOVERNOR_HOLD_S", "5"))
+MAX_PAUSE = 30.0
 
 _state: dict[str, Any] = {
     "cpu": 0.0,
@@ -114,25 +128,30 @@ def _cpu_times() -> tuple[int, int]:
     return sum(v) - v[3] - v[4], sum(v)  # everything except idle and waiting on disk
 
 
+def _win_memory_gb() -> tuple[float, float]:
+    """(total, available) memory in GB, from the Windows kernel."""
+    import ctypes
+
+    class M(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+        ] + [
+            (n, ctypes.c_ulonglong)
+            for n in ("total", "avail", "tpf", "apf", "tv", "av", "aev")
+        ]
+
+    m = M()
+    m.dwLength = ctypes.sizeof(M)
+    windll = getattr(ctypes, "windll", None)
+    if windll is not None:
+        windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return float(m.total) / 1e9, float(m.avail) / 1e9
+
+
 def _ram_free_gb() -> float:
     if sys.platform == "win32":
-        import ctypes
-
-        class M(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_ulong),
-                ("dwMemoryLoad", ctypes.c_ulong),
-            ] + [
-                (n, ctypes.c_ulonglong)
-                for n in ("total", "avail", "tpf", "apf", "tv", "av", "aev")
-            ]
-
-        m = M()
-        m.dwLength = ctypes.sizeof(M)
-        windll = getattr(ctypes, "windll", None)
-        if windll is not None:
-            windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-        return float(m.avail) / 1e9
+        return _win_memory_gb()[1]
     if sys.platform == "darwin":
         # HOST_VM_INFO64 is 38 numbers wide; the 1st is pages free and the 3rd pages inactive. Inactive pages
         # hold cached file data the kernel takes back the moment something needs the room, so free + inactive is
@@ -144,6 +163,38 @@ def _ram_free_gb() -> float:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) / 1e6
     return 99.0
+
+
+def _ram_total_gb() -> float:
+    """How much memory the machine has in all, or 0 when that cannot be read here."""
+    if sys.platform == "win32":
+        return _win_memory_gb()[0]
+    if sys.platform == "darwin":
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) / 1e6
+    except OSError:
+        pass
+    return 0.0
+
+
+_ram_floor: float | None = None
+
+
+def _ram_floor_gb() -> float:
+    """The free memory below which new heavy work waits: the configured floor, but never more than a
+    twentieth of the machine. A 16 GB box that holds a gigabyte free is not nearly full, and treating
+    it as such would hold every render forever."""
+    global _ram_floor
+    if _ram_floor is None:
+        total = _ram_total_gb()
+        _ram_floor = (
+            min(MIN_FREE_RAM_GB, max(0.3, total * 0.05)) if total else MIN_FREE_RAM_GB
+        )
+    return _ram_floor
 
 
 def _gpu_info() -> tuple[float, str]:
@@ -228,9 +279,33 @@ def busy() -> bool:
     start()
     return (
         _state["cpu"] >= BUSY_CPU
-        or _state["ram_free"] < MIN_FREE_RAM_GB
+        or _state["ram_free"] < _ram_floor_gb()
         or (_pynvml is not None and _state["gpu"] >= BUSY_GPU)
     )
+
+
+def wait_for_room(
+    stop: Callable[[], bool] | None = None, seconds: float | None = None
+) -> bool:
+    """Wait, pausing longer each time (PAUSE, doubling, up to MAX_PAUSE), until the machine has room.
+
+    True once it does. False when `seconds` runs out first, and the caller then says so plainly
+    instead of piling the work onto a machine that never freed up. `stop` is asked between pauses
+    so a clip that was cancelled leaves at once."""
+    deadline = None if seconds is None else time.monotonic() + seconds
+    pause = PAUSE
+    while busy() or gpu_busy():
+        if stop is not None and stop():
+            return True
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(pause, left))
+        else:
+            time.sleep(pause)
+        pause = min(MAX_PAUSE, pause * 2)
+    return True
 
 
 def disk_full() -> bool:
