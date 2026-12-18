@@ -175,8 +175,8 @@ def _ram_total_gb() -> float:
             for line in f:
                 if line.startswith("MemTotal:"):
                     return int(line.split()[1]) / 1e6
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Could not read /proc/meminfo for total RAM: %s", exc)
     return 0.0
 
 
