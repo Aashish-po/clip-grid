@@ -88,3 +88,76 @@ export const clipVideoUrl = (item: ClipItem): string | null => {
 /** Rounded AI score (default 0) */
 export const clipScore = (item: ClipItem): number =>
   Math.round(item.clip.score || 0);
+
+/** Clip with the coarse source category reported by the API. */
+export type SourcedClip = ClipItem & { sourceKind?: string };
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  youtube_video: "YouTube videos",
+  youtube_live: "YouTube live",
+  twitch_video: "Twitch videos",
+  twitch_live: "Twitch live",
+  kick_video: "Kick videos",
+  kick_live: "Kick live",
+  tiktok_video: "TikTok videos",
+  tiktok_live: "TikTok live",
+  instagram_video: "Instagram videos",
+  instagram_live: "Instagram live",
+  facebook_video: "Facebook videos",
+  facebook_live: "Facebook live",
+  x_video: "X videos",
+  x_live: "X live",
+  rumble_video: "Rumble videos",
+  rumble_live: "Rumble live",
+  vimeo_video: "Vimeo videos",
+  vimeo_live: "Vimeo live",
+  trovo_video: "Trovo videos",
+  trovo_live: "Trovo live",
+  dlive_video: "DLive videos",
+  dlive_live: "DLive live",
+  bilibili_video: "Bilibili videos",
+  bilibili_live: "Bilibili live",
+  upload: "Uploaded files",
+  live: "Other live streams",
+  other: "Other links",
+};
+
+const SOURCE_KIND_ORDER = Object.keys(SOURCE_KIND_LABELS);
+
+export const sourceKindLabel = (kind?: string): string => {
+  if (!kind) return SOURCE_KIND_LABELS.other;
+  const known = SOURCE_KIND_LABELS[kind];
+  if (known) return known;
+  const [platform, mode] = kind.split("_");
+  if (!platform || !mode) return SOURCE_KIND_LABELS.other;
+  const name = platform.charAt(0).toUpperCase() + platform.slice(1);
+  return mode === "live" ? `${name} live` : `${name} videos`;
+};
+
+export interface ClipGroup<T> {
+  key: string;
+  label: string;
+  items: T[];
+}
+
+/** Group clips by source kind, or return one unlabeled group when off. */
+export function groupClipsBySource<T extends SourcedClip>(
+  clips: T[],
+  grouped: boolean,
+): ClipGroup<T>[] {
+  if (!grouped) return [{ key: "all", label: "", items: clips }];
+  const groups = new Map<string, T[]>();
+  for (const clip of clips) {
+    const key = clip.sourceKind || "other";
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(clip);
+    else groups.set(key, [clip]);
+  }
+  const rank = (key: string) => {
+    const index = SOURCE_KIND_ORDER.indexOf(key);
+    return index === -1 ? SOURCE_KIND_ORDER.length : index;
+  };
+  return [...groups.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([key, items]) => ({ key, label: sourceKindLabel(key), items }));
+}

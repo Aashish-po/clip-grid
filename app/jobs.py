@@ -20,6 +20,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
@@ -488,6 +489,49 @@ HIDDEN = (
     "_stage_cache_key",
     "_audio_origin",
 )
+
+
+_PLATFORM_DOMAINS = (
+    ("youtube", ("youtube.com", "youtu.be")),
+    ("twitch", ("twitch.tv",)),
+    ("kick", ("kick.com",)),
+    ("tiktok", ("tiktok.com",)),
+    ("instagram", ("instagram.com",)),
+    ("facebook", ("facebook.com", "fb.watch")),
+    ("x", ("x.com", "twitter.com")),
+    ("rumble", ("rumble.com",)),
+    ("vimeo", ("vimeo.com",)),
+    ("trovo", ("trovo.live",)),
+    ("dlive", ("dlive.tv",)),
+    ("bilibili", ("bilibili.com", "b23.tv")),
+)
+
+
+def source_kind(job: dict[str, Any]) -> str:
+    """Coarse source category so the inbox and library can group clips."""
+    src = job.get("source") or {}
+    if src.get("type") == "file":
+        return "upload"
+    url = str(src.get("url") or "")
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    platform = next(
+        (
+            name
+            for name, domains in _PLATFORM_DOMAINS
+            if any(host == d or host.endswith(f".{d}") for d in domains)
+        ),
+        "",
+    )
+    live = (
+        job.get("kind") == "live"
+        or src.get("type") == "live"
+        or parsed.path.rstrip("/").endswith("/live")
+        or "/live/" in parsed.path
+    )
+    if platform:
+        return f"{platform}_{'live' if live else 'video'}"
+    return "live" if live else "other"
 
 
 def public(job: dict[str, Any]) -> dict[str, Any]:

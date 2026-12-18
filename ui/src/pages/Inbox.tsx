@@ -3,28 +3,44 @@
 A clip link can open while processing is underway, so the page waits for polling
 to return the requested clip. */
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, usePoll } from "../lib/api";
 import {
   type ClipItem,
+  type SourcedClip,
   clipKey,
   formatDuration,
   clipDownloadUrl,
   clipScore,
+  groupClipsBySource,
 } from "../lib/clips";
 import { JobFailure, type FailedJob } from "../components/JobFailure";
 import PostClipsDialog from "../components/PostClipsDialog";
 import { EmptyState, PageHeader } from "../components/ui";
+import ClipFilterPanel from "../components/ClipFilterPanel";
+import {
+  FILTER_KEYS,
+  type FilterState,
+  isSupportedFilter,
+  readFilters,
+} from "../lib/clipFilters";
 import { ClipDetailModal, ClipMediaPreview } from "../components/ClipDetailModal";
 
 interface InboxResponse {
   failures?: FailedJob[];
-  clips?: ClipItem[];
+  clips?: SourcedClip[];
 }
 
 export function InboxPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
@@ -51,6 +67,80 @@ export function InboxPage() {
     [pollData],
   );
 
+  const filters: FilterState = readFilters(searchParams);
+
+  const updateFilter = useCallback(
+    <K extends keyof FilterState>(key: K, value: FilterState[K]) => {
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          if (value === "all") next.delete(key);
+          else next.set(key, value);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const resetFilters = useCallback(() => {
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        for (const key of FILTER_KEYS) next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    let changed = false;
+    for (const key of FILTER_KEYS) {
+      const value = next.get(key);
+      if (value !== null && !isSupportedFilter(key, value)) {
+        next.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const visibleClips = useMemo(() => {
+    return displayedClips.filter((item) => {
+      if (filters.status !== "all") {
+        const status = (item.clip.status || "").toLowerCase();
+        if (status && status !== filters.status) return false;
+      }
+      if (filters.source !== "all") {
+        if (
+          item.sourceKind &&
+          !item.sourceKind.startsWith(`${filters.source}_`)
+        )
+          return false;
+      }
+      if (filters.ratio !== "all" && item.clip.ratio) {
+        if (item.clip.ratio !== filters.ratio) return false;
+      }
+      if (filters.tag !== "all") {
+        const tags = (item.clip.tags ?? []).map((tag: string) =>
+          tag.toLowerCase(),
+        );
+        const haystack =
+          `${item.title} ${item.clip.hook ?? ""} ${tags.join(" ")}`.toLowerCase();
+        if (!haystack.includes(filters.tag.toLowerCase())) return false;
+      }
+      return true;
+    });
+  }, [displayedClips, filters]);
+
+  const clipGroups = useMemo(
+    () => groupClipsBySource(visibleClips, grouped),
+    [visibleClips, grouped],
+  );
+
   const validKeys = useMemo(
     () => new Set(displayedClips.map((c) => clipKey(c.jobId, c.clipId))),
     [displayedClips],
@@ -71,12 +161,12 @@ export function InboxPage() {
 
   const selectAll = () => {
     if (
-      displayedClips.length > 0 &&
-      effectiveSelectedIds.length === displayedClips.length
+      visibleClips.length > 0 &&
+      effectiveSelectedIds.length === visibleClips.length
     ) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(displayedClips.map((c) => clipKey(c.jobId, c.clipId)));
+      setSelectedIds(visibleClips.map((c) => clipKey(c.jobId, c.clipId)));
     }
   };
 
@@ -220,14 +310,30 @@ export function InboxPage() {
         title="Inbox"
         subtitle="Review ready clips generated from your source videos."
         actions={
-          displayedClips.length > 0 &&
-          effectiveSelectedIds.length > 0 && (
-            <button type="button" onClick={selectAll} className="btn-secondary">
-              {effectiveSelectedIds.length === displayedClips.length
-                ? "Deselect All"
-                : "Select All"}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-pressed={grouped}
+              onClick={() => setGrouped((value) => !value)}
+              className="btn-secondary"
+            >
+              Group by source
             </button>
-          )
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="btn-secondary"
+            >
+              Reset Filters
+            </button>
+            {visibleClips.length > 0 && effectiveSelectedIds.length > 0 && (
+              <button type="button" onClick={selectAll} className="btn-secondary">
+                {effectiveSelectedIds.length === visibleClips.length
+                  ? "Deselect All"
+                  : "Select All"}
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -262,27 +368,53 @@ export function InboxPage() {
         </div>
       )}
 
+      <ClipFilterPanel filters={filters} onChange={updateFilter} />
+
       {pollData?.failures?.map((job) => <JobFailure key={job.id} job={job} />)}
-      {displayedClips.length === 0 && (loadError || pollData?.failures?.length) ? null : displayedClips.length ===
+      {displayedClips.length === 0 && (loadError || pollData?.failures?.length) ? null : visibleClips.length ===
         0 ? (
         <EmptyState
-          title="Inbox is empty"
+          title={
+            displayedClips.length === 0
+              ? "Inbox is empty"
+              : "No clips match these filters"
+          }
           action={
-            <button
-              type="button"
-              onClick={() => navigate("/app/dashboard")}
-              className="btn-primary"
-            >
-              Paste a link
-            </button>
+            displayedClips.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => navigate("/app/dashboard")}
+                className="btn-primary"
+              >
+                Paste a link
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="btn-secondary"
+              >
+                Reset Filters
+              </button>
+            )
           }
         >
-          No clips waiting for review. Add a video link or process jobs to
-          generate clips.
+          {displayedClips.length === 0
+            ? "No clips waiting for review. Add a video link or process jobs to generate clips."
+            : "Try changing or resetting the filters above."}
         </EmptyState>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-24">
-          {displayedClips.map((item) => {
+        <div className="space-y-8 pb-24">
+          {clipGroups.map((group) => (
+            <section key={group.key} aria-label={group.label || "Clips"}>
+              {group.label && (
+                <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                  {group.label}{" "}
+                  <span className="text-fg-muted">({group.items.length})</span>
+                </h2>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {group.items.map((item) => {
             const key = clipKey(item.jobId, item.clipId);
             const isSelected = effectiveSelectedIds.includes(key);
             const durationSec = Math.round(
@@ -397,6 +529,9 @@ export function InboxPage() {
               </article>
             );
           })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
 
