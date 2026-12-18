@@ -377,7 +377,8 @@ def creator_avatar(cid: str) -> Response:
     data: bytes | None = None
     if platform and mime in ("image/jpeg", "image/png", "image/webp"):
         try:
-            data = creators.avatar_path(cid, platform).read_bytes()
+            avatar_path = creators.artifact_path(cid, f"avatar-{platform}.img")
+            data = avatar_path.read_bytes()
         except (OSError, ValueError):
             data = None
 
@@ -398,7 +399,8 @@ def creator_avatar(cid: str) -> Response:
             raise HTTPException(404, "No avatar")
         data, mime = bytes(pic[0]), str(pic[1])
         try:
-            creators.avatar_path(cid, platform).write_bytes(data)
+            avatar_path = creators.artifact_path(cid, f"avatar-{platform}.img")
+            avatar_path.write_bytes(data)
         except (OSError, ValueError):
             raise HTTPException(404, "No avatar") from None
         creators.set_profiles(
