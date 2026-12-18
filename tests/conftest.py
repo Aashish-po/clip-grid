@@ -16,6 +16,7 @@ def page_client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from app import auth, config, db, jobs, server
+    from app import creators as creator_store
     from app.routers import creators
 
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'test.db'}")
@@ -23,6 +24,7 @@ def page_client(tmp_path, monkeypatch):
     monkeypatch.setattr(creators, "engine", engine)
     monkeypatch.setattr(auth, "_local", None)
     monkeypatch.setattr(jobs, "_by_user", {})
+    monkeypatch.setattr(creator_store, "_mem", {})
     for key, path in [
         ("DATA_DIR", tmp_path),
         ("USERS_DIR", tmp_path / "users"),

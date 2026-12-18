@@ -7,6 +7,7 @@ how much publishing control the creator delegates.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -15,6 +16,7 @@ from fastapi import (
     Body,
     HTTPException,
     Request,
+    Response,
     status,
 )
 from pydantic import BaseModel, Field
@@ -26,6 +28,7 @@ from app import (
     creators,
     ctx,
     jobs,
+    profiles,
     schemas,
 )
 from app.db import creators_table, engine
@@ -332,7 +335,11 @@ def set_creator_autonomy(
 
 @router.get("/creator-profiles")
 def list_creator_profiles() -> list[Any]:
-    return list(creators.all_creators())
+    rows = list(creators.all_creators())
+    for creator in rows:
+        if profiles.needs_refresh(creator):
+            profiles.refresh(str(creator["id"]))
+    return rows
 
 
 @router.post("/creator-profiles")
@@ -353,6 +360,68 @@ def get_creator(cid: str) -> Any:
     if not creator:
         raise HTTPException(404, "No such creator")
     return creator
+
+
+@router.get("/creators/{cid}/avatar")
+def creator_avatar(cid: str) -> Response:
+    creator = creators.get(cid)
+    if not creator:
+        raise HTTPException(404, "No such creator")
+    channel = str(creator.get("channel") or "")
+    platform = creators.platform_key(channel)
+    raw_profiles = creator.get("profiles")
+    entries = raw_profiles if isinstance(raw_profiles, dict) else {}
+    raw_entry = entries.get(platform)
+    entry = raw_entry if isinstance(raw_entry, dict) else {}
+    mime = str(entry.get("pic") or "")
+    data: bytes | None = None
+    if platform and mime in ("image/jpeg", "image/png", "image/webp"):
+        try:
+            data = (creators.root(cid) / f"avatar-{platform}.img").read_bytes()
+        except (OSError, ValueError):
+            data = None
+
+    if data is None:
+        # First visit: fetch the channel logo now instead of waiting for a background refresh.
+        if not channel or not platform:
+            raise HTTPException(404, "No avatar")
+        try:
+            fetched = profiles.fetch(channel)
+        except Exception:  # noqa: BLE001 - any lookup failure means there is no avatar to show
+            raise HTTPException(404, "No avatar") from None
+        pic = fetched.get("pic")
+        if not (
+            isinstance(pic, tuple)
+            and len(pic) == 2
+            and isinstance(pic[0], (bytes, bytearray))
+        ):
+            raise HTTPException(404, "No avatar")
+        data, mime = bytes(pic[0]), str(pic[1])
+        try:
+            (creators.root(cid) / f"avatar-{platform}.img").write_bytes(data)
+        except (OSError, ValueError):
+            raise HTTPException(404, "No avatar") from None
+        creators.set_profiles(
+            cid,
+            {
+                **entries,
+                platform: {
+                    **entry,
+                    "platform": fetched["platform"],
+                    "name": fetched["name"],
+                    "followers": fetched["followers"],
+                    "channel": channel,
+                    "pic": mime,
+                    "at": time.time(),
+                },
+            },
+        )
+
+    return Response(
+        data,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.put("/creators/{cid}")
