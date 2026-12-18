@@ -27,7 +27,9 @@ try:
 
     _psutil = _psutil_mod
 except ImportError:
-    pass
+    logger.debug(
+        "Optional dependency 'psutil' is unavailable; using built-in load probes."
+    )
 
 _pynvml: Any = None
 try:
@@ -35,7 +37,9 @@ try:
 
     _pynvml = _pynvml_mod
 except ImportError:
-    pass
+    logger.debug(
+        "Optional dependency 'pynvml' is unavailable; GPU load via NVML disabled."
+    )
 
 
 def _percent(primary: str, documented: str, default: float) -> float:
@@ -100,12 +104,12 @@ def _cpu_times() -> tuple[int, int]:
     """(busy, total) processor time so far, in any unit."""
     if sys.platform == "win32":
         import ctypes
-        from ctypes import wintypes
+        import ctypes.wintypes
 
         idle, kernel, user = (
-            wintypes.FILETIME(),
-            wintypes.FILETIME(),
-            wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
+            ctypes.wintypes.FILETIME(),
         )
         windll = getattr(ctypes, "windll", None)
         if windll is not None:
@@ -176,8 +180,8 @@ def _ram_total_gb() -> float:
             for line in f:
                 if line.startswith("MemTotal:"):
                     return int(line.split()[1]) / 1e6
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Could not read /proc/meminfo for total RAM: %s", exc)
     return 0.0
 
 

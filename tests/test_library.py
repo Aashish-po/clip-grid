@@ -68,6 +68,7 @@ def test_library_is_scoped_to_current_user(
     assert item["creator"] == "Creator"
     assert item["duration"] == 20
     assert item["sourceUrl"] == "https://example.com/video"
+    assert item["sourceKind"] == "other"
     assert "src" not in item["clip"]
     assert "user" not in item
 
@@ -233,14 +234,32 @@ def test_library_delete_respects_active_delivery_guard(
     owner = auth.local_user()
     monkeypatch.setattr(jobs, "_jobs", {"job-0003": job})
     monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0003": job}})
-    from app.routers import library as library_router
+    from app import posting
 
-    monkeypatch.setattr(
-        library_router.posting, "cancel_clip_deliveries", lambda *_: False
-    )
+    monkeypatch.setattr(posting, "cancel_clip_deliveries", lambda *_: False)
 
     response = page_client.delete("/api/library/job-0003/clip-one")
     assert response.status_code == 409
     assert response.json()["code"] == "DELIVERY_ALREADY_QUEUED"
     assert jobs._jobs["job-0003"]["clips"] == [clip]
     assert (clips_dir / "clip-one.mp4").exists()
+
+
+def test_source_kind_groups_every_platform() -> None:
+    def kind(url: str, live: bool = False) -> str:
+        return jobs.source_kind(
+            {
+                "source": {"type": "live" if live else "url", "url": url},
+                "kind": "live" if live else "video",
+            }
+        )
+
+    assert kind("https://youtu.be/abc") == "youtube_video"
+    assert kind("https://www.youtube.com/live/abc") == "youtube_live"
+    assert kind("https://www.twitch.tv/channel", live=True) == "twitch_live"
+    assert kind("https://www.tiktok.com/@user/live", live=True) == "tiktok_live"
+    assert kind("https://www.tiktok.com/@user/video/123") == "tiktok_video"
+    assert kind("https://www.instagram.com/reel/abc") == "instagram_video"
+    assert kind("https://x.com/user/status/1") == "x_video"
+    assert kind("https://rumble.com/vabc") == "rumble_video"
+    assert jobs.source_kind({"source": {"type": "file", "path": "x"}}) == "upload"

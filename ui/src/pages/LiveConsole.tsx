@@ -19,6 +19,7 @@ import { apiFetch } from "../lib/api";
 interface LiveStream {
   id: string;
   title: string;
+  creator_id?: string | number | null;
   creator_name: string;
   platform: "youtube" | "twitch" | "kick" | "custom";
   source_url: string;
@@ -27,6 +28,37 @@ interface LiveStream {
   viewer_count?: number;
   status: "live" | "starting" | "offline";
   started_at?: string;
+}
+
+function CreatorLogo({
+  stream,
+  size = "sm",
+}: {
+  stream: LiveStream;
+  size?: "sm" | "md";
+}) {
+  const initial = stream.creator_name.trim().slice(0, 1).toUpperCase() || "?";
+  const avatar = stream.creator_id
+    ? `/api/creators/${encodeURIComponent(String(stream.creator_id))}/avatar`
+    : "";
+  return (
+    <span
+      className={`relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-surface-2 font-bold text-fg-muted ${
+        size === "md" ? "h-11 w-11 text-sm" : "h-9 w-9 text-xs"
+      }`}
+    >
+      <span>{initial}</span>
+      {avatar && (
+        <img
+          src={avatar}
+          alt=""
+          loading="lazy"
+          className="absolute inset-0 h-full w-full object-cover"
+          onError={(e) => e.currentTarget.remove()}
+        />
+      )}
+    </span>
+  );
 }
 
 type ManualRequestState = "queued" | "processing" | "completed" | "failed";
@@ -623,18 +655,25 @@ export function LiveConsole() {
                             : "border-line bg-surface-1 hover:border-line-input"
                         }`}
                       >
-                        <div className="flex items-center justify-between text-[11px] mb-1">
-                          <span className="uppercase font-semibold text-fg-muted">
-                            {s.platform}
-                          </span>
-                          <span className="text-danger font-bold">● LIVE</span>
+                        <div className="flex items-center gap-2.5">
+                          <CreatorLogo stream={s} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between text-[11px] mb-1">
+                              <span className="uppercase font-semibold text-fg-muted">
+                                {s.platform}
+                              </span>
+                              <span className="text-danger font-bold">
+                                ● LIVE
+                              </span>
+                            </div>
+                            <p className="text-sm font-medium text-fg truncate">
+                              {s.title}
+                            </p>
+                            <p className="text-xs text-fg-secondary truncate">
+                              {s.creator_name}
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-sm font-medium text-fg truncate">
-                          {s.title}
-                        </p>
-                        <p className="text-xs text-fg-secondary truncate">
-                          {s.creator_name}
-                        </p>
                       </button>
                       <button
                         type="button"
@@ -824,7 +863,9 @@ export function LiveConsole() {
 
                 {/* Stream Bar + Instant Cut Buttons */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-line bg-surface-2 p-4">
-                  <div>
+                  <div className="flex min-w-0 items-center gap-3">
+                    <CreatorLogo stream={currentStream} size="md" />
+                    <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold text-fg">
                         {currentStream.title}
@@ -844,6 +885,7 @@ export function LiveConsole() {
                         ? ` • Buffer: ${Math.round(liveStatus.bufferSeconds)}s • Words: ${liveStatus.words} • AI Checks: ${liveStatus.checks ?? 0}`
                         : ""}
                     </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

@@ -15,15 +15,44 @@ import {
 } from "../components/ClipDetailModal";
 import { clipKey, type ClipItem } from "../lib/clips";
 
+type SourceKind =
+  | "youtube"
+  | "twitch"
+  | "kick"
+  | "tiktok"
+  | "instagram"
+  | "facebook"
+  | "x"
+  | "rumble"
+  | "vimeo"
+  | "direct"
+  | "other";
+
 const SOURCE_LABEL: Record<SourceKind, string> = {
   youtube: "YouTube",
   twitch: "Twitch",
   kick: "Kick",
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  x: "X",
+  rumble: "Rumble",
+  vimeo: "Vimeo",
   direct: "Video file link",
   other: "Link",
 };
 
-type SourceKind = "youtube" | "twitch" | "kick" | "direct" | "other";
+const SOURCE_HOSTS: [SourceKind, string[]][] = [
+  ["youtube", ["youtube.com", "youtu.be"]],
+  ["twitch", ["twitch.tv"]],
+  ["kick", ["kick.com"]],
+  ["tiktok", ["tiktok.com"]],
+  ["instagram", ["instagram.com"]],
+  ["facebook", ["facebook.com", "fb.watch"]],
+  ["x", ["x.com", "twitter.com"]],
+  ["rumble", ["rumble.com"]],
+  ["vimeo", ["vimeo.com"]],
+];
 
 const hostIs = (host: string, domain: string) =>
   host === domain || host.endsWith(`.${domain}`);
@@ -46,10 +75,13 @@ function parseSource(raw: string): { kind: SourceKind; url: string } | null {
   if (!host.includes(".")) return null;
 
   let kind: SourceKind = "other";
-  if (hostIs(host, "youtube.com") || host === "youtu.be") kind = "youtube";
-  else if (hostIs(host, "twitch.tv")) kind = "twitch";
-  else if (hostIs(host, "kick.com")) kind = "kick";
-  else if (VIDEO_EXTENSIONS.some((ext) => parsed.pathname.toLowerCase().endsWith(ext)))
+  for (const [name, domains] of SOURCE_HOSTS) {
+    if (domains.some((domain) => hostIs(host, domain))) {
+      kind = name;
+      break;
+    }
+  }
+  if (kind === "other" && VIDEO_EXTENSIONS.some((ext) => parsed.pathname.toLowerCase().endsWith(ext)))
     kind = "direct";
 
   return { kind, url: parsed.toString() };
@@ -290,8 +322,8 @@ export default function Dashboard() {
             Create AI-powered clips in minutes
           </h1>
           <p className="hero-sub">
-            Paste a YouTube, Twitch or Kick link, or drop a video file, to
-            extract vertical clips.
+            Paste a YouTube, TikTok, Instagram, Twitch, Kick, X or other video
+            link, or drop a video file, to extract vertical clips.
           </p>
         </div>
 
@@ -340,7 +372,8 @@ export default function Dashboard() {
             </span>
           ) : (
             <span className="muted small">
-              YouTube, Twitch, Kick, or a direct video link
+              YouTube, TikTok, Instagram, Twitch, Kick, X, Rumble, Vimeo, or a
+              direct video link
             </span>
           )}
         </div>

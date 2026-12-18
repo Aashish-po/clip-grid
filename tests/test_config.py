@@ -209,6 +209,38 @@ class ConfigTests(unittest.TestCase):
             importlib.reload(config)
             self.assertEqual(config.ALLOWED_SITES, ("a.com", "b.com", "c.com"))
 
+    def test_allowed_sites_defaults_cover_video_sources(self) -> None:
+        """Default allowlist covers every supported video source."""
+        with patch.dict(os.environ, {}, clear=True):
+            importlib.reload(config)
+            for domain in (
+                "youtube.com",
+                "twitch.tv",
+                "kick.com",
+                "tiktok.com",
+                "instagram.com",
+                "facebook.com",
+                "x.com",
+                "rumble.com",
+                "vimeo.com",
+            ):
+                self.assertIn(domain, config.ALLOWED_SITES)
+        importlib.reload(config)
+
+    def test_cookie_site_for_hosts(self) -> None:
+        """Cookie files are chosen by the video site, including legacy hosts."""
+        self.assertEqual(config.cookie_site_for("www.instagram.com"), "instagram")
+        self.assertEqual(config.cookie_site_for("m.facebook.com"), "facebook")
+        self.assertEqual(config.cookie_site_for("twitter.com"), "x")
+        self.assertEqual(config.cookie_site_for("youtu.be"), "youtube")
+        self.assertIsNone(config.cookie_site_for("example.com"))
+
+    def test_cookie_paths_are_separate_per_site(self) -> None:
+        """Each site stores its own cookies file; YouTube keeps its legacy path."""
+        self.assertEqual(config.cookie_path("youtube"), config.YT_COOKIES)
+        self.assertEqual(config.cookie_path("instagram").name, "instagram-cookies.txt")
+        self.assertEqual(config.cookie_path("x").name, "x-cookies.txt")
+
     def test_max_upload_mb(self) -> None:
         """MAX_UPLOAD_MB uses _limit."""
         # Just verify it's defined and uses _limit logic

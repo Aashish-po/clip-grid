@@ -108,7 +108,7 @@ def resolve(url: str) -> dict[str, Any]:
         "noplaylist": True,
         "logger": _Quiet(),
         "format": "b[height<=720]/bv*[height<=720]+ba/b",
-        **media.cookie_opts(),
+        **media.cookie_opts(url),
     }
     if media.is_youtube(url) and media.youtube_paused():
         raise NotLive(media.YT_BLOCKED)
@@ -1540,14 +1540,14 @@ def start_session(creator: dict[str, Any], url: str | None = None) -> dict[str, 
     if active_for(creator["id"]):
         raise ValueError("This creator is already being recorded.")
     if not media.site_allowed(resolved_url):
-        raise ValueError("Channel links must be from YouTube, Twitch or Kick.")
+        raise ValueError("Channel links must be from a supported site.")
     if media.is_youtube(resolved_url) and media.youtube_paused():
         raise ValueError(
             media.YT_BLOCKED.replace(
                 "download videos", "record YouTube streams"
             ).replace(
-                "Upload the video file instead, or use a Twitch or Kick link. YouTube links",
-                "Twitch and Kick streams still work. YouTube",
+                "Upload the video file instead, or use a link from another supported site. YouTube links",
+                "Streams from other supported sites still work. YouTube",
             )
         )
     if len(active_mine()) >= config.MAX_LIVE_PER_USER:

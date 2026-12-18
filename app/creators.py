@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import threading
@@ -171,24 +172,36 @@ _CREATOR_ID_RE = re.compile(r"^[\w\-]{1,64}$")
 _CREATOR_FILE_RE = re.compile(r"^[\w.\-]{1,128}$")
 
 
+def avatar_path(cid: str, platform: str) -> Path:
+    if platform not in PLATFORMS:
+        raise ValueError("Invalid platform.")
+    return _creator_artifact_path(_root(), cid, f"avatar-{platform}.img")
+
+
 def _creator_dir(creators_root: Path, cid: str) -> Path:
-    if not _CREATOR_ID_RE.fullmatch(cid or "") or cid in (".", ".."):
+    cid = os.path.basename(cid or "")
+    if not _CREATOR_ID_RE.fullmatch(cid) or cid in (".", ".."):
         raise ValueError("Invalid creator ID.")
-    root = creators_root.resolve()
-    cdir = (root / cid).resolve()
-    if not cdir.is_relative_to(root) or cdir == root:
+    root = os.path.realpath(creators_root)
+    cdir = os.path.realpath(os.path.join(root, cid))
+    if not cdir.startswith(root + os.sep) or cdir == root:
         raise ValueError("Invalid creator directory.")
-    return cdir
+    return Path(cdir)
 
 
 def _creator_artifact_path(creators_root: Path, cid: str, filename: str) -> Path:
-    if not _CREATOR_FILE_RE.fullmatch(filename or "") or filename in (".", ".."):
+    filename = os.path.basename(filename or "")
+    if not _CREATOR_FILE_RE.fullmatch(filename) or filename in (".", ".."):
         raise ValueError("Invalid creator file name.")
-    cdir = _creator_dir(creators_root, cid)
-    artifact = (cdir / filename).resolve()
-    if not artifact.is_relative_to(cdir):
+    cdir = str(_creator_dir(creators_root, cid))
+    artifact = os.path.realpath(os.path.join(cdir, filename))
+    if not artifact.startswith(cdir + os.sep):
         raise ValueError("Creator file path escapes directory.")
-    return artifact
+    return Path(artifact)
+
+
+def artifact_path(cid: str, filename: str) -> Path:
+    return _creator_artifact_path(_root(), cid, filename)
 
 
 def _number(value: Any) -> float:

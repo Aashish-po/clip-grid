@@ -52,6 +52,7 @@ def list_library(response: Response) -> dict[str, Any]:
                     "ratio": clip.get("ratio"),
                     "tags": clip.get("tags"),
                     "sourceUrl": source.get("url"),
+                    "sourceKind": jobs.source_kind(raw_job),
                 }
             )
 

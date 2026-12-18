@@ -7,77 +7,28 @@ import {
   clipKey,
   formatDuration,
   clipDownloadUrl,
+  groupClipsBySource,
 } from "../lib/clips";
 import { EmptyState, PageHeader } from "../components/ui";
 import PostClipsDialog from "../components/PostClipsDialog";
+import ClipFilterPanel from "../components/ClipFilterPanel";
+import {
+  FILTER_KEYS,
+  type FilterState,
+  isSupportedFilter,
+  readFilters,
+} from "../lib/clipFilters";
 import {
   ClipDetailModal,
   ClipMediaPreview,
 } from "../components/ClipDetailModal";
-
-type StatusFilter = "all" | "draft" | "ready" | "scheduled" | "published";
-type SourceFilter = "all" | "youtube" | "twitch" | "kick";
-type RatioFilter = "all" | "9:16" | "1:1";
-
-interface FilterState {
-  status: StatusFilter;
-  source: SourceFilter;
-  ratio: RatioFilter;
-  tag: string;
-}
-
-type FilterKey = keyof FilterState;
-
-const STATUS_FILTERS = new Set<StatusFilter>([
-  "all",
-  "draft",
-  "ready",
-  "scheduled",
-  "published",
-]);
-const SOURCE_FILTERS = new Set<SourceFilter>([
-  "all",
-  "youtube",
-  "twitch",
-  "kick",
-]);
-const RATIO_FILTERS = new Set<RatioFilter>(["all", "9:16", "1:1"]);
-const TAG_FILTERS = new Set([
-  "all",
-  "viral",
-  "energy",
-  "funny",
-  "tutorial",
-  "highlight",
-  "trending",
-]);
-
-function parseFilter<T extends string>(
-  value: string | null,
-  allowed: Set<T>,
-  fallback: T,
-): T {
-  return value && allowed.has(value as T) ? (value as T) : fallback;
-}
-
-function isSupportedFilter(key: FilterKey, value: string): boolean {
-  switch (key) {
-    case "status":
-      return STATUS_FILTERS.has(value as StatusFilter);
-    case "source":
-      return SOURCE_FILTERS.has(value as SourceFilter);
-    case "ratio":
-      return RATIO_FILTERS.has(value as RatioFilter);
-    case "tag":
-      return TAG_FILTERS.has(value);
-  }
-}
 
 interface LibraryClip extends ClipItem {
   status?: string;
   ratio?: string;
   tags?: string[];
   sourceUrl?: string;
+  sourceKind?: string;
 }
 
 interface LibraryResponse {
@@ -89,18 +40,14 @@ export default function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(true);
   const [removedKeys, setRemovedKeys] = useState<string[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<LibraryClip[] | null>(null);
   const [previewClip, setPreviewClip] = useState<LibraryClip | null>(null);
-  const filters: FilterState = {
-    status: parseFilter(searchParams.get("status"), STATUS_FILTERS, "all"),
-    source: parseFilter(searchParams.get("source"), SOURCE_FILTERS, "all"),
-    ratio: parseFilter(searchParams.get("ratio"), RATIO_FILTERS, "all"),
-    tag: parseFilter(searchParams.get("tag"), TAG_FILTERS, "all"),
-  };
+  const filters: FilterState = readFilters(searchParams);
   const {
     data: pollData,
     loading,
@@ -138,8 +85,7 @@ export default function LibraryPage() {
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current);
-        for (const key of ["status", "source", "ratio", "tag"])
-          next.delete(key);
+        for (const key of FILTER_KEYS) next.delete(key);
         return next;
       },
       { replace: true },
@@ -150,8 +96,7 @@ export default function LibraryPage() {
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
     let changed = false;
-    const supported: FilterKey[] = ["status", "source", "ratio", "tag"];
-    for (const key of supported) {
+    for (const key of FILTER_KEYS) {
       const value = next.get(key);
       if (value !== null && !isSupportedFilter(key, value)) {
         next.delete(key);
@@ -167,9 +112,13 @@ export default function LibraryPage() {
       if (normalized && normalized !== filters.status) return false;
     }
     if (filters.source !== "all") {
-      const combined =
-        `${item.sourceUrl ?? ""} ${item.clip.file ?? ""}`.toLowerCase();
-      if (!combined.includes(filters.source)) return false;
+      if (item.sourceKind) {
+        if (!item.sourceKind.startsWith(`${filters.source}_`)) return false;
+      } else {
+        const combined =
+          `${item.sourceUrl ?? ""} ${item.clip.file ?? ""}`.toLowerCase();
+        if (!combined.includes(filters.source)) return false;
+      }
     }
     if (filters.ratio !== "all") {
       if (item.ratio && item.ratio !== filters.ratio) return false;
@@ -184,6 +133,7 @@ export default function LibraryPage() {
   };
 
   const visibleClips = clips.filter(applyFilter);
+  const clipGroups = groupClipsBySource(visibleClips, grouped);
   const fallbackClips = visibleClips.filter((item) =>
     String(item.clip.reason || "").includes("AI was unavailable"),
   );
@@ -344,7 +294,15 @@ export default function LibraryPage() {
         title="Library"
         subtitle="Browse, filter, and publish generated clips."
         actions={
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={grouped}
+              onClick={() => setGrouped((value) => !value)}
+              className="btn-secondary"
+            >
+              Group by source
+            </button>
             <button
               type="button"
               onClick={toggleVisibleSelection}
@@ -440,97 +398,7 @@ export default function LibraryPage() {
         onCopySaved={() => reload()}
       />
 
-      <section className="card">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <div>
-            <label
-              htmlFor="library-filter-status"
-              className="small muted mb-1 block"
-            >
-              Status
-            </label>
-            <select
-              id="library-filter-status"
-              value={filters.status}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                updateFilter("status", e.target.value as StatusFilter)
-              }
-              className="input"
-            >
-              <option value="all">All</option>
-              <option value="draft">Draft</option>
-              <option value="ready">Ready</option>
-              <option value="scheduled">Scheduled</option>
-              <option value="published">Published</option>
-            </select>
-          </div>
-          <div>
-            <label
-              htmlFor="library-filter-source"
-              className="small muted mb-1 block"
-            >
-              Source
-            </label>
-            <select
-              id="library-filter-source"
-              value={filters.source}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                updateFilter("source", e.target.value as SourceFilter)
-              }
-              className="input"
-            >
-              <option value="all">All</option>
-              <option value="youtube">YouTube</option>
-              <option value="twitch">Twitch</option>
-              <option value="kick">Kick</option>
-            </select>
-          </div>
-          <div>
-            <label
-              htmlFor="library-filter-ratio"
-              className="small muted mb-1 block"
-            >
-              Ratio
-            </label>
-            <select
-              id="library-filter-ratio"
-              value={filters.ratio}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                updateFilter("ratio", e.target.value as RatioFilter)
-              }
-              className="input"
-            >
-              <option value="all">All</option>
-              <option value="9:16">9:16</option>
-              <option value="1:1">1:1</option>
-            </select>
-          </div>
-          <div>
-            <label
-              htmlFor="library-filter-tag"
-              className="small muted mb-1 block"
-            >
-              Tags
-            </label>
-            <select
-              id="library-filter-tag"
-              value={filters.tag}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                updateFilter("tag", e.target.value as string)
-              }
-              className="input"
-            >
-              <option value="all">All</option>
-              <option value="viral">Viral</option>
-              <option value="energy">Energy</option>
-              <option value="funny">Funny</option>
-              <option value="tutorial">Tutorial</option>
-              <option value="highlight">Highlight</option>
-              <option value="trending">Trending</option>
-            </select>
-          </div>
-        </div>
-      </section>
+      <ClipFilterPanel filters={filters} onChange={updateFilter} />
 
       {selectedIds.length > 0 && (
         <div
@@ -594,8 +462,17 @@ export default function LibraryPage() {
           </EmptyState>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 p-5 pb-24">
-          {visibleClips.map((item) => {
+        <div className="space-y-6 p-5 pb-24">
+          {clipGroups.map((group) => (
+            <section key={group.key} aria-label={group.label || "Clips"}>
+              {group.label && (
+                <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                  {group.label}{" "}
+                  <span className="text-fg-muted">({group.items.length})</span>
+                </h2>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {group.items.map((item) => {
             const key = clipKey(item.jobId, item.clipId);
             const isSelected = selectedIds.includes(key);
             const isFallback = String(item.clip.reason || "").includes(
@@ -748,6 +625,9 @@ export default function LibraryPage() {
               </article>
             );
           })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
     </div>

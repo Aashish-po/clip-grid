@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   Plus,
@@ -11,9 +11,25 @@ import {
   AlertCircle,
   CheckCircle,
   Users,
+  Eye,
+  Radio,
+  Video,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import Dialog from "../components/Dialog";
+
+interface CreatorProfile {
+  platform?: string;
+  name?: string;
+  followers?: string;
+  pic?: string;
+  channel?: string;
+  live?: boolean;
+  viewers?: number | null;
+  title?: string;
+  started?: number | null;
+  at?: number;
+}
 
 interface Creator {
   id: string;
@@ -28,9 +44,22 @@ interface Creator {
   auto_watch?: boolean;
   autopost?: boolean;
   channels?: Record<string, string>;
+  profiles?: Record<string, CreatorProfile>;
+  profile?: CreatorProfile;
+  live_job?: string | null;
   live_per_hour?: number;
   trigger_words?: string;
+  lang?: string;
 }
+
+const PLATFORM_LABELS: Record<string, string> = {
+  youtube: "YouTube",
+  twitch: "Twitch",
+  kick: "Kick",
+};
+
+const platformLabel = (value?: string) =>
+  PLATFORM_LABELS[(value || "").toLowerCase()] || value || "";
 
 const createDefaultCreatorFormData = (): Partial<Creator> => ({
   name: "",
@@ -62,12 +91,23 @@ export default function CreatorsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [deduping, setDeduping] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const logoRetries = useRef(0);
 
-  const loadCreators = useCallback(async () => {
+  const loadCreators = useCallback(async function loadCreators() {
     try {
-      const data = await apiFetch<Creator[]>("/api/creator-profiles");
-      setCreators(Array.isArray(data) ? data : []);
+      const rows = await apiFetch<Creator[]>("/api/creator-profiles");
+      const list = Array.isArray(rows) ? rows : [];
+      setCreators(list);
       setError("");
+      const missingLogo = list.some(
+        (creator) =>
+          Object.keys(creator.channels ?? {}).length > 0 &&
+          !Object.values(creator.profiles ?? {}).some((profile) => profile.pic),
+      );
+      if (missingLogo && logoRetries.current < 2) {
+        logoRetries.current += 1;
+        window.setTimeout(() => void loadCreators(), 3000);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load creators");
     } finally {
@@ -76,29 +116,9 @@ export default function CreatorsPage() {
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    async function fetchCreators() {
-      try {
-        const data = await apiFetch<Creator[]>("/api/creator-profiles");
-        if (mounted) {
-          setCreators(Array.isArray(data) ? data : []);
-          setError("");
-        }
-      } catch (err) {
-        if (mounted) {
-          setError(err instanceof Error ? err.message : "Failed to load creators");
-        }
-      } finally {
-        if (mounted) {
-          setLoading(false);
-        }
-      }
-    }
-    fetchCreators();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    const timer = window.setTimeout(() => void loadCreators(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadCreators]);
 
   const duplicateIds = useMemo(() => {
     const seen = new Set<string>();
@@ -151,7 +171,11 @@ export default function CreatorsPage() {
         channel: (formData.channel || "").trim(),
       };
       if (!payload.name) throw new Error("Give the creator a name.");
-      if (!/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)\/[^/?#\s]/i.test(payload.channel))
+      if (
+        !/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)\/[^/?#\s]/i.test(
+          payload.channel,
+        )
+      )
         throw new Error("Enter a YouTube, Twitch or Kick channel URL.");
       if (Number(payload.min_len) >= Number(payload.max_len))
         throw new Error("Shortest clip must be shorter than longest clip.");
@@ -174,7 +198,9 @@ export default function CreatorsPage() {
       setLoading(true);
       await loadCreators();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to save creator");
+      setFormError(
+        err instanceof Error ? err.message : "Failed to save creator",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -297,11 +323,17 @@ export default function CreatorsPage() {
 
       {loading ? (
         <div className="empty" role="status">
-          <Loader2 size={28} className="animate-spin text-primary-400" aria-hidden="true" />
+          <Loader2
+            size={28}
+            className="animate-spin text-primary-400"
+            aria-hidden="true"
+          />
           <p>Loading creators…</p>
         </div>
       ) : error && creators.length === 0 ? (
-        <button className="btn-secondary" type="button" onClick={loadCreators}>Retry creators</button>
+        <button className="btn-secondary" type="button" onClick={loadCreators}>
+          Retry creators
+        </button>
       ) : creators.length === 0 ? (
         <div className="empty">
           <div className="empty-icon">
@@ -325,26 +357,81 @@ export default function CreatorsPage() {
               (creator.channels ? Object.values(creator.channels)[0] : "");
             const hasLiveTarget = Boolean(
               (creator.channels && Object.keys(creator.channels).length > 0) ||
-                creator.channel,
+              creator.channel,
             );
+            const channelProfiles = Object.values(creator.profiles ?? {});
+            const defaultProfile = creator.profile || channelProfiles[0];
+            const liveProfile =
+              channelProfiles.find((p) => p.live) ||
+              (defaultProfile?.live ? defaultProfile : undefined);
+            const activeProfile = liveProfile || defaultProfile;
+            const isLive = Boolean(liveProfile);
+            const channelName = activeProfile?.name || creator.name;
+            const platforms = Object.keys(creator.profiles ?? {})
+              .map(platformLabel)
+              .filter(Boolean);
+            const initial = channelName.trim().slice(0, 1).toUpperCase() || "?";
+            const hasAvatar = Boolean(primaryChannel);
+            const avatarVersion = activeProfile?.at
+              ? `?v=${Math.floor(activeProfile.at)}`
+              : "";
+            const avatarUrl = `/api/creators/${encodeURIComponent(creator.id)}/avatar${avatarVersion}`;
 
             return (
               <article
                 key={creator.id}
-                className="card flex flex-col justify-between gap-4"
+                className="card creator-card flex flex-col justify-between gap-4"
               >
                 <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="card-title truncate">{creator.name}</h3>
+                  <div className="creator-card-head">
+                    <span className="creator-avatar" aria-hidden="true">
+                      <span className="creator-avatar-fallback">{initial}</span>
+                      {hasAvatar && (
+                        <img
+                          src={avatarUrl}
+                          alt=""
+                          loading="lazy"
+                          onError={(e) => e.currentTarget.remove()}
+                        />
+                      )}
+                    </span>
+
+                    <div className="creator-identity">
+                      <div className="creator-name-row">
+                        <h3 className="card-title truncate">{creator.name}</h3>
+                        {isLive && (
+                          <span className="creator-live">
+                            <span className="creator-live-dot" />
+                            Live
+                          </span>
+                        )}
+                      </div>
+                      <p className="creator-handle truncate">
+                        <span>{channelName}</span>
+                        {activeProfile?.platform && (
+                          <span className="creator-platform">
+                            {platformLabel(activeProfile.platform)}
+                          </span>
+                        )}
+                        {activeProfile?.followers && (
+                          <span className="creator-followers">
+                            {activeProfile.followers}
+                          </span>
+                        )}
+                      </p>
                       {primaryChannel && (
                         <a
                           href={primaryChannel}
                           target="_blank"
                           rel="noreferrer"
-                          className="mt-1 inline-flex items-center gap-1.5 text-xs text-fg-muted hover:text-primary-400 truncate max-w-full"
+                          className="creator-link"
+                          title={primaryChannel}
                         >
-                          <ExternalLink size={12} className="shrink-0" aria-hidden="true" />
+                          <ExternalLink
+                            size={12}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
                           <span className="truncate">{primaryChannel}</span>
                         </a>
                       )}
@@ -372,7 +459,29 @@ export default function CreatorsPage() {
                     </div>
                   </div>
 
+                  {isLive && (
+                    <div className="creator-stream">
+                      <Radio size={13} aria-hidden="true" />
+                      <span className="truncate">
+                        {liveProfile?.title || "Streaming now"}
+                      </span>
+                      {typeof liveProfile?.viewers === "number" && (
+                        <span className="creator-viewers">
+                          <Eye size={12} aria-hidden="true" />
+                          {liveProfile.viewers.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap gap-2">
+                    {platforms.length > 1 &&
+                      platforms.map((platform) => (
+                        <span key={platform} className="chip">
+                          <Video size={12} aria-hidden="true" />
+                          {platform}
+                        </span>
+                      ))}
                     {creator.game && (
                       <span className="chip">
                         <Settings size={12} aria-hidden="true" />
@@ -387,6 +496,9 @@ export default function CreatorsPage() {
                     </span>
                     {creator.style && (
                       <span className="chip selected">{creator.style}</span>
+                    )}
+                    {creator.lang && (
+                      <span className="chip">{creator.lang.toUpperCase()}</span>
                     )}
                   </div>
                 </div>
@@ -410,6 +522,17 @@ export default function CreatorsPage() {
                     <Edit size={14} aria-hidden="true" />
                     Open in Studio
                   </NavLink>
+                  {primaryChannel && (
+                    <a
+                      href={primaryChannel}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-secondary btn-sm"
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      Visit Channel
+                    </a>
+                  )}
                 </div>
               </article>
             );
@@ -429,7 +552,11 @@ export default function CreatorsPage() {
         >
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
             {formError && (
-              <div className="notice error" role="alert" style={{ maxWidth: "none" }}>
+              <div
+                className="notice error"
+                role="alert"
+                style={{ maxWidth: "none" }}
+              >
                 <AlertCircle size={16} aria-hidden="true" />
                 <span>{formError}</span>
               </div>
@@ -531,7 +658,9 @@ export default function CreatorsPage() {
                     setFormData({
                       ...formData,
                       max_clips:
-                        e.target.value === "" ? undefined : Number(e.target.value),
+                        e.target.value === ""
+                          ? undefined
+                          : Number(e.target.value),
                     })
                   }
                 />
@@ -550,7 +679,9 @@ export default function CreatorsPage() {
                     setFormData({
                       ...formData,
                       min_len:
-                        e.target.value === "" ? undefined : Number(e.target.value),
+                        e.target.value === ""
+                          ? undefined
+                          : Number(e.target.value),
                     })
                   }
                 />
@@ -569,14 +700,18 @@ export default function CreatorsPage() {
                     setFormData({
                       ...formData,
                       max_len:
-                        e.target.value === "" ? undefined : Number(e.target.value),
+                        e.target.value === ""
+                          ? undefined
+                          : Number(e.target.value),
                     })
                   }
                 />
               </div>
 
               <div className="field">
-                <label htmlFor="creator-live-per-hour">Live Clips per Hour</label>
+                <label htmlFor="creator-live-per-hour">
+                  Live Clips per Hour
+                </label>
                 <input
                   id="creator-live-per-hour"
                   className="input"
@@ -588,7 +723,9 @@ export default function CreatorsPage() {
                     setFormData({
                       ...formData,
                       live_per_hour:
-                        e.target.value === "" ? undefined : Number(e.target.value),
+                        e.target.value === ""
+                          ? undefined
+                          : Number(e.target.value),
                     })
                   }
                 />
@@ -644,10 +781,18 @@ export default function CreatorsPage() {
               >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary" disabled={submitting}>
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={submitting}
+              >
                 {submitting ? (
                   <>
-                    <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                    <Loader2
+                      size={16}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
                     Saving...
                   </>
                 ) : (

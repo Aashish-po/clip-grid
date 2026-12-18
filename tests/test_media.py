@@ -555,6 +555,16 @@ class MediaTests(unittest.TestCase):
                 else:
                     self.assertEqual(str(caught.exception), message)
 
+    def test_cookie_opts_uses_matching_site_file_only(self) -> None:
+        """A site's cookies must never be handed to another site's download."""
+        with TemporaryDirectory() as directory:
+            f = Path(directory) / "instagram-cookies.txt"
+            f.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            with patch.object(config, "cookie_path", return_value=f):
+                opts = media.cookie_opts("https://www.instagram.com/reel/abc")
+                self.assertEqual(opts["cookiefile"], str(f))
+                self.assertEqual(media.cookie_opts("https://example.com/video"), {})
+
     def test_ydl_uses_retries_and_download_pacing(self) -> None:
         """Keep transfer retries and pacing explicit for background downloads."""
         fake_yt_dlp = ModuleType("yt_dlp")

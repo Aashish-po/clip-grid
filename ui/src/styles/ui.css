@@ -90,6 +90,123 @@
   font-weight: 650;
 }
 
+/* ---------- Creator cards ---------- */
+.creator-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+}
+.creator-avatar {
+  display: grid;
+  overflow: hidden;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+.creator-avatar > * {
+  grid-area: 1 / 1;
+}
+.creator-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.creator-avatar-fallback {
+  display: grid;
+  place-items: center;
+}
+.creator-identity {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.creator-name-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.creator-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 1px var(--s2);
+  border-radius: var(--r-pill);
+  background: var(--live-badge);
+  color: var(--on-media);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+.creator-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.creator-handle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.creator-platform {
+  padding: 0 var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.creator-followers {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.creator-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin-top: var(--s1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.creator-link:hover {
+  color: var(--primary-400);
+}
+.creator-stream {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--live-badge) 8%, var(--surface-2));
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.creator-stream svg {
+  flex: 0 0 auto;
+  color: var(--live-badge);
+}
+.creator-viewers {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- Hero / ingest ---------- */
 .hero {
   display: flex;

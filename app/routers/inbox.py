@@ -53,6 +53,7 @@ def list_inbox() -> dict[str, Any]:
                             "clipVersion": int(clip.get("version", 0)),
                             "clip": {**clip, "transcript": transcript},
                             "creator": job["creator"],
+                            "sourceKind": jobs.source_kind(job),
                             "title": clip.get("title") or clip.get("hook") or "Clip",
                             "score": clip.get("score", 0),
                             "duration": clip.get("end", 0) - clip.get("start", 0),

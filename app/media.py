@@ -47,7 +47,7 @@ YT_PAUSE = 600
 _yt_refused_until = 0.0
 YT_BLOCKED = (
     "YouTube isn't letting ClipGrid download videos right now. Upload the video file instead, or use a "
-    "Twitch or Kick link. An admin can fix this by adding YouTube cookies under Settings, Connected apps. "
+    "link from another supported site. An admin can fix this by adding YouTube cookies under Settings, Connected apps. "
     "YouTube links will be tried again in about 10 minutes."
 )
 _BOT_CHECK = re.compile(
@@ -179,19 +179,24 @@ def _stage_timer(
         )
 
 
-def cookie_opts() -> dict[str, Any]:
-    """Return yt-dlp cookiefile and optional PO-token extractor_args."""
+def cookie_opts(url: str = "") -> dict[str, Any]:
+    """Return the matching site's cookiefile, plus YouTube's optional PO-token."""
     opts: dict[str, Any] = {}
-    if config.YT_COOKIES.is_file():
-        opts["cookiefile"] = str(config.YT_COOKIES)
-    po_token = (config.env("CLIPGRID_YT_PO_TOKEN") or "").strip()
-    if po_token:
-        opts["extractor_args"] = {
-            "youtube": {
-                "player_client": ["web", "mweb"],
-                "po_token": [f"web+{po_token}"],
+    host = urlparse((url or "").strip()).hostname or ""
+    site = config.cookie_site_for(host)
+    if site:
+        f = config.cookie_path(site)
+        if f.is_file():
+            opts["cookiefile"] = str(f)
+    if site == "youtube":
+        po_token = (config.env("CLIPGRID_YT_PO_TOKEN") or "").strip()
+        if po_token:
+            opts["extractor_args"] = {
+                "youtube": {
+                    "player_client": ["web", "mweb"],
+                    "po_token": [f"web+{po_token}"],
+                }
             }
-        }
     return opts
 
 
@@ -400,7 +405,7 @@ def _do_download(
 
 def info(url: str) -> dict[str, Any]:
     """Fetch basic metadata (title, uploader, duration, live flag, thumbnail, kind) without downloading."""
-    with _stage_timer("metadata"), _youtube_guard(url), _ydl({}) as ydl:
+    with _stage_timer("metadata"), _youtube_guard(url), _ydl({}, url) as ydl:
         raw_info = ydl.extract_info(url, download=False)
     meta: dict[str, Any] = dict(raw_info) if isinstance(raw_info, Mapping) else {}
     return {
@@ -418,7 +423,7 @@ def youtube_words(url: str) -> tuple[list[dict[str, Any]], str] | None:
     if not is_youtube(url):
         return None
 
-    with _youtube_guard(url), _ydl({}) as ydl:
+    with _youtube_guard(url), _ydl({}, url) as ydl:
         raw_info = ydl.extract_info(url, download=False)
         meta: dict[str, Any] = dict(raw_info) if isinstance(raw_info, Mapping) else {}
         raw_auto = meta.get("automatic_captions")
@@ -454,7 +459,7 @@ def youtube_english_words(url: str) -> list[dict[str, Any]] | None:
     if not is_youtube(url):
         return None
 
-    with _youtube_guard(url), _ydl({}) as ydl:
+    with _youtube_guard(url), _ydl({}, url) as ydl:
         raw_info = ydl.extract_info(url, download=False)
         meta: dict[str, Any] = dict(raw_info) if isinstance(raw_info, Mapping) else {}
         tracks: list[Any] = []
@@ -557,7 +562,7 @@ def _caption_words(data: Mapping[str, Any]) -> list[dict[str, Any]]:
 _PREVIEWS: dict[str, dict[str, Any]] = {}
 
 
-def _ydl(opts: Mapping[str, Any]) -> Any:
+def _ydl(opts: Mapping[str, Any], url: str = "") -> Any:
     """Create a configured yt_dlp.YoutubeDL instance with safe defaults and caller overrides."""
     import yt_dlp
 
@@ -581,7 +586,7 @@ def _ydl(opts: Mapping[str, Any]) -> Any:
         },
         "sleep_interval": 1,
         "max_sleep_interval": 1,
-        **cookie_opts(),
+        **cookie_opts(url),
         **opts,
     }
     return yt_dlp.YoutubeDL(cast(Any, merged))
@@ -792,7 +797,7 @@ def _download_stream(
             _download_slots,
             _stage_timer(stage, identifier, section),
             _youtube_guard(url),
-            _ydl(opts) as ydl,
+            _ydl(opts, url) as ydl,
         ):
             _do_download(ydl, url, job_dir, stem, opts, section)
     except DownloadError as exc:
@@ -815,7 +820,7 @@ def _download_stream(
                 _download_slots,
                 _stage_timer(stage + "_retry", identifier, section),
                 _youtube_guard(url),
-                _ydl(retry_opts) as ydl,
+                _ydl(retry_opts, url) as ydl,
             ):
                 _do_download(ydl, url, job_dir, stem, retry_opts, section)
         except DownloadError as retry_error:
@@ -1037,7 +1042,7 @@ def latest_channel_video(channel_url: str) -> str:
         "/videos"
     ):
         target = f"{target}/videos"
-    with _ydl({"extract_flat": True, "playlistend": 1}) as ydl:
+    with _ydl({"extract_flat": True, "playlistend": 1}, target) as ydl:
         data = ydl.extract_info(target, download=False)
         entries = data.get("entries") or []
         if not entries:

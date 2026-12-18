@@ -40,6 +40,7 @@ from app import (
     creators,
     ctx,
     jobs,
+    profiles,
 )
 from app import live as live_mod
 from app.api_contracts import ContractHTTPError, _job_or_404
@@ -500,6 +501,20 @@ def _collect_live_job_telemetry(
 # ---------------------------------------------------------------------------
 
 
+def _creator_by_channel() -> dict[str, dict[str, Any]]:
+    """Match live source URLs to saved creators, so each stream can show its real logo."""
+    by_url: dict[str, dict[str, Any]] = {}
+    for creator in creators.all_creators():
+        urls = list((creator.get("channels") or {}).values())
+        if creator.get("channel"):
+            urls.append(creator["channel"])
+        for raw in urls:
+            key = live_mod.normalize(str(raw)) if raw else ""
+            if key:
+                by_url.setdefault(key, creator)
+    return by_url
+
+
 @router.get("/streams")
 def list_live_streams() -> list[dict[str, Any]]:
     uid = _require_uid()
@@ -514,6 +529,22 @@ def list_live_streams() -> list[dict[str, Any]]:
     known_urls = {
         live_mod.normalize(r["source_url"]) for r in results if r.get("source_url")
     }
+    by_channel = _creator_by_channel()
+
+    def attach_creator(
+        stream: dict[str, Any], creator_obj: dict[str, Any] | None
+    ) -> None:
+        if not creator_obj:
+            return
+        stream["creator_id"] = creator_obj.get("id")
+        if profiles.needs_refresh(creator_obj):
+            profiles.refresh(str(creator_obj["id"]))
+
+    for row in results:
+        attach_creator(
+            row,
+            by_channel.get(live_mod.normalize(str(row.get("source_url") or ""))),
+        )
 
     # Include active sessions started from Discover (Live now) or Creators
     for session in live_mod.active_mine():
@@ -526,6 +557,8 @@ def list_live_streams() -> list[dict[str, Any]]:
             continue
 
         creator_obj = creators.get(str(job.get("creator") or "")) or {}
+        if creator_obj and profiles.needs_refresh(creator_obj):
+            profiles.refresh(str(creator_obj["id"]))
         hls_url = ""
         try:
             hls_url, _ = _resolve_manifest_url(norm_src)
@@ -542,6 +575,7 @@ def list_live_streams() -> list[dict[str, Any]]:
                 "source_url": norm_src,
                 "hls_url": hls_url,
                 "title": str(src.get("name") or job.get("name") or "Live Recording"),
+                "creator_id": creator_obj.get("id"),
                 "creator_name": str(
                     creator_obj.get("name") or src.get("name") or "Creator"
                 ),
@@ -612,6 +646,16 @@ def connect_live_stream(payload: ConnectLiveStreamRequest) -> dict[str, Any]:
     except (OSError, RuntimeError, ValueError) as exc:
         # Stream metadata row is saved; playback & proxy remain available even if recorder start is deferred
         log.debug("Failed to start live session for %s: %s", stream_id, exc)
+
+    creator_obj = (
+        creators.get(payload.creator_id)
+        if payload.creator_id
+        else _creator_by_channel().get(normalized_url)
+    )
+    if creator_obj:
+        record["creator_id"] = creator_obj.get("id")
+        if profiles.needs_refresh(creator_obj):
+            profiles.refresh(str(creator_obj["id"]))
 
     return record
 

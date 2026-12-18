@@ -321,9 +321,7 @@ def clear_job_stages(jid: str, stage: str | None = None) -> dict[str, Any]:
 def link_preview(request: Request, url: str = "") -> Any:
     url = url.strip()[:500]
     if not media.site_allowed(url):
-        raise HTTPException(
-            400, "Paste a full link to a YouTube, Twitch or Kick video."
-        )
+        raise HTTPException(400, "Paste a full link to a supported video.")
     me_user = _me(request)
     if not me_user:
         raise HTTPException(401, "Please sign in.")

@@ -63,6 +63,13 @@ function mockSettings(
       case "/api/system/update":
         updated = options?.method === "POST";
         return { ok: updated, updated, restart_required: updated };
+      case "/api/site-cookies":
+        return {
+          site: "youtube",
+          saved: false,
+          updated: 0,
+          ...(options?.method === "PUT" ? { saved: true } : {}),
+        };
       default:
         throw new Error(`Unexpected request: ${path}`);
     }
