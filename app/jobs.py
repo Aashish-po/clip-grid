@@ -998,12 +998,24 @@ def render_one(
     if began is not None:
         began[clip["id"]] = time.monotonic()
     # Governor: never render while the machine (or GPU) is hot. Wait a few seconds between checks so a
-    # short spike does not hold things up, but a sustained one does.
+    # short spike does not hold things up, but a sustained one does. The wait is bounded: a machine that
+    # stays busy must not leave a video hanging at "Finishing the clips" forever.
+    waiting_since = time.monotonic()
     while load.gpu_busy() or load.busy():
         if clip.get("status") == "error":
             return
         clip["status"] = "queued"
         save(job)
+        if began is not None:
+            # waiting for the machine is not clip work
+            began[clip["id"]] = time.monotonic()
+        if time.monotonic() - waiting_since >= BUSY_WAIT_MINUTES * 60:
+            logger.info(
+                "Machine still busy after %g minutes; rendering %s anyway",
+                BUSY_WAIT_MINUTES,
+                clip["id"],
+            )
+            break
         time.sleep(5)
     d = Path(job["dir"])
     try:
@@ -1131,12 +1143,15 @@ def _caption_words(
 CLIP_MINUTES = float(
     config.env("CLIPGRID_CLIP_MINUTES", "15")
 )  # the longest one clip may take to make
+BUSY_WAIT_MINUTES = float(
+    config.env("CLIPGRID_BUSY_WAIT_MINUTES", "2")
+)  # after this, a busy machine must not hold clips forever
 
 
 def _wait_for_clips(
     job: dict[str, Any], futures: Any, began: dict[Any, Any], workers: int
 ) -> None:
-    """Bound preparation and active rendering; slot waiting has its own deadline."""
+    """Bound preparation and active rendering; waiting for a slot or for the machine does not count."""
     left = list(futures)
     abandoned: list[Future[None]] = []
     late = "This clip took too long and was stopped. Open it and press Save and re-make to try again."

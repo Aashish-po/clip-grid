@@ -828,6 +828,43 @@ class IngestionTests(unittest.TestCase):
             self.assertTrue(slots.acquire(blocking=False))
             slots.release()
 
+    def test_waiting_for_the_machine_does_not_count_as_clip_time(self) -> None:
+        from app import jobs
+
+        class Clock(dict[str, float]):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stamps: list[float] = []
+
+            def __setitem__(self, key: str, value: float) -> None:
+                self.stamps.append(value)
+                super().__setitem__(key, value)
+
+        began = Clock()
+        clip = {"id": "clip", "start": 1, "end": 3, "captions": False}
+        job = {
+            "id": "job",
+            "creator": None,
+            "dir": ".",
+            "source_path": "source.mp4",
+            "duration": 10,
+            "width": 640,
+            "height": 360,
+        }
+        with (
+            patch.object(load, "busy", side_effect=[True, True, False]),
+            patch.object(load, "gpu_busy", return_value=False),
+            patch.object(jobs, "save"),
+            patch.object(
+                render, "render_clip", side_effect=RuntimeError("encode failed")
+            ),
+        ):
+            jobs.render_one(job, clip, [], began)
+        self.assertEqual(clip["status"], "error")
+        self.assertEqual(clip["error"], "encode failed")
+        # once when work starts, once per wait for the machine, once again for the encode itself
+        self.assertGreaterEqual(len(began.stamps), 4)
+
     def setUp(self) -> None:
         from app import jobs
 

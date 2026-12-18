@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -31,6 +32,15 @@ _FFMPEG_READ_TIMEOUT = "20000000"
 # Abort downloads that stop making meaningful progress instead of holding a slot forever.
 DOWNLOAD_STALL_SECONDS = 45.0
 _STALL_MIN_BYTES = 1024.0
+
+# YouTube's media CDN rejects plain requests and Range requests larger than a
+# few MiB. ffmpeg (yt-dlp's external downloader) sends neither, so long videos
+# used to stall at "Finishing the clips" forever. Fetch in small bounded ranges.
+_RANGE_CHUNK = 4 * 1024 * 1024
+_RANGE_TIMEOUT = 30.0
+_RANGE_RETRIES = 3
+_CACHE_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_CACHE_GUARD = threading.Lock()
 
 # Pause YouTube downloads temporarily if the server hits bot verification ("sign in to confirm").
 YT_PAUSE = 600
@@ -209,6 +219,183 @@ def _biggest(job_dir: Path, stem: str) -> Path:
     if not files:
         raise RuntimeError("Download finished but no file was produced.")
     return files[0]
+
+
+def _range_total(client: Any, url: str, headers: Mapping[str, str]) -> int:
+    """Ask the server for the full object size with a tiny bounded range."""
+    r = client.head(
+        url,
+        headers={**headers, "Range": "bytes=0-0"},
+        timeout=_RANGE_TIMEOUT,
+    )
+    cr = r.headers.get("Content-Range", "")
+    if r.status_code in (200, 206) and "/" in cr:
+        try:
+            return int(cr.rsplit("/", 1)[1])
+        except ValueError:
+            pass
+    raise RuntimeError("Could not find the size of the video stream.")
+
+
+def _range_fetch(
+    client: Any,
+    url: str,
+    headers: Mapping[str, str],
+    dest: Path,
+    total: int,
+    on_bytes: Callable[[int, int], Any] | None = None,
+) -> Path:
+    """Download a whole stream in bounded ranges, retrying each chunk on its own."""
+    from yt_dlp.utils import DownloadError
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    with part.open("wb") as out:
+        pos = 0
+        while pos < total:
+            stop = min(pos + _RANGE_CHUNK - 1, total - 1)
+            want = stop - pos + 1
+            for attempt in range(_RANGE_RETRIES):
+                try:
+                    r = client.get(
+                        url,
+                        headers={**headers, "Range": f"bytes={pos}-{stop}"},
+                        timeout=_RANGE_TIMEOUT,
+                    )
+                    if r.status_code == 403:
+                        raise DownloadError(
+                            "unable to download video data: HTTP Error 403"
+                        )
+                    r.raise_for_status()
+                    if r.status_code != 206 or len(r.content) != want:
+                        raise RuntimeError(
+                            f"Range {pos}-{stop}: HTTP {r.status_code}, "
+                            f"{len(r.content)}/{want} bytes returned"
+                        )
+                    out.write(r.content)
+                    break
+                except Exception:
+                    if attempt == _RANGE_RETRIES - 1:
+                        raise
+                    time.sleep(1 + attempt)
+            pos = stop + 1
+            if on_bytes:
+                on_bytes(pos, total)
+    part.replace(dest)
+    return dest
+
+
+class _RangeUnsupported(RuntimeError):
+    """The selected format cannot be fetched with plain HTTP range requests."""
+
+
+def _cache_lock(key: tuple[str, str]) -> threading.Lock:
+    with _CACHE_GUARD:
+        return _CACHE_LOCKS.setdefault(key, threading.Lock())
+
+
+def _youtube_fetch(
+    ydl: Any,
+    url: str,
+    job_dir: Path,
+    stem: str,
+    opts: Mapping[str, Any],
+    section: tuple[float, float] | None,
+) -> Path:
+    """Fetch YouTube streams with bounded ranges, then mux/cut locally.
+
+    yt-dlp delegates network reads to ffmpeg, which YouTube's CDN now refuses
+    (403) or leaves hanging. Plain HTTP Range requests work; each stream is
+    cached in the job folder so several clips from one video share one download.
+    """
+    raw = ydl.extract_info(url, download=False)
+    formats = raw.get("requested_formats") or [raw]
+    streams = [
+        f
+        for f in formats
+        if str(f.get("url") or "").startswith(("http://", "https://"))
+    ]
+    if not streams:
+        raise _RangeUnsupported("No directly downloadable HTTP stream.")
+    base_headers = raw.get("http_headers") or {}
+    hooks = list(opts.get("progress_hooks") or [])
+
+    def progress(key: str, done: int, total: int, finished: bool = False) -> None:
+        for hook in hooks:
+            hook(
+                {
+                    "status": "finished" if finished else "downloading",
+                    "tmpfilename": key,
+                    "downloaded_bytes": done,
+                    "total_bytes": total,
+                }
+            )
+
+    cached: list[Path] = []
+    with httpx.Client(timeout=_RANGE_TIMEOUT, follow_redirects=True) as client:
+        for fmt in streams:
+            fid = str(fmt.get("format_id") or len(cached))
+            video = fmt.get("vcodec") != "none"
+            suffix = ".mp4" if video else ".m4a"
+            cache = job_dir / f".ytcache_{fid}{suffix}"
+            headers = fmt.get("http_headers") or base_headers
+            total = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+            if not total:
+                total = _range_total(client, str(fmt["url"]), headers)
+            with _cache_lock((str(job_dir), fid)):
+                if not cache.is_file() or cache.stat().st_size < total:
+                    _range_fetch(
+                        client,
+                        str(fmt["url"]),
+                        headers,
+                        cache,
+                        total,
+                        functools.partial(progress, fid),
+                    )
+                progress(fid, total, total, finished=True)
+            cached.append(cache)
+
+    final = job_dir / f"{stem}.mp4"
+    cmd: list[str] = ["ffmpeg", "-y", "-loglevel", "error"]
+    for path in cached:
+        if section:
+            cmd += ["-ss", f"{max(0.0, section[0]):.2f}"]
+        cmd += ["-i", str(path)]
+    if section:
+        cmd += ["-t", f"{max(0.1, section[1] - section[0]):.2f}"]
+    cmd += ["-c", "copy"]
+    if len(cached) > 1:
+        cmd += ["-map", "0:v:0", "-map", "1:a:0"]
+    cmd += [str(final)]
+    result = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        creationflags=NO_WINDOW,
+        timeout=3600,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {result.stderr[-1000:]}")
+    return final
+
+
+def _do_download(
+    ydl: Any,
+    url: str,
+    job_dir: Path,
+    stem: str,
+    opts: Mapping[str, Any],
+    section: tuple[float, float] | None,
+) -> None:
+    """Use bounded ranges for YouTube; leave every other site on yt-dlp."""
+    if is_youtube(url):
+        try:
+            _youtube_fetch(ydl, url, job_dir, stem, opts, section)
+            return
+        except _RangeUnsupported:
+            pass
+    ydl.download([url])
 
 
 def info(url: str) -> dict[str, Any]:
@@ -607,7 +794,7 @@ def _download_stream(
             _youtube_guard(url),
             _ydl(opts) as ydl,
         ):
-            ydl.download([url])
+            _do_download(ydl, url, job_dir, stem, opts, section)
     except DownloadError as exc:
         if not denied(exc):
             raise
@@ -630,7 +817,7 @@ def _download_stream(
                 _youtube_guard(url),
                 _ydl(retry_opts) as ydl,
             ):
-                ydl.download([url])
+                _do_download(ydl, url, job_dir, stem, retry_opts, section)
         except DownloadError as retry_error:
             if not denied(retry_error):
                 raise
