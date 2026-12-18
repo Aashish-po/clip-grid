@@ -27,7 +27,7 @@ try:
 
     _psutil = _psutil_mod
 except ImportError:
-    pass
+    logger.debug("Optional dependency 'psutil' is unavailable; using built-in load probes.")
 
 _pynvml: Any = None
 try:
@@ -35,7 +35,7 @@ try:
 
     _pynvml = _pynvml_mod
 except ImportError:
-    pass
+    logger.debug("Optional dependency 'pynvml' is unavailable; GPU load via NVML disabled.")
 
 
 def _percent(primary: str, documented: str, default: float) -> float:
