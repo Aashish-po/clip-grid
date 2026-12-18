@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import threading
@@ -178,7 +179,8 @@ def avatar_path(cid: str, platform: str) -> Path:
 
 
 def _creator_dir(creators_root: Path, cid: str) -> Path:
-    if not _CREATOR_ID_RE.fullmatch(cid or "") or cid in (".", ".."):
+    cid = os.path.basename(cid or "")
+    if not _CREATOR_ID_RE.fullmatch(cid) or cid in (".", ".."):
         raise ValueError("Invalid creator ID.")
     root = creators_root.resolve()
     cdir = (root / cid).resolve()
@@ -188,7 +190,8 @@ def _creator_dir(creators_root: Path, cid: str) -> Path:
 
 
 def _creator_artifact_path(creators_root: Path, cid: str, filename: str) -> Path:
-    if not _CREATOR_FILE_RE.fullmatch(filename or "") or filename in (".", ".."):
+    filename = os.path.basename(filename or "")
+    if not _CREATOR_FILE_RE.fullmatch(filename) or filename in (".", ".."):
         raise ValueError("Invalid creator file name.")
     cdir = _creator_dir(creators_root, cid)
     artifact = (cdir / filename).resolve()

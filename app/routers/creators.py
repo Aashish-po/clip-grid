@@ -7,6 +7,7 @@ how much publishing control the creator delegates.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -364,6 +365,7 @@ def get_creator(cid: str) -> Any:
 
 @router.get("/creators/{cid}/avatar")
 def creator_avatar(cid: str) -> Response:
+    cid = os.path.basename(cid or "")
     creator = creators.get(cid)
     if not creator:
         raise HTTPException(404, "No such creator")
