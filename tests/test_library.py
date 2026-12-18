@@ -236,9 +236,7 @@ def test_library_delete_respects_active_delivery_guard(
     monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0003": job}})
     from app import posting
 
-    monkeypatch.setattr(
-        posting, "cancel_clip_deliveries", lambda *_: False
-    )
+    monkeypatch.setattr(posting, "cancel_clip_deliveries", lambda *_: False)
 
     response = page_client.delete("/api/library/job-0003/clip-one")
     assert response.status_code == 409
