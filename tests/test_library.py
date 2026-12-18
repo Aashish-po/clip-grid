@@ -234,10 +234,10 @@ def test_library_delete_respects_active_delivery_guard(
     owner = auth.local_user()
     monkeypatch.setattr(jobs, "_jobs", {"job-0003": job})
     monkeypatch.setattr(jobs, "_by_user", {owner.id: {"job-0003": job}})
-    from app.routers import library as library_router
+    from app import posting
 
     monkeypatch.setattr(
-        library_router.posting, "cancel_clip_deliveries", lambda *_: False
+        posting, "cancel_clip_deliveries", lambda *_: False
     )
 
     response = page_client.delete("/api/library/job-0003/clip-one")
