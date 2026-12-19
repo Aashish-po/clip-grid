@@ -15942,14 +15942,11 @@ function En(e, t) {
     f = _.useRef(null);
   (_.useEffect(() => {
     if ((e === `render` && o(!0), e === `viewport`)) {
-      let e = new IntersectionObserver(
-        (e) => {
-          e.forEach((e) => {
-            o(e.isIntersecting);
-          });
-        },
-        { threshold: 0.5 },
-      );
+      let e = new IntersectionObserver((e) => {
+        e.forEach((e) => {
+          o(e.isIntersecting);
+        });
+      });
       return (
         f.current && e.observe(f.current),
         () => {
