@@ -15,4 +15,4 @@ soundfile==0.14.0
 SQLAlchemy==2.1.9
 uvicorn==0.56.0
 websockets==13.1
-yt-dlp==2026.12.6
+yt-dlp==2026.12.12
