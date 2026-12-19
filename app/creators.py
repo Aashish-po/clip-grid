@@ -65,7 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "template": "bounce",
     "look": copy.deepcopy(templates.DEFAULT_LOOK),
 }  # the language this creator speaks: picks the speech model, for live recordings too
-PLATFORMS = ("youtube", "twitch", "kick")
+PLATFORMS = ("youtube", "twitch", "kick", "tiktok")
 
 
 def clean_hook(v: Any) -> str:
@@ -98,6 +98,8 @@ def platform_key(url: str) -> str:
         if "twitch" in h
         else "kick"
         if "kick" in h
+        else "tiktok"
+        if "tiktok" in h
         else ""
     )
 

@@ -75,12 +75,18 @@ YOUTUBE_DOWN = "YouTube isn't answering right now. Try again in a minute."
 # What to ask YouTube for. It has no "browse everything live" list, so each tab searches with the live
 # filter and keeps only rows YouTube marks LIVE NOW.
 YOUTUBE_TERMS = {"gaming": "gaming", "all": "live now"}
+TIKTOK_API = "/api/search/live/full/"
+TIKTOK_DOWN = "TikTok isn't answering right now. Try again in a minute."
+TIKTOK_TERMS = {"gaming": "gaming", "all": "live"}
 BOTH_DOWN = "Twitch and YouTube aren't answering right now. Try again in a minute."
+ALL_DOWN = (
+    "Twitch, YouTube and TikTok aren't answering right now. Try again in a minute."
+)
 
 IMAGE_WIDTHS = (160, 320, 640, 1280)
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp", "image/gif")
 # i.ytimg.com carries YouTube video thumbnails; yt3 hosts are already in profiles.PIC_HOSTS for avatars.
-IMG_HOSTS = profiles.PIC_HOSTS + ("crusercontent.com", "i.ytimg.com")
+IMG_HOSTS = ("crusercontent.com", "i.ytimg.com")
 MAX_IMAGE = profiles.MAX_PIC  # 600 KB: the same ceiling profiles.py uses for avatars
 LRU_SIZE = 600  # a campaigns page asks for 30-200 pictures at once
 
@@ -306,7 +312,7 @@ def _image_opener() -> urllib.request.OpenerDirector:
 
 def _host_ok(host: str) -> bool:
     name = (host or "").lower().strip(".")
-    return name in IMG_HOSTS
+    return profiles.pic_host_ok(name) or name in IMG_HOSTS
 
 
 def image_url(url: str, width: int) -> str:
@@ -866,6 +872,166 @@ def _youtube_rows(lang: str, gaming: bool) -> list[dict[str, Any]]:
     return kept[:MAX_YOUTUBE]
 
 
+# ------------------------------------------------------------------ tiktok
+
+MAX_TIKTOK = 8
+
+
+def _tt_url(value: Any) -> str:
+    """An https address from TikTok's payload, or "" when it is not one we can hand to a player."""
+    url = str(value or "").strip()
+    if not url or len(url) > 1500:
+        return ""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        return ""
+    return url
+
+
+def _tt_hls(raw: Mapping[str, Any]) -> str:
+    """The room's HLS address, preferring the highest quality TikTok publishes."""
+    stream = raw.get("stream_url")
+    stream = stream if isinstance(stream, Mapping) else {}
+    sdk = stream.get("live_core_sdk_data")
+    pull = (sdk if isinstance(sdk, Mapping) else {}).get("pull_data")
+    stream_data = (pull if isinstance(pull, Mapping) else {}).get("stream_data")
+    if isinstance(stream_data, str):
+        try:
+            parsed = json.loads(stream_data)
+        except ValueError:
+            parsed = {}
+        data = (parsed if isinstance(parsed, Mapping) else {}).get("data")
+        data = data if isinstance(data, Mapping) else {}
+        for quality in ("origin", "uhd", "hd", "sd", "ld"):
+            main = (data.get(quality) or {}).get("main")
+            hls = _tt_url((main if isinstance(main, Mapping) else {}).get("hls"))
+            if hls:
+                return hls
+    return _tt_url(stream.get("hls_pull_url"))
+
+
+def _tt_row(item: Mapping[str, Any], lang: str) -> dict[str, Any] | None:
+    """One Live now card from a TikTok live search result, or None when it is not usable."""
+    info = item.get("live_info")
+    info = info if isinstance(info, Mapping) else {}
+    raw_data = info.get("raw_data")
+    if isinstance(raw_data, str):
+        try:
+            raw = json.loads(raw_data)
+        except ValueError:
+            return None
+    else:
+        raw = raw_data
+    raw = raw if isinstance(raw, Mapping) else {}
+    room = str(raw.get("id_str") or raw.get("id") or "")
+    if not room.isdigit() or not 5 <= len(room) <= 25:
+        return None
+    if _number(raw.get("status")) != 2:
+        return None
+    owner = raw.get("owner")
+    owner = owner if isinstance(owner, Mapping) else {}
+    handle = str(owner.get("display_id") or owner.get("unique_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.]{1,50}", handle):
+        return None
+    tags = raw.get("game_tag")
+    game = ""
+    if isinstance(tags, list):
+        first = tags[0] if tags else None
+        game = str((first if isinstance(first, Mapping) else {}).get("show_name") or "")
+    category = raw.get("hashtag")
+    if not game and isinstance(category, Mapping):
+        game = str(category.get("title") or "")
+    cover = raw.get("cover")
+    covers = (cover if isinstance(cover, Mapping) else {}).get("url_list")
+    thumb = _tt_url(covers[0]) if isinstance(covers, list) and covers else ""
+    avatar = owner.get("avatar_thumb")
+    avatars = (avatar if isinstance(avatar, Mapping) else {}).get("url_list")
+    pic = _tt_url(avatars[0]) if isinstance(avatars, list) and avatars else ""
+    follow = owner.get("follow_info")
+    followers = _number(
+        (follow if isinstance(follow, Mapping) else {}).get("follower_count")
+    )
+    return {
+        "key": "tiktok:" + room,
+        "name": (" ".join(str(owner.get("nickname") or handle).split())[:80] or handle),
+        "platform": "tiktok",
+        "channels": {"tiktok": f"https://www.tiktok.com/@{handle}/live"},
+        "viewers": _number(raw.get("user_count")),
+        "title": " ".join(str(raw.get("title") or "").split())[:160],
+        "game": " ".join(game.split())[:60],
+        "lang": ("en" if lang == "any" else lang)[:8],
+        "thumb": image_url(thumb, 640),
+        "pic": image_url(pic, 160),
+        "followers": followers,
+        "gated": bool(raw.get("age_restricted")),
+        "hls": _tt_hls(raw),
+    }
+
+
+def _tiktok_list(term: str, lang: str) -> list[dict[str, Any]]:
+    """TikTok's own live search, the public JSON the live page calls from a logged-out browser."""
+    fixture = _fixture_text("tiktok.json", TIKTOK_DOWN)
+    if fixture is not None:
+        try:
+            payload: Mapping[str, Any] = json.loads(fixture)
+        except ValueError as e:
+            raise Unavailable(TIKTOK_DOWN) from e
+    else:
+        params = {
+            "aid": "1988",
+            "app_name": "tiktok_web",
+            "device_platform": "web_pc",
+            "app_language": "en-US",
+            "browser_language": "en-US",
+            "browser_name": "Mozilla",
+            "browser_online": "true",
+            "browser_platform": "Win32",
+            "browser_version": profiles.UA["User-Agent"].split("Mozilla/", 1)[-1],
+            "channel": "tiktok_web",
+            "cookie_enabled": "true",
+            "focus_state": "true",
+            "history_len": "2",
+            "is_fullscreen": "false",
+            "is_page_visible": "true",
+            "os": "windows",
+            "region": "US",
+            "screen_height": "1080",
+            "screen_width": "1920",
+            "tz_name": "UTC",
+            "user_is_login": "false",
+            "keyword": term,
+            "count": "30",
+            "offset": "0",
+        }
+        payload = profiles.tiktok_json(TIKTOK_API, params)
+    data = payload.get("data")
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in data if isinstance(data, list) else []:
+        row = _tt_row(item, lang) if isinstance(item, Mapping) else None
+        if row is None or row["key"] in seen:
+            continue
+        seen.add(row["key"])
+        rows.append(row)
+    if not rows:
+        raise Unavailable(TIKTOK_DOWN)
+    _remember(rows)  # search should find these too
+    rows.sort(key=lambda row: row["viewers"], reverse=True)
+    return rows[:MAX_TIKTOK]
+
+
+def _tiktok_rows(lang: str, gaming: bool) -> list[dict[str, Any]]:
+    return _tiktok_list(TIKTOK_TERMS["gaming" if gaming else "all"], lang)
+
+
 def _kick_rows(lang: str) -> list[dict[str, Any]]:
     """Kick has no public browse list. Show the Kick channels this person already tracks, which are the
     ones they can actually clip."""
@@ -938,10 +1104,10 @@ def _platform_rows(
 
 
 def top_live(lang: str = "en", kind: str = "all") -> dict[str, Any]:
-    """Live channels from Twitch and YouTube, plus the person's own live Kick channels.
+    """Live channels from Twitch, YouTube and TikTok, plus the person's own live Kick channels.
 
-    Twitch and YouTube are fetched separately. One being down leaves the other's streams on the page, with
-    a sentence in `notes` about the quiet one; only both being down raises.
+    Each platform is fetched separately. One being down leaves the others' streams on the page, with
+    a sentence in `notes` about the quiet one; only all being down raises.
     """
     lang, kind = _language(lang), _kind(kind)
     gaming = kind == "gaming"
@@ -953,16 +1119,19 @@ def top_live(lang: str = "en", kind: str = "all") -> dict[str, Any]:
     youtube = _platform_rows(
         YOUTUBE_DOWN, f"yt:{lang}:{kind}", lambda: _youtube_rows(lang, gaming), notes
     )
-    if not twitch and not youtube:
+    tiktok = _platform_rows(
+        TIKTOK_DOWN, f"tt:{lang}:{kind}", lambda: _tiktok_rows(lang, gaming), notes
+    )
+    if not (twitch or youtube or tiktok):
         raise Unavailable(
-            BOTH_DOWN if len(notes) > 1 else (notes[0] if notes else TWITCH_DOWN)
+            ALL_DOWN if len(notes) > 1 else (notes[0] if notes else TWITCH_DOWN)
         )
 
     kick = _kick_rows(lang)
     if gaming:
         kick = [r for r in kick if _is_game(r["game"])]
-    # Interleave so the page is not a block of Twitch followed by a block of YouTube.
-    streams = _mixed(twitch, youtube) + kick
+    # Interleave so the page is not a block of Twitch followed by a block of YouTube, then TikTok.
+    streams = _mixed(twitch, youtube) + tiktok + kick
     return {
         "streams": streams[: MAX_ROWS + MAX_YOUTUBE],
         "langs": LANG_LABELS,

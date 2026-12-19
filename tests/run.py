@@ -474,6 +474,11 @@ def main() -> int:
             ["tests/test_usage.py"],
             "local",
         ),
+        (
+            "editing the master transcript marks clips and previews captions",
+            ["tests/test_transcript_edit.py", BASE],
+            "local",
+        ),
     ]
 
     listed = {

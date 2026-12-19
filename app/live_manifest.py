@@ -18,6 +18,7 @@ def _detect_platform(url: str) -> str:
         ("youtu.be", "youtube"),
         ("twitch.tv", "twitch"),
         ("kick.com", "kick"),
+        ("tiktok.com", "tiktok"),
     ):
         if host == domain or host.endswith("." + domain):
             return platform
