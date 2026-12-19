@@ -28,6 +28,7 @@ interface CapLook {
   y: number;
   bg: boolean;
   bgc: string;
+  platform_y?: Partial<Record<"tiktok" | "reels" | "shorts", number>>;
 }
 
 interface HookLook {
@@ -333,6 +334,8 @@ interface PreviewProps {
   cover?: string;
   words: string;
   aspectRatio?: "9:16" | "1:1" | "16:9" | "4:5";
+  safePreset?: SafeZonePreset;
+  onSafePreset?: (preset: SafeZonePreset) => void;
 }
 
 function aspectRatioClass(ratio?: "9:16" | "1:1" | "16:9" | "4:5"): string {
@@ -350,16 +353,96 @@ function aspectRatioClass(ratio?: "9:16" | "1:1" | "16:9" | "4:5"): string {
   }
 }
 
+// Where TikTok, Reels and Shorts draw their own UI over a 9:16 video:
+// status bar on top, action rail on the right, caption and nav on the bottom.
+// maxSafeY: the lowest caption Y that stays clear of the bottom stack.
+type SafeZonePreset = "off" | "combined" | "tiktok" | "reels" | "shorts";
+
+interface SafeZoneInsets {
+  label: string;
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  maxSafeY: number;
+}
+
+const SAFE_ZONE_PRESETS: Record<Exclude<SafeZonePreset, "off">, SafeZoneInsets> =
+  {
+    combined: { label: "All (Safe)", top: 11, right: 14, bottom: 25, left: 6, maxSafeY: 75 },
+    tiktok: { label: "TikTok", top: 10, right: 14, bottom: 25, left: 5, maxSafeY: 75 },
+    reels: { label: "Reels", top: 11, right: 14, bottom: 20, left: 5, maxSafeY: 80 },
+    shorts: { label: "Shorts", top: 9, right: 13, bottom: 15, left: 5, maxSafeY: 85 },
+  };
+
+function SafeZones({
+  preset,
+  captionY,
+}: {
+  preset: Exclude<SafeZonePreset, "off">;
+  captionY: number;
+}) {
+  const z = SAFE_ZONE_PRESETS[preset];
+  const isClipped = captionY > z.maxSafeY;
+  const band = "absolute border-dashed border-red-500/60 bg-red-500/15";
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="safe-zones-overlay"
+      data-preset={preset}
+      className="pointer-events-none absolute inset-0 select-none"
+    >
+      <div
+        className={`${band} inset-x-0 top-0 border-b`}
+        style={{ height: `${z.top}%` }}
+      />
+      <div
+        className={`${band} inset-x-0 bottom-0 flex items-start justify-center border-t pt-1.5`}
+        style={{ height: `${z.bottom}%` }}
+      >
+        <span className="rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-red-200">
+          {z.label} UI dead zone (keep Y ≤ {z.maxSafeY}%)
+        </span>
+      </div>
+      <div
+        className={`${band} left-0 border-r`}
+        style={{ top: `${z.top}%`, bottom: `${z.bottom}%`, width: `${z.left}%` }}
+      />
+      <div
+        className={`${band} right-0 border-l`}
+        style={{ top: `${z.top}%`, bottom: `${z.bottom}%`, width: `${z.right}%` }}
+      />
+      {isClipped && (
+        <div className="absolute inset-x-0 top-11 flex justify-center">
+          <span className="rounded bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-black shadow">
+            Caption Y ({captionY}%) overlaps {z.label} bottom UI
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ClipPreview({
   look,
   cover,
   words,
   aspectRatio = "9:16",
+  safePreset,
+  onSafePreset,
 }: PreviewProps) {
   const geo = geometryFor(look.look.layout);
   const shown = previewWords(words, look.look.cap.per, look.look.cap.upper);
   const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
   const capSize = `${((look.look.cap.size * 0.78) / FRAME_W) * 100}cqw`;
+  const [localPreset, setLocalPreset] = useState<SafeZonePreset>("off");
+  const safeZonePreset = safePreset ?? localPreset;
+  const setSafeZonePreset = (next: SafeZonePreset) =>
+    onSafePreset ? onSafePreset(next) : setLocalPreset(next);
+  const capY =
+    safeZonePreset !== "off" && safeZonePreset !== "combined"
+      ? (look.look.cap.platform_y?.[safeZonePreset] ?? look.look.cap.y)
+      : look.look.cap.y;
 
   return (
     <div
@@ -390,6 +473,55 @@ function ClipPreview({
           </div>
         )}
       </div>
+      {safeZonePreset !== "off" && (
+        <SafeZones
+          preset={safeZonePreset}
+          captionY={capY}
+        />
+      )}
+      <div className="absolute top-1 left-1 z-20 flex items-center gap-1 rounded-md border border-white/10 bg-black/75 p-1 backdrop-blur-sm">
+        <button
+          type="button"
+          aria-pressed={safeZonePreset !== "off"}
+          onClick={() =>
+            setSafeZonePreset(safeZonePreset === "off" ? "combined" : "off")
+          }
+          className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+            safeZonePreset !== "off"
+              ? "bg-[#FF6B00] text-white"
+              : "text-zinc-300 hover:text-white"
+          }`}
+        >
+          {safeZonePreset === "off" ? "Show UI zones" : "Hide UI zones"}
+        </button>
+        {safeZonePreset !== "off" && (
+          <div
+            role="group"
+            aria-label="Safe zone platform"
+            className="flex items-center gap-0.5 border-l border-white/15 pl-1"
+          >
+            {(
+              Object.keys(SAFE_ZONE_PRESETS) as Array<
+                Exclude<SafeZonePreset, "off">
+              >
+            ).map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={safeZonePreset === key}
+                onClick={() => setSafeZonePreset(key)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  safeZonePreset === key
+                    ? "bg-white/20 text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                {SAFE_ZONE_PRESETS[key].label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {look.look.hook.show && look.hook.trim() && (
         <div
           className="absolute left-1/2 w-[86%] -translate-x-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-center leading-tight font-extrabold wrap-break-word"
@@ -410,7 +542,7 @@ function ClipPreview({
         <div
           className="absolute left-1/2 w-[92%] -translate-x-1/2 -translate-y-1/2 text-center leading-none font-extrabold"
           style={{
-            top: `${look.look.cap.y}%`,
+            top: `${capY}%`,
             fontFamily: `"pcf ${look.look.cap.font}", system-ui, sans-serif`,
             fontSize: capSize,
             color: `#${look.look.cap.color}`,
@@ -553,6 +685,7 @@ interface StyleLibraryProps {
   onChange: (payload: TemplatePayload) => void;
   onDirtyChange?: (dirty: boolean) => void;
   clipLook: ClipLook["look"] | null;
+  safePreset: SafeZonePreset;
   onApply: (template: StyleTemplate) => void;
 }
 
@@ -563,6 +696,7 @@ function StyleLibrary({
   onReload,
   onChange,
   clipLook,
+  safePreset,
   onApply,
   onDirtyChange,
 }: StyleLibraryProps) {
@@ -574,6 +708,10 @@ function StyleLibrary({
   const [look, setLook] = useState(() =>
     structuredClone(initial?.look || defaultLook().look),
   );
+  const activeSafe =
+    SAFE_ZONE_PRESETS[safePreset === "off" ? "combined" : safePreset];
+  const outOfSafe =
+    look.cap.y > activeSafe.maxSafeY || look.cap.y < activeSafe.top;
   const [baseline, setBaseline] = useState(() => ({
     name: initial?.name || "",
     look: structuredClone(initial?.look || defaultLook().look),
@@ -970,6 +1108,115 @@ function StyleLibrary({
                     Uppercase captions
                   </label>
                 </div>
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-fg-muted">
+                      Caption Y {look.cap.y}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLook({
+                          ...look,
+                          cap: {
+                            ...look.cap,
+                            y: Math.round(
+                              Math.min(activeSafe.maxSafeY, Math.max(activeSafe.top, look.cap.y)),
+                            ),
+                          },
+                        })
+                      }
+                      disabled={!outOfSafe}
+                      title={`Keep captions inside ${activeSafe.label} UI (${activeSafe.top}%-${activeSafe.maxSafeY}%)`}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                        outOfSafe
+                          ? "bg-[#FF6B00] text-white hover:bg-[#ff7e1f]"
+                          : "cursor-default border border-white/10 bg-white/5 text-zinc-500"
+                      }`}
+                    >
+                      {outOfSafe
+                        ? `Snap into ${activeSafe.label} (max ${activeSafe.maxSafeY}%)`
+                        : "In safe zone"}
+                    </button>
+                  </div>
+                  <input
+                    id="caption-y"
+                    aria-label="Caption Y"
+                    type="range"
+                    min={5}
+                    max={95}
+                    value={look.cap.y}
+                    className="w-full accent-[#FF6B00]"
+                    onChange={(event) =>
+                      setLook({
+                        ...look,
+                        cap: { ...look.cap, y: Number(event.target.value) },
+                      })
+                    }
+                  />
+                  <details>
+                    <summary className="cursor-pointer text-xs text-fg-muted">
+                      Per-platform Y overrides
+                    </summary>
+                    <div className="mt-2 space-y-1.5">
+                      {(["tiktok", "reels", "shorts"] as const).map((p) => {
+                        const set = look.cap.platform_y?.[p];
+                        return (
+                          <label key={p} className="flex items-center gap-2 text-xs capitalize">
+                            <input
+                              type="checkbox"
+                              aria-label={`Custom Y for ${p}`}
+                              checked={set !== undefined}
+                              onChange={(event) =>
+                                setLook({
+                                  ...look,
+                                  cap: {
+                                    ...look.cap,
+                                    platform_y: event.target.checked
+                                      ? {
+                                          ...look.cap.platform_y,
+                                          [p]: SAFE_ZONE_PRESETS[p].maxSafeY,
+                                        }
+                                      : Object.fromEntries(
+                                          Object.entries(look.cap.platform_y ?? {}).filter(
+                                            ([key]) => key !== p,
+                                          ),
+                                        ),
+                                  },
+                                })
+                              }
+                            />
+                            {p}
+                            {set === undefined ? (
+                              <span className="text-fg-muted">Inherited: {look.cap.y}%</span>
+                            ) : (
+                              <input
+                                type="number"
+                                min={5}
+                                max={95}
+                                aria-label={`${p} Y`}
+                                className="input w-16"
+                                value={set}
+                                onChange={(event) =>
+                                  setLook({
+                                    ...look,
+                                    cap: {
+                                      ...look.cap,
+                                      platform_y: {
+                                        ...look.cap.platform_y,
+                                        [p]: Number(event.target.value),
+                                      },
+                                    },
+                                  })
+                                }
+                              />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </details>
+                </div>
               </div>
             </fieldset>
           </form>
@@ -1179,6 +1426,7 @@ export default function Studio() {
   const [selectedClipId, setSelectedClipId] = useState<string>("");
   const [styleDirty, setStyleDirty] = useState(false);
   const [look, setLook] = useState<ClipLook>({ ...DEFAULT_LOOK });
+  const [safePreset, setSafePreset] = useState<SafeZonePreset>("off");
   const [saved, setSaved] = useState<ClipLook>({ ...DEFAULT_LOOK });
   const [applying, setApplying] = useState(false);
 
@@ -1382,7 +1630,7 @@ export default function Studio() {
   useUnsavedChanges(lookChanged || trimChanged || styleDirty);
 
   /** Send the new look to the server, which makes the clip again. */
-  const applyLook = async () => {
+  const applyLook = async (exportMode?: "bundle") => {
     if (applying || rendering) return;
     if (!clip || !job) {
       setStatusNote("Pick a clip first.");
@@ -1401,6 +1649,7 @@ export default function Studio() {
       };
       // Template selection also updates the draft look, so preview and rendering agree.
       body.look = look.look;
+      if (exportMode) body.export_mode = exportMode;
       if (trimChanged) {
         body.start = Number(clipStart.toFixed(2));
         body.end = Number(clipEnd.toFixed(2));
@@ -1446,6 +1695,15 @@ export default function Studio() {
       return;
     }
     window.location.href = `/media/${encodeURIComponent(job.id)}/${encodeURIComponent(clip.file)}?download=1`;
+  };
+
+  /** Make this clip once per platform, each with its captions clear of that platform's UI. */
+  const handleExportAll = () => {
+    if (!clip) {
+      setStatusNote("Pick a clip first.");
+      return;
+    }
+    void applyLook("bundle");
   };
 
   const filteredJobs = recentJobs.filter(
@@ -1744,6 +2002,8 @@ export default function Studio() {
                   }
                   words={clip?.title || clip?.hook || ""}
                   aspectRatio={aspectRatio}
+                  safePreset={safePreset}
+                  onSafePreset={setSafePreset}
                 />
                 {(lookChanged || trimChanged) && (
                   <p className="mt-2 text-center text-xs text-fg-muted">
@@ -1885,7 +2145,9 @@ export default function Studio() {
 
           {/* Sticky Bottom Action Bar */}
           <div className="p-4 border-t border-line bg-surface-1 flex items-center justify-between shrink-0">
-            <span className={`text-xs ${error || clip?.status === "error" ? "text-red" : "text-fg-muted"}`}>
+            <span
+              className={`text-xs ${error || clip?.status === "error" ? "text-red" : "text-fg-muted"}`}
+            >
               {error ||
                 (clip?.status === "error" ? clip.error : "") ||
                 statusNote}
@@ -1898,6 +2160,13 @@ export default function Studio() {
                 loading={applying}
               >
                 {clip?.status === "error" ? "Save and re-make" : "Save changes"}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={handleExportAll}
+                disabled={!clip || applying || rendering}
+              >
+                Export all three
               </Button>
               <Button
                 variant="primary"
@@ -1932,6 +2201,7 @@ export default function Studio() {
             onChange={templates.update}
             onDirtyChange={setStyleDirty}
             clipLook={clip && !applying ? look.look : null}
+            safePreset={safePreset}
             onApply={applyTemplate}
           />
         ) : (

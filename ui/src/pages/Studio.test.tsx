@@ -125,6 +125,22 @@ it.each(["error", "done", "queued", "rendering"])(
   },
 );
 
+it("toggles the platform UI safe-zone guide over the preview", async () => {
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === "/api/jobs") return [];
+    return { templates: [], anims: [], layouts: {}, fonts: {} };
+  });
+  const router = createMemoryRouter([{ path: "/", element: <Studio /> }]);
+  render(<RouterProvider router={router} />);
+  const toggle = await screen.findByRole("button", { name: "Show UI zones" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "Hide UI zones" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
 it("replaces legacy Styles history and keeps the job, other parameters and hash", async () => {
   history.replaceState(null, "", "/app/styles?job=j&tab=old&ref=test#preview");
   const length = history.length;

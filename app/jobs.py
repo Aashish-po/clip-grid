@@ -941,6 +941,9 @@ def request_render(jid: str, cid: str, changes: dict[str, Any]) -> None:
         new["look"] = templates.pick(new["template"])
     if "hashtags" in changes:
         new["hashtags"] = clean_hashtags(changes["hashtags"])
+    if "export_mode" in changes:
+        # A bundle makes the clip once per platform; anything else clears it.
+        new["export_mode"] = "bundle" if changes["export_mode"] == "bundle" else ""
     if new.get("style") not in render.STYLES:
         new["style"] = DEFAULTS["style"]
     if new.get("layout") not in render.LAYOUTS:

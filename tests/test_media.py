@@ -53,6 +53,42 @@ class MediaTests(unittest.TestCase):
                 encode.call_args.kwargs["timeout"], render.RENDER_SECONDS
             )
 
+    def test_bundle_burns_each_platform_caption_set_in_one_pass(self) -> None:
+        from app import render
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(render._encoder_ok, nvenc=True, qsv=False),
+            patch.dict(render._encoder_retry_at, clear=True),
+            patch.object(config, "FONTS_DIR", Path(directory)),
+            patch.object(
+                subprocess, "run", return_value=MagicMock(returncode=0)
+            ) as encode,
+            patch.object(render, "run"),
+            patch.object(shutil, "move"),
+        ):
+            root = Path(directory)
+            result = render._render_in(
+                root,
+                root / "src.mp4",
+                root,
+                "clip",
+                1,
+                3,
+                "crop",
+                1920,
+                "[v]ass=clip.ass",
+                variants={p: f"[v]ass=clip_{p}.ass" for p in render.PLATFORM_CAP_Y},
+            )
+            command = encode.call_args.args[0]
+            graph = command[command.index("-filter_complex") + 1]
+            self.assertEqual(graph.count("split=3"), 1)
+            for platform in render.PLATFORM_CAP_Y:
+                self.assertIn(f"ass=clip_{platform}.ass", graph)
+            for platform in render.PLATFORM_CAP_Y:
+                self.assertIn(f"clip_{platform}.mp4", command)
+            self.assertEqual(set(result["variants"]), set(render.PLATFORM_CAP_Y))
+
     def test_download_slots_do_not_block_render_slots_and_release_on_error(
         self,
     ) -> None:
