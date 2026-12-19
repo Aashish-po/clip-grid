@@ -250,6 +250,7 @@ def main() -> int:
                 "tests/test_studio.py",
                 "tests/test_discover.py",
                 "tests/test_campaigns.py",
+                "tests/test_transcript_edit.py",
             ],
             "local",
         ),
@@ -472,11 +473,6 @@ def main() -> int:
         (
             "token usage metrics, aggregation, and daily summaries",
             ["tests/test_usage.py"],
-            "local",
-        ),
-        (
-            "editing the master transcript marks clips and previews captions",
-            ["tests/test_transcript_edit.py", BASE],
             "local",
         ),
     ]
