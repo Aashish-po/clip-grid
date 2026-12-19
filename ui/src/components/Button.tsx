@@ -26,7 +26,8 @@ export function Button({
 
   const variantClasses = {
     primary: "bg-primary-500 text-ink hover:bg-primary-hover",
-    secondary: "bg-(--surface) border border-line text-fg hover:border-line-input",
+    secondary:
+      "bg-(--surface) border border-line text-fg hover:border-line-input",
     danger: "bg-danger text-white hover:bg-(--danger-hover)",
     link: "text-primary-400 underline decoration-line hover:text-primary-hover",
   };
@@ -42,7 +43,12 @@ export function Button({
       type={type}
       disabled={disabled || loading}
       onClick={onClick}
-      className={[baseClasses, variantClasses[variant], sizeClasses[size], className]
+      className={[
+        baseClasses,
+        variantClasses[variant],
+        sizeClasses[size],
+        className,
+      ]
         .filter(Boolean)
         .join(" ")}
     >

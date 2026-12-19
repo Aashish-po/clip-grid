@@ -56,7 +56,8 @@
           <em>Counter-Strike</em>, <em>Elden Ring</em>, <em>Palworld</em>, <em>Call of Duty</em>, <em>Helldivers 2</em>,
           <em>Cyberpunk 2077</em>, <em>Starfield</em>, <em>Black Myth: Wukong</em>, <em>Marvel Rivals</em>,
           <em>Overwatch 2</em>, <em>ARK</em>, <em>Dead by Daylight</em>, <em>Rocket League</em>, <em>Apex Legends</em>,
-          and <em>PUBG</em>.</p>
+          and <em>PUBG</em>.
+        </p>
         <h3>Detection Priority Order</h3>
         <div class="table" tabindex="0">
           <table>
@@ -98,11 +99,13 @@
             title-specific guidance so the model selects moments that make sense in context (e.g., clutches, jump
             scares, glitches, discoveries) and writes punchy 2–3 word hooks (<code>&quot;1 VS 3&quot;</code>,
             <code>&quot;THE SHOT&quot;</code>, <code>&quot;HE GOT ME&quot;</code>, <code>&quot;CLUTCH&quot;</code>)
-            rather than generic summaries.</li>
+            rather than generic summaries.
+          </li>
           <li><strong>Enforced Game Hashtags (<code>_tidy</code> in <code>app/brain.py</code>):</strong> Appends
             canonical game hashtags to every post regardless of what the LLM generates (e.g., <code>#GTA6</code>,
             <code>#GTA6Game</code>, <code>#ViceCity</code>, <code>#RockstarGames</code>, <code>#GTA6Launch</code> for
-            <em>GTA VI</em>; <code>#GTA5</code>, <code>#GTAOnline</code>, <code>#GTA5RP</code> for <em>GTA V</em>).</li>
+            <em>GTA VI</em>; <code>#GTA5</code>, <code>#GTAOnline</code>, <code>#GTA5RP</code> for <em>GTA V</em>).
+          </li>
         </ul>
         <blockquote>
           <p><strong>Hint, Not a Filter:</strong> Game detection enriches titles, hooks, and hashtags—it never blocks

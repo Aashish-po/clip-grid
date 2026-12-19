@@ -22,7 +22,10 @@ export default function PostClipsDialog({
   onComplete,
 }: PostClipsDialogProps) {
   const navigate = useNavigate();
-  const [capabilities, setCapabilities] = useState<ScheduleCapabilities>({ accounts: [], platforms: [] });
+  const [capabilities, setCapabilities] = useState<ScheduleCapabilities>({
+    accounts: [],
+    platforms: [],
+  });
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -34,7 +37,11 @@ export default function PostClipsDialog({
       .then((response) => setCapabilities(response.capabilities))
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : "Could not load publishing accounts.");
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Could not load publishing accounts.",
+          );
         }
       })
       .finally(() => {
@@ -83,8 +90,12 @@ export default function PostClipsDialog({
     }
 
     const messages = [
-      queuedCount ? `${queuedCount} ${queuedCount === 1 ? "delivery" : "deliveries"} queued.` : "",
-      reviewCount ? `${reviewCount} ${reviewCount === 1 ? "delivery needs" : "deliveries need"} review.` : "",
+      queuedCount
+        ? `${queuedCount} ${queuedCount === 1 ? "delivery" : "deliveries"} queued.`
+        : "",
+      reviewCount
+        ? `${reviewCount} ${reviewCount === 1 ? "delivery needs" : "deliveries need"} review.`
+        : "",
     ].filter(Boolean);
     onComplete(
       successfulKeys,
@@ -96,7 +107,11 @@ export default function PostClipsDialog({
 
   return (
     <Dialog
-      title={clips.length === 1 ? "Queue clip for posting" : `Queue ${clips.length} clips`}
+      title={
+        clips.length === 1
+          ? "Queue clip for posting"
+          : `Queue ${clips.length} clips`
+      }
       description="Choose the publishing accounts. ClipGrid will apply your posting rules before each delivery is queued."
       cancelLabel="Cancel"
       confirmLabel="Queue clips"
@@ -106,7 +121,9 @@ export default function PostClipsDialog({
       onConfirm={() => void submit()}
     >
       {loadingAccounts ? (
-        <p role="status" className="muted">Loading publishing accounts…</p>
+        <p role="status" className="muted">
+          Loading publishing accounts…
+        </p>
       ) : capabilities.accounts.length === 0 ? (
         <p className="muted">
           Connect a publishing account in{" "}
@@ -130,7 +147,11 @@ export default function PostClipsDialog({
           onChange={setSelectedAccountIds}
         />
       )}
-      {error && <p className="small text-danger" role="alert">{error}</p>}
+      {error && (
+        <p className="small text-danger" role="alert">
+          {error}
+        </p>
+      )}
     </Dialog>
   );
 }

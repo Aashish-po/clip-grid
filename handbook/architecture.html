@@ -68,7 +68,8 @@
                             <tr>
                                 <td><strong>Frontend UI</strong></td>
                                 <td><a href="frontend.html">React, TypeScript and Vite</a>. Run
-                                    <code>npm --prefix ui run build</code> after installing UI dependencies</td>
+                                    <code>npm --prefix ui run build</code> after installing UI dependencies
+                                </td>
                             </tr>
                             <tr>
                                 <td><strong>Media Processing</strong></td>
@@ -182,12 +183,14 @@
                     <li>Downloads VODs from YouTube, Twitch, and Kick via <code>yt-dlp</code>, or validates uploaded
                         local video files.</li>
                     <li>Probes stream metadata (resolution, frame rate, duration, audio tracks) using
-                        <code>ffmpeg</code>.</li>
+                        <code>ffmpeg</code>.
+                    </li>
                 </ul>
                 <h3>Stage 2: Speech-to-Text (<code>app/transcribe.py</code>)</h3>
                 <ul>
                     <li>Extracts PCM audio and runs word-level transcription using the Parakeet model on
-                        <code>sherpa-onnx</code>.</li>
+                        <code>sherpa-onnx</code>.
+                    </li>
                     <li><strong>Distributed Offload:</strong> If <code>CLIPGRID_ASR_URL</code> is configured,
                         transcription tasks are dispatched to a remote GPU ASR worker; otherwise, inference executes on
                         the local CPU.</li>
@@ -204,7 +207,8 @@
                     <li>Cuts target segments and composites them into a <code>9:16</code> frame using one of eight
                         spatial layouts.</li>
                     <li>Burns in word-synchronized captions (<code>bounce</code>, <code>hype</code>, or
-                        <code>clean</code> styles) and generates thumbnails and hashtags.</li>
+                        <code>clean</code> styles) and generates thumbnails and hashtags.
+                    </li>
                     <li>Renders inside an isolated temporary directory (<code>data/tmp/</code>) before atomically moving
                         finished assets into the user's job directory.</li>
                 </ul>
@@ -243,7 +247,8 @@
                         background thread governed by <code>CLIPGRID_LIVE_AI_TIMEOUT</code> (default: <code>45s</code>),
                         ensuring continuous audio transcription while the model generates responses. Evaluation cadence
                         is controlled via <code>ai_every_min</code> (default: <code>3</code>) or
-                        <code>ai_only_on_spike</code>.</li>
+                        <code>ai_only_on_spike</code>.
+                    </li>
                 </ul>
                 <hr />
                 <h2 id="gaming-mode--content-filtering">Gaming Mode &amp; Content Filtering</h2>
@@ -268,7 +273,8 @@
                         <em>GTA V</em>, <em>Fortnite</em>, <em>Minecraft</em>, <em>Valorant</em>, <em>Elden Ring</em>,
                         <em>Palworld</em>, <em>Helldivers 2</em>, <em>Cyberpunk 2077</em>, <em>Marvel Rivals</em>,
                         <em>The Finals</em>, and <em>Rocket League</em>). Applies title-specific AI prompting rules and
-                        appends relevant game hashtags.</li>
+                        appends relevant game hashtags.
+                    </li>
                     <li><strong>Facecam Detection (<code>app/facecam.py</code>):</strong> Locates webcam overlays by
                         detecting stationary rectangular borders across video frames, with optional single-frame AI
                         verification. Drives the <code>gameplay</code> layout, which center-crops the gameplay feed and
@@ -363,7 +369,8 @@
                 <hr />
                 <h2 id="storage-architecture">Storage Architecture</h2>
                 <p>The default installation keeps media, models and the SQLite database together (default:
-                    <code>./data</code>, configurable via <code>CLIPGRID_DATA</code>):</p>
+                    <code>./data</code>, configurable via <code>CLIPGRID_DATA</code>):
+                </p>
                 <pre><code class="language-text">data/
 ├── users/&lt;user-id&gt;/
 │   ├── creators/       # Per-creator configuration and live buffer profiles
@@ -411,7 +418,8 @@ docker compose up -d --build
                 <ul>
                     <li><strong>Nginx:</strong> Route traffic using <code>infra/nginx-clipforge.conf</code>.</li>
                     <li><strong>Traefik:</strong> Launch with
-                        <code>COMPOSE_FILE=docker-compose.yml:infra/docker-compose.traefik.yml</code>.</li>
+                        <code>COMPOSE_FILE=docker-compose.yml:infra/docker-compose.traefik.yml</code>.
+                    </li>
                 </ul>
                 <h3>3. Cloudflare CDN Configuration</h3>
                 <ul>
@@ -450,7 +458,8 @@ docker compose up -d --build
                                 <td><code>gemini</code></td>
                                 <td>Active LLM backend (<code>gemini</code>, <code>openai</code>, <code>xai</code>,
                                     <code>groq</code>, <code>openrouter</code>, <code>anthropic</code>,
-                                    <code>ollama</code>, <code>custom</code>)</td>
+                                    <code>ollama</code>, <code>custom</code>)
+                                </td>
                             </tr>
                             <tr>
                                 <td></td>
@@ -499,7 +508,8 @@ docker compose up -d --build
                                 <td><code>DATABASE_URL</code></td>
                                 <td><em>(SQLite in data dir)</em></td>
                                 <td>Database connection string (e.g.,
-                                    <code>postgresql+psycopg://user:pass@host/db</code>)</td>
+                                    <code>postgresql+psycopg://user:pass@host/db</code>)
+                                </td>
                             </tr>
                             <tr>
                                 <td><strong>Quotas</strong></td>

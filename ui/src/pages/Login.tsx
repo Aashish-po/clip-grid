@@ -71,7 +71,11 @@ export default function Login() {
           </div>
 
           {error && (
-            <div className="notice error" role="alert" style={{ maxWidth: "none" }}>
+            <div
+              className="notice error"
+              role="alert"
+              style={{ maxWidth: "none" }}
+            >
               {error}
             </div>
           )}

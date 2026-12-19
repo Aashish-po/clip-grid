@@ -547,10 +547,9 @@ export function LiveConsole() {
 
   const handleRemoveStream = async (stream: LiveStream) => {
     try {
-      await apiFetch(
-        `/api/live/streams/${encodeURIComponent(stream.id)}`,
-        { method: "DELETE" },
-      );
+      await apiFetch(`/api/live/streams/${encodeURIComponent(stream.id)}`, {
+        method: "DELETE",
+      });
       setStreams((prev) => prev.filter((s) => s.id !== stream.id));
       setErrorMsg("");
     } catch (err) {
@@ -878,25 +877,25 @@ export function LiveConsole() {
                   <div className="flex min-w-0 items-center gap-3">
                     <CreatorLogo stream={currentStream} size="md" />
                     <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base font-semibold text-fg">
-                        {currentStream.title}
-                      </h2>
-                      {pendingClipsCount > 0 && (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-primary-500/60 bg-surface-1 px-2.5 py-0.5 text-[11px] font-semibold text-primary-400">
-                          <span className="h-1.5 w-1.5 rounded-full bg-primary-400 animate-pulse" />
-                          {pendingClipsCount} pending{" "}
-                          {pendingClipsCount === 1 ? "clip" : "clips"}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-fg-secondary mt-0.5">
-                      {currentStream.creator_name} •{" "}
-                      {platformLabel(currentStream.platform).toUpperCase()}
-                      {liveStatus
-                        ? ` • Buffer: ${Math.round(liveStatus.bufferSeconds)}s • Words: ${liveStatus.words} • AI Checks: ${liveStatus.checks ?? 0}`
-                        : ""}
-                    </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base font-semibold text-fg">
+                          {currentStream.title}
+                        </h2>
+                        {pendingClipsCount > 0 && (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary-500/60 bg-surface-1 px-2.5 py-0.5 text-[11px] font-semibold text-primary-400">
+                            <span className="h-1.5 w-1.5 rounded-full bg-primary-400 animate-pulse" />
+                            {pendingClipsCount} pending{" "}
+                            {pendingClipsCount === 1 ? "clip" : "clips"}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-fg-secondary mt-0.5">
+                        {currentStream.creator_name} •{" "}
+                        {platformLabel(currentStream.platform).toUpperCase()}
+                        {liveStatus
+                          ? ` • Buffer: ${Math.round(liveStatus.bufferSeconds)}s • Words: ${liveStatus.words} • AI Checks: ${liveStatus.checks ?? 0}`
+                          : ""}
+                      </p>
                     </div>
                   </div>
 

@@ -60,7 +60,8 @@
                 </p>
                 <p>Read the <a href="https://aashish-po.github.io/clip-grid/#guide">creator guides</a> or open
                     <code>index.html</code> locally. For a shared installation, start with the <a
-                        href="deploy.html">deployment guide</a>.</p>
+                        href="deploy.html">deployment guide</a>.
+                </p>
                 <hr />
                 <h2 id="table-of-contents">Table of Contents</h2>
                 <ol>
@@ -97,7 +98,8 @@
                         can help choose moments and write titles. Check suggestions for missing context and sponsor
                         segments.</li>
                     <li><strong>Editor &amp; Styles</strong> lets you choose a layout, captions and opening text. Select
-                        <strong>Update video</strong> to render your changes.</li>
+                        <strong>Update video</strong> to render your changes.
+                    </li>
                     <li><strong>Publishing</strong> connects to YouTube, Instagram and TikTok. Check scheduled
                         deliveries in <strong>Scheduler</strong>.</li>
                 </ul>
@@ -183,7 +185,8 @@ python -m app.server --open-browser
                 <h3>3. Optional Additional Speech Languages</h3>
                 <p>Open <strong>Account → Admin → Speech Models</strong> or run
                     <code>python -m app.fetch_model ar</code> for Arabic. Hindi, Urdu and Nepali require configured
-                    model archives and checksums. Installing a language leaves the Dashboard default unchanged.</p>
+                    model archives and checksums. Installing a language leaves the Dashboard default unchanged.
+                </p>
                 <h2 id="deployment-topologies">Deployment Topologies</h2>
                 <p>ClipGrid runs the exact same codebase across three deployment setups:</p>
                 <div class="table" tabindex="0">
@@ -223,7 +226,8 @@ python -m app.server --open-browser
                 <hr />
                 <h2 id="supported-ai-providers">Supported AI Providers</h2>
                 <p>Configure your preferred LLM via <code>CLIPGRID_AI_PROVIDER</code> in <code>.env</code> or under
-                    <strong>Settings → AI Provider &amp; Models</strong>:</p>
+                    <strong>Settings → AI Provider &amp; Models</strong>:
+                </p>
                 <div class="table" tabindex="0">
                     <table>
                         <thead>
@@ -293,7 +297,8 @@ python -m app.server --open-browser
                             <tr>
                                 <td><code>blur</code></td>
                                 <td>Centers the <code>16:9</code> frame with a blurred background fill above and below
-                                    <em>(default)</em></td>
+                                    <em>(default)</em>
+                                </td>
                                 <td>Talking heads, podcasts, interviews</td>
                             </tr>
                             <tr>
@@ -378,7 +383,8 @@ python -m app.server --open-browser
                     <li><strong>Stationary-Border Facecam Detection (<code>app/facecam.py</code>):</strong> Detects
                         webcam overlays by measuring stationary straight edges and low interior pixel variance across
                         frames (with optional single-frame AI confirmation), automatically falling back to
-                        <code>crop</code> if no webcam is present.</li>
+                        <code>crop</code> if no webcam is present.
+                    </li>
                     <li><strong>Zero-Impact Resource Governor:</strong> Continuously samples CPU, GPU, and fullscreen
                         game state with 30-second hysteresis:</li>
                     <li><code>IDLE</code> / <code>STREAM_LIGHT</code>: Executes signal extraction, live ASR, and
@@ -414,13 +420,15 @@ python -m app.server --open-browser
                             <code>(source_rights, platform)</code> pairs—<code>unverified</code> sources are restricted
                             to <code>L0</code>, <code>authorized</code> sources cap at <code>L1</code> (or
                             <code>L0</code> on TikTok), and <code>owned</code> sources unlock up to <code>L3</code>
-                            where permitted.</p>
+                            where permitted.
+                        </p>
                     </li>
                     <li>
                         <p><strong>Idempotent Outbox:</strong> Tracks unique <code>idempotency_key</code> values and
                             reconciles <code>remote_handle</code> states across <strong>YouTube Shorts</strong>,
                             <strong>Instagram Reels</strong>, and <strong>TikTok</strong> to reduce duplicate posts
-                            during retries.</p>
+                            during retries.
+                        </p>
                     </li>
                 </ul>
                 <hr />
@@ -430,11 +438,13 @@ python -m app.server --open-browser
                         and SQLite databases never leave your device unless you opt into cloud integrations.</li>
                     <li><strong>Zero Telemetry:</strong> Collects no usage analytics, crash reports, or tracking
                         identifiers. Optional anonymous GitHub release checks can be disabled via
-                        <code>CLIPGRID_UPDATE_CHECK=0</code>.</li>
+                        <code>CLIPGRID_UPDATE_CHECK=0</code>.
+                    </li>
                     <li>Keep <code>.env</code>, saved credentials, data directories and backups private. A remote speech
                         worker receives audio. Cloud AI can receive transcript excerpts and selected frames.</li>
                     <li>Untrusted video and chat text passes through <code>brain._safe()</code> and
-                        <code>brain._text()</code> before and after LLM evaluation.</li>
+                        <code>brain._text()</code> before and after LLM evaluation.
+                    </li>
                     <li>URL ingestion is restricted to <code>CLIPGRID_ALLOWED_SITES</code> with private/loopback IP
                         ranges blocked.</li>
                     <li>Mutating requests (<code>POST</code>, <code>PUT</code>, <code>DELETE</code>) enforce same-origin
@@ -492,7 +502,8 @@ python -m app.server --open-browser
                             <tr>
                                 <td><strong>Runtime &amp; Auth</strong></td>
                                 <td><code>CLIPGRID_ACCOUNTS</code>, <code>CLIPGRID_HOST</code>,
-                                    <code>CLIPGRID_PORT</code></td>
+                                    <code>CLIPGRID_PORT</code>
+                                </td>
                                 <td><code>0</code>, <code>127.0.0.1</code>, <code>8090</code></td>
                                 <td>Toggle multi-user login (<code>1</code> on servers) and network bind address</td>
                             </tr>

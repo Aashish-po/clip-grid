@@ -367,13 +367,43 @@ interface SafeZoneInsets {
   maxSafeY: number;
 }
 
-const SAFE_ZONE_PRESETS: Record<Exclude<SafeZonePreset, "off">, SafeZoneInsets> =
-  {
-    combined: { label: "All (Safe)", top: 11, right: 14, bottom: 25, left: 6, maxSafeY: 75 },
-    tiktok: { label: "TikTok", top: 10, right: 14, bottom: 25, left: 5, maxSafeY: 75 },
-    reels: { label: "Reels", top: 11, right: 14, bottom: 20, left: 5, maxSafeY: 80 },
-    shorts: { label: "Shorts", top: 9, right: 13, bottom: 15, left: 5, maxSafeY: 85 },
-  };
+const SAFE_ZONE_PRESETS: Record<
+  Exclude<SafeZonePreset, "off">,
+  SafeZoneInsets
+> = {
+  combined: {
+    label: "All (Safe)",
+    top: 11,
+    right: 14,
+    bottom: 25,
+    left: 6,
+    maxSafeY: 75,
+  },
+  tiktok: {
+    label: "TikTok",
+    top: 10,
+    right: 14,
+    bottom: 25,
+    left: 5,
+    maxSafeY: 75,
+  },
+  reels: {
+    label: "Reels",
+    top: 11,
+    right: 14,
+    bottom: 20,
+    left: 5,
+    maxSafeY: 80,
+  },
+  shorts: {
+    label: "Shorts",
+    top: 9,
+    right: 13,
+    bottom: 15,
+    left: 5,
+    maxSafeY: 85,
+  },
+};
 
 function SafeZones({
   preset,
@@ -406,11 +436,19 @@ function SafeZones({
       </div>
       <div
         className={`${band} left-0 border-r`}
-        style={{ top: `${z.top}%`, bottom: `${z.bottom}%`, width: `${z.left}%` }}
+        style={{
+          top: `${z.top}%`,
+          bottom: `${z.bottom}%`,
+          width: `${z.left}%`,
+        }}
       />
       <div
         className={`${band} right-0 border-l`}
-        style={{ top: `${z.top}%`, bottom: `${z.bottom}%`, width: `${z.right}%` }}
+        style={{
+          top: `${z.top}%`,
+          bottom: `${z.bottom}%`,
+          width: `${z.right}%`,
+        }}
       />
       {isClipped && (
         <div className="absolute inset-x-0 top-11 flex justify-center">
@@ -474,10 +512,7 @@ function ClipPreview({
         )}
       </div>
       {safeZonePreset !== "off" && (
-        <SafeZones
-          preset={safeZonePreset}
-          captionY={capY}
-        />
+        <SafeZones preset={safeZonePreset} captionY={capY} />
       )}
       <div className="absolute top-1 left-1 z-20 flex items-center gap-1 rounded-md border border-white/10 bg-black/75 p-1 backdrop-blur-sm">
         <button
@@ -1121,7 +1156,10 @@ function StyleLibrary({
                           cap: {
                             ...look.cap,
                             y: Math.round(
-                              Math.min(activeSafe.maxSafeY, Math.max(activeSafe.top, look.cap.y)),
+                              Math.min(
+                                activeSafe.maxSafeY,
+                                Math.max(activeSafe.top, look.cap.y),
+                              ),
                             ),
                           },
                         })
@@ -1162,7 +1200,10 @@ function StyleLibrary({
                       {(["tiktok", "reels", "shorts"] as const).map((p) => {
                         const set = look.cap.platform_y?.[p];
                         return (
-                          <label key={p} className="flex items-center gap-2 text-xs capitalize">
+                          <label
+                            key={p}
+                            className="flex items-center gap-2 text-xs capitalize"
+                          >
                             <input
                               type="checkbox"
                               aria-label={`Custom Y for ${p}`}
@@ -1178,9 +1219,9 @@ function StyleLibrary({
                                           [p]: SAFE_ZONE_PRESETS[p].maxSafeY,
                                         }
                                       : Object.fromEntries(
-                                          Object.entries(look.cap.platform_y ?? {}).filter(
-                                            ([key]) => key !== p,
-                                          ),
+                                          Object.entries(
+                                            look.cap.platform_y ?? {},
+                                          ).filter(([key]) => key !== p),
                                         ),
                                   },
                                 })
@@ -1188,7 +1229,9 @@ function StyleLibrary({
                             />
                             {p}
                             {set === undefined ? (
-                              <span className="text-fg-muted">Inherited: {look.cap.y}%</span>
+                              <span className="text-fg-muted">
+                                Inherited: {look.cap.y}%
+                              </span>
                             ) : (
                               <input
                                 type="number"

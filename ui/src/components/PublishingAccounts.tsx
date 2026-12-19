@@ -10,7 +10,13 @@ interface Props {
   onChange: (ids: string[]) => void;
 }
 
-export default function PublishingAccounts({ capabilities, selected, clipCount, disabled, onChange }: Props) {
+export default function PublishingAccounts({
+  capabilities,
+  selected,
+  clipCount,
+  disabled,
+  onChange,
+}: Props) {
   const { accounts, platforms } = capabilities;
   const names = accountNames(accounts);
   const groups = new Map<string, PublishingAccount[]>();
@@ -26,14 +32,22 @@ export default function PublishingAccounts({ capabilities, selected, clipCount, 
         Publishing accounts &middot; {selected.length} selected
       </legend>
       <p className="small muted" aria-live="polite">
-        {clipCount} {clipCount === 1 ? "clip" : "clips"} &times; {selected.length} {selected.length === 1 ? "account" : "accounts"} = {deliveries} {deliveries === 1 ? "delivery" : "deliveries"}
+        {clipCount} {clipCount === 1 ? "clip" : "clips"} &times;{" "}
+        {selected.length} {selected.length === 1 ? "account" : "accounts"} ={" "}
+        {deliveries} {deliveries === 1 ? "delivery" : "deliveries"}
       </p>
       {Array.from(groups, ([platform, group]) => {
-        const label = platforms.find((item) => item.id === platform)?.label || platform;
+        const label =
+          platforms.find((item) => item.id === platform)?.label || platform;
         const count = group.filter(({ id }) => selected.includes(id)).length;
         return (
-          <fieldset key={platform} className="min-w-0 border-t border-line-soft">
-            <legend className="small font-medium pr-2">{label} &middot; {count} selected</legend>
+          <fieldset
+            key={platform}
+            className="min-w-0 border-t border-line-soft"
+          >
+            <legend className="small font-medium pr-2">
+              {label} &middot; {count} selected
+            </legend>
             {group.map((account) => (
               <label key={account.id} className="row gap-2 py-1">
                 <input
@@ -41,14 +55,20 @@ export default function PublishingAccounts({ capabilities, selected, clipCount, 
                   aria-label={`${label} ${names.get(account.id)}${!account.publishingAvailable && account.reason ? `, ${account.reason}` : ""}`}
                   checked={selected.includes(account.id)}
                   disabled={!account.publishingAvailable}
-                  onChange={(event) => onChange(event.target.checked
-                    ? [...selected, account.id]
-                    : selected.filter((id) => id !== account.id))}
+                  onChange={(event) =>
+                    onChange(
+                      event.target.checked
+                        ? [...selected, account.id]
+                        : selected.filter((id) => id !== account.id),
+                    )
+                  }
                 />
                 <span className="min-w-0 wrap-break-word">
                   {names.get(account.id)}
                   {!account.publishingAvailable && (
-                    <span className="block small muted">{account.reason || "Unavailable"}</span>
+                    <span className="block small muted">
+                      {account.reason || "Unavailable"}
+                    </span>
                   )}
                 </span>
               </label>
@@ -57,9 +77,15 @@ export default function PublishingAccounts({ capabilities, selected, clipCount, 
         );
       })}
       {!accounts.length ? (
-        <p className="small muted">Connect a publishing account in Settings first.</p>
-      ) : !accounts.some((account) => account.publishingAvailable) && (
-        <p className="small text-danger">No connected accounts are ready to publish.</p>
+        <p className="small muted">
+          Connect a publishing account in Settings first.
+        </p>
+      ) : (
+        !accounts.some((account) => account.publishingAvailable) && (
+          <p className="small text-danger">
+            No connected accounts are ready to publish.
+          </p>
+        )
       )}
     </fieldset>
   );

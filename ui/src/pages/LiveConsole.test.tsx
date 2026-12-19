@@ -108,8 +108,11 @@ beforeEach(() => {
   vi.mocked(apiFetch).mockImplementation(async (url, options) => {
     const method = options?.method ?? "GET";
     if (method === "GET" && url === "/api/live/streams") return STREAMS;
-    const stream = STREAMS.find(s => url === `/api/live/streams/${s.id}/status`);
-    if (method === "GET" && stream) return fetchLiveStatus(stream.id, options?.signal);
+    const stream = STREAMS.find(
+      (s) => url === `/api/live/streams/${s.id}/status`,
+    );
+    if (method === "GET" && stream)
+      return fetchLiveStatus(stream.id, options?.signal);
     if (method === "POST" && url === "/api/live/streams/stream-1/clip") {
       return requestLiveClip(JSON.parse(String(options?.body)));
     }
@@ -151,7 +154,9 @@ describe("LiveConsole", () => {
   it("enables capture again after a failed request", async () => {
     requestLiveClip.mockRejectedValueOnce(new Error("Buffer unavailable"));
     renderConsole();
-    fireEvent.click(await screen.findByRole("button", { name: "Clip Last 30s" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Clip Last 30s" }),
+    );
     expect(await screen.findByText("Buffer unavailable")).toBeVisible();
     expect(screen.getByRole("button", { name: "Clip Last 30s" })).toBeEnabled();
   });
@@ -321,7 +326,10 @@ describe("LiveConsole", () => {
     expect(clip30Btn).toBeDisabled();
     expect(clip90Btn).toBeDisabled();
 
-    expect(requestLiveClip).toHaveBeenCalledWith({duration_sec: 60, request_id: expect.any(String)});
+    expect(requestLiveClip).toHaveBeenCalledWith({
+      duration_sec: 60,
+      request_id: expect.any(String),
+    });
 
     await act(async () => {
       resolveClip({

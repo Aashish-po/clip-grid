@@ -473,158 +473,164 @@ export default function LibraryPage() {
               )}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {group.items.map((item) => {
-            const key = clipKey(item.jobId, item.clipId);
-            const isSelected = selectedIds.includes(key);
-            const isFallback = String(item.clip.reason || "").includes(
-              "AI was unavailable",
-            );
-            const durationSec = Math.round(
-              item.duration || item.end - item.start,
-            );
-            const downloadUrl = clipDownloadUrl(item);
+                  const key = clipKey(item.jobId, item.clipId);
+                  const isSelected = selectedIds.includes(key);
+                  const isFallback = String(item.clip.reason || "").includes(
+                    "AI was unavailable",
+                  );
+                  const durationSec = Math.round(
+                    item.duration || item.end - item.start,
+                  );
+                  const downloadUrl = clipDownloadUrl(item);
 
-            return (
-              <article
-                key={key}
-                aria-label={item.title || "Clip"}
-                className={`bg-surface-2 border-2 rounded-xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:border-primary-500 focus-visible:outline-none ${
-                  isSelected ? "border-primary-500" : "border-line"
-                }`}
-                tabIndex={0}
-              >
-                <div>
-                  <ClipMediaPreview
-                    item={item}
-                    onOpenModal={(clipItem) => setPreviewClip(clipItem)}
-                  >
-                    <div
-                      className="absolute bottom-2 left-2 z-10 flex items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
+                  return (
+                    <article
+                      key={key}
+                      aria-label={item.title || "Clip"}
+                      className={`bg-surface-2 border-2 rounded-xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:border-primary-500 focus-visible:outline-none ${
+                        isSelected ? "border-primary-500" : "border-line"
+                      }`}
+                      tabIndex={0}
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate(
-                            `/app/studio?job=${encodeURIComponent(item.jobId)}&clip=${encodeURIComponent(item.clipId)}`,
-                          )
-                        }
-                        className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-primary-400 text-xs font-medium hover:bg-primary-500 hover:text-ink transition-colors"
-                      >
-                        Edit
-                      </button>
-                      {downloadUrl && (
-                        <a
-                          href={downloadUrl}
-                          download
-                          title="Download"
-                          aria-label={`Download ${item.title || "clip"}`}
-                          className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                      <div>
+                        <ClipMediaPreview
+                          item={item}
+                          onOpenModal={(clipItem) => setPreviewClip(clipItem)}
                         >
-                          ↓
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => void handleShare(e, item)}
-                        title="Share"
-                        aria-label={`Share ${item.title || "clip"}`}
-                        className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
-                      >
-                        →
-                      </button>
-                    </div>
-                  </ClipMediaPreview>
+                          <div
+                            className="absolute bottom-2 left-2 z-10 flex items-center gap-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/app/studio?job=${encodeURIComponent(item.jobId)}&clip=${encodeURIComponent(item.clipId)}`,
+                                )
+                              }
+                              className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-primary-400 text-xs font-medium hover:bg-primary-500 hover:text-ink transition-colors"
+                            >
+                              Edit
+                            </button>
+                            {downloadUrl && (
+                              <a
+                                href={downloadUrl}
+                                download
+                                title="Download"
+                                aria-label={`Download ${item.title || "clip"}`}
+                                className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                              >
+                                ↓
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => void handleShare(e, item)}
+                              title="Share"
+                              aria-label={`Share ${item.title || "clip"}`}
+                              className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                            >
+                              →
+                            </button>
+                          </div>
+                        </ClipMediaPreview>
 
-                  <div className="p-4 pb-2 space-y-2">
-                    {item.clip.status === "error" && (
-                      <div className="space-y-2">
-                        <p className="text-xs text-red">
-                          {item.clip.error ||
-                            "Clip could not be created. Try making it again."}
-                        </p>
+                        <div className="p-4 pb-2 space-y-2">
+                          {item.clip.status === "error" && (
+                            <div className="space-y-2">
+                              <p className="text-xs text-red">
+                                {item.clip.error ||
+                                  "Clip could not be created. Try making it again."}
+                              </p>
+                              <button
+                                type="button"
+                                className="btn-secondary w-full"
+                                disabled={actionLoading !== null}
+                                onClick={() =>
+                                  void handleAction(
+                                    item.jobId,
+                                    item.clipId,
+                                    "remake",
+                                  )
+                                }
+                              >
+                                {actionLoading === `${key}-remake`
+                                  ? "Queuing clip..."
+                                  : "Save and re-make"}
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="inline-flex items-center gap-2 text-xs text-fg-secondary cursor-pointer">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${item.title || "clip"}`}
+                                checked={isSelected}
+                                onChange={() => toggleSelect(key)}
+                              />
+                              Select clip
+                            </label>
+                            <span className="text-xs font-medium text-primary-400">
+                              {formatDuration(Math.max(0, durationSec))} • Score{" "}
+                              {Math.round(item.clip.score ?? item.score ?? 0)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-fg-muted uppercase tracking-wider">
+                            <span className="truncate">
+                              {item.creator
+                                ? `Creator: ${item.creator}`
+                                : "General"}
+                            </span>
+                            {isFallback && (
+                              <span className="text-danger font-medium shrink-0">
+                                ⚠ Loudness
+                              </span>
+                            )}
+                          </div>
+
+                          <h3
+                            onClick={() => setPreviewClip(item)}
+                            className="text-base font-semibold text-fg leading-snug line-clamp-2 min-h-11 cursor-pointer hover:text-primary-400 transition-colors"
+                          >
+                            {item.title}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <div className="p-4 pt-2 flex gap-2">
                         <button
                           type="button"
-                          className="btn-secondary w-full"
-                          disabled={actionLoading !== null}
+                          disabled={actionLoading === `${key}-reject`}
                           onClick={() =>
-                            void handleAction(item.jobId, item.clipId, "remake")
+                            void handleAction(item.jobId, item.clipId, "reject")
                           }
+                          className="btn-secondary flex-1"
+                          style={{
+                            padding: "var(--s2) var(--s3)",
+                            fontSize: "var(--text-xs)",
+                          }}
                         >
-                          {actionLoading === `${key}-remake`
-                            ? "Queuing clip..."
-                            : "Save and re-make"}
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoading === `${key}-post`}
+                          onClick={() =>
+                            void handleAction(item.jobId, item.clipId, "post")
+                          }
+                          className="btn-primary flex-1"
+                          style={{
+                            padding: "var(--s2) var(--s3)",
+                            fontSize: "var(--text-xs)",
+                          }}
+                        >
+                          Post
                         </button>
                       </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs text-fg-secondary cursor-pointer">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${item.title || "clip"}`}
-                          checked={isSelected}
-                          onChange={() => toggleSelect(key)}
-                        />
-                        Select clip
-                      </label>
-                      <span className="text-xs font-medium text-primary-400">
-                        {formatDuration(Math.max(0, durationSec))} • Score{" "}
-                        {Math.round(item.clip.score ?? item.score ?? 0)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-fg-muted uppercase tracking-wider">
-                      <span className="truncate">
-                        {item.creator ? `Creator: ${item.creator}` : "General"}
-                      </span>
-                      {isFallback && (
-                        <span className="text-danger font-medium shrink-0">
-                          ⚠ Loudness
-                        </span>
-                      )}
-                    </div>
-
-                    <h3
-                      onClick={() => setPreviewClip(item)}
-                      className="text-base font-semibold text-fg leading-snug line-clamp-2 min-h-11 cursor-pointer hover:text-primary-400 transition-colors"
-                    >
-                      {item.title}
-                    </h3>
-                  </div>
-                </div>
-
-                <div className="p-4 pt-2 flex gap-2">
-                  <button
-                    type="button"
-                    disabled={actionLoading === `${key}-reject`}
-                    onClick={() =>
-                      void handleAction(item.jobId, item.clipId, "reject")
-                    }
-                    className="btn-secondary flex-1"
-                    style={{
-                      padding: "var(--s2) var(--s3)",
-                      fontSize: "var(--text-xs)",
-                    }}
-                  >
-                    Reject
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actionLoading === `${key}-post`}
-                    onClick={() =>
-                      void handleAction(item.jobId, item.clipId, "post")
-                    }
-                    className="btn-primary flex-1"
-                    style={{
-                      padding: "var(--s2) var(--s3)",
-                      fontSize: "var(--text-xs)",
-                    }}
-                  >
-                    Post
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+                    </article>
+                  );
+                })}
               </div>
             </section>
           ))}

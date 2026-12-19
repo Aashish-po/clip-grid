@@ -15,7 +15,11 @@ export default function Reset() {
   const [sentMessage, setSentMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [searchParams] = useSearchParams();
-  const token = (searchParams.get("token") ?? searchParams.get("t") ?? "").trim();
+  const token = (
+    searchParams.get("token") ??
+    searchParams.get("t") ??
+    ""
+  ).trim();
 
   const handleRequestSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -107,13 +111,21 @@ export default function Reset() {
             </div>
 
             {error && (
-              <div className="notice error" role="alert" style={{ maxWidth: "none" }}>
+              <div
+                className="notice error"
+                role="alert"
+                style={{ maxWidth: "none" }}
+              >
                 {error}
               </div>
             )}
 
             {sentMessage && !error && (
-              <div className="notice ok" role="status" style={{ maxWidth: "none" }}>
+              <div
+                className="notice ok"
+                role="status"
+                style={{ maxWidth: "none" }}
+              >
                 {sentMessage}
               </div>
             )}
@@ -166,7 +178,11 @@ export default function Reset() {
             </div>
 
             {error && (
-              <div className="notice error" role="alert" style={{ maxWidth: "none" }}>
+              <div
+                className="notice error"
+                role="alert"
+                style={{ maxWidth: "none" }}
+              >
                 {error}
               </div>
             )}

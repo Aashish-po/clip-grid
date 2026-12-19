@@ -91,7 +91,10 @@ export default function Layout() {
       current.get("clip") !== next.get("clip")
     );
   });
-  const [account, setAccount] = useState<{ label: string; admin: boolean } | null>(null);
+  const [account, setAccount] = useState<{
+    label: string;
+    admin: boolean;
+  } | null>(null);
   const confirmDiscard = () => blocker.proceed?.();
   const keepEditing = () => blocker.reset?.();
 
@@ -101,13 +104,13 @@ export default function Layout() {
       accounts: boolean;
       user: { is_admin: boolean; email: string; name: string };
       features?: { discover?: boolean; campaigns?: boolean };
-    }>(
-      "/api/status",
-    )
+    }>("/api/status")
       .then((status) => {
         if (active) {
           setAccount({
-            label: status.accounts ? status.user.email || status.user.name : "Local",
+            label: status.accounts
+              ? status.user.email || status.user.name
+              : "Local",
             admin: status.user?.is_admin === true,
           });
           setFeatures({
@@ -274,15 +277,25 @@ export default function Layout() {
               {menuOpen && (
                 <div className="menu" role="menu">
                   <div className="menu-label">
-                    {account ? (account.admin ? "Administrator" : "Member") : "Workspace"}
+                    {account
+                      ? account.admin
+                        ? "Administrator"
+                        : "Member"
+                      : "Workspace"}
                   </div>
-                  <div className="menu-item" role="presentation" style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>
+                  <div
+                    className="menu-item"
+                    role="presentation"
+                    style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}
+                  >
                     {account?.label || "Account"}
                   </div>
                   <hr className="divider" />
-                  {account?.admin && <a className="menu-item" role="menuitem" href="/admin">
-                    Admin
-                  </a>}
+                  {account?.admin && (
+                    <a className="menu-item" role="menuitem" href="/admin">
+                      Admin
+                    </a>
+                  )}
                   <a
                     className="menu-item danger"
                     role="menuitem"

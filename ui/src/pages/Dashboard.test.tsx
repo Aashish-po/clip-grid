@@ -13,7 +13,11 @@ vi.mock("../lib/api", () => ({ apiFetch: vi.fn(), useSync: () => null }));
 
 it("shows the empty Inbox summary", async () => {
   vi.mocked(apiFetch).mockResolvedValue({ clips: [], failures: [] });
-  render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <Dashboard />
+    </MemoryRouter>,
+  );
   expect(await screen.findByText("No clips yet")).toBeVisible();
   expect(apiFetch).toHaveBeenCalledWith("/api/inbox");
 });
@@ -28,11 +32,27 @@ it("allows retry and refreshes the Inbox summary after upload", async () => {
     }
     if (path === "/api/inbox") {
       if (++reads === 1) throw new Error("Offline");
-      return { clips: [{ jobId: "j", clipId: "c", title: "Highlight", clip: {}, duration: 5, score: 70 }], failures: [] };
+      return {
+        clips: [
+          {
+            jobId: "j",
+            clipId: "c",
+            title: "Highlight",
+            clip: {},
+            duration: 5,
+            score: 70,
+          },
+        ],
+        failures: [],
+      };
     }
     return {};
   });
-  const { container } = render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  const { container } = render(
+    <MemoryRouter>
+      <Dashboard />
+    </MemoryRouter>,
+  );
   const input = container.querySelector('input[type="file"]')!;
   const file = new File(["abc"], "clip.mp4", { type: "video/mp4" });
   const upload = () => fireEvent.change(input, { target: { files: [file] } });
@@ -44,5 +64,10 @@ it("allows retry and refreshes the Inbox summary after upload", async () => {
   expect(await screen.findByText("Highlight")).toBeVisible();
   expect(reads).toBe(2);
   expect(forms).toHaveLength(2);
-  for (const body of forms) expect(Object.fromEntries(body)).toEqual({ file, options: "{}", creator: "" });
+  for (const body of forms)
+    expect(Object.fromEntries(body)).toEqual({
+      file,
+      options: "{}",
+      creator: "",
+    });
 });

@@ -81,7 +81,10 @@ function parseSource(raw: string): { kind: SourceKind; url: string } | null {
       break;
     }
   }
-  if (kind === "other" && VIDEO_EXTENSIONS.some((ext) => parsed.pathname.toLowerCase().endsWith(ext)))
+  if (
+    kind === "other" &&
+    VIDEO_EXTENSIONS.some((ext) => parsed.pathname.toLowerCase().endsWith(ext))
+  )
     kind = "direct";
 
   return { kind, url: parsed.toString() };

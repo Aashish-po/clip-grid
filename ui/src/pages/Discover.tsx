@@ -187,9 +187,10 @@ function StreamPlayer({
   const visible = useLazyVisible(ref);
   const src = playerUrl(selection);
   // The page's CSP only allows media from this server, so TikTok's HLS goes through the live proxy.
-  const hlsUrl = src || !selection.hls
-    ? ""
-    : `/api/live/proxy.m3u8?url=${encodeURIComponent(selection.hls)}`;
+  const hlsUrl =
+    src || !selection.hls
+      ? ""
+      : `/api/live/proxy.m3u8?url=${encodeURIComponent(selection.hls)}`;
   const canPlay = !selection.gated || gatedStarted;
 
   useEffect(() => {
@@ -709,7 +710,8 @@ export default function Discover() {
                 ) : (
                   live.data && (
                     <p>
-                      {rows.length} channels streaming now on Twitch, YouTube and TikTok
+                      {rows.length} channels streaming now on Twitch, YouTube
+                      and TikTok
                     </p>
                   )
                 )}

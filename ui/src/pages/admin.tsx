@@ -55,7 +55,9 @@ export default function Admin() {
     setRefreshing(true);
     setError("");
     try {
-      const status = await apiFetch<{ user: { is_admin: boolean } }>("/api/status");
+      const status = await apiFetch<{ user: { is_admin: boolean } }>(
+        "/api/status",
+      );
       setAllowed(status.user.is_admin);
       if (!status.user.is_admin) return;
       const [ov, st, sp] = await Promise.all([
@@ -179,9 +181,14 @@ export default function Admin() {
     return (
       <main className="page stack">
         <p role="status">
-          {loading ? "Checking access..." : error || "Only administrators can manage this workspace. Ask your administrator for help with speech models or storage."}
+          {loading
+            ? "Checking access..."
+            : error ||
+              "Only administrators can manage this workspace. Ask your administrator for help with speech models or storage."}
         </p>
-        <Link to="/app" className="btn-secondary">Back to dashboard</Link>
+        <Link to="/app" className="btn-secondary">
+          Back to dashboard
+        </Link>
       </main>
     );
   }
@@ -194,14 +201,14 @@ export default function Admin() {
           subtitle="Manage accounts, server storage, and local speech models."
           actions={
             <div className="row">
-                <button
-                  type="button"
-                  onClick={() => void loadAdminData()}
-                  disabled={loading || refreshing}
-                  className="btn-secondary"
-                >
-                  Refresh
-                </button>
+              <button
+                type="button"
+                onClick={() => void loadAdminData()}
+                disabled={loading || refreshing}
+                className="btn-secondary"
+              >
+                Refresh
+              </button>
               <Link to="/app" className="btn-primary">
                 Back to App
               </Link>

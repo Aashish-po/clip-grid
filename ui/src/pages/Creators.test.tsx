@@ -11,7 +11,11 @@ import Creators from "./Creators";
 vi.mock("../lib/api", () => ({ apiFetch: vi.fn() }));
 
 it("refreshes the profile after editing", async () => {
-  const profile = { id: "one", name: "First", channel: "https://twitch.tv/first" };
+  const profile = {
+    id: "one",
+    name: "First",
+    channel: "https://twitch.tv/first",
+  };
   vi.mocked(apiFetch).mockImplementation(async (path, options) => {
     if (options?.method === "PUT" && path === "/api/creator-profiles/one") {
       profile.name = JSON.parse(String(options.body)).name;
@@ -19,9 +23,15 @@ it("refreshes the profile after editing", async () => {
     }
     return [{ ...profile }];
   });
-  render(<MemoryRouter><Creators /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <Creators />
+    </MemoryRouter>,
+  );
   fireEvent.click(await screen.findByLabelText("Edit First"));
-  fireEvent.change(screen.getByDisplayValue("First"), { target: { value: "Second" } });
+  fireEvent.change(screen.getByDisplayValue("First"), {
+    target: { value: "Second" },
+  });
   fireEvent.click(screen.getByText("Save Changes"));
   expect(await screen.findByLabelText("Edit Second")).toBeVisible();
   expect(apiFetch).toHaveBeenLastCalledWith("/api/creator-profiles");

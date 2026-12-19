@@ -1,5 +1,10 @@
 <h2>Decide what needs changing</h2>
-<p>For a typo in a post title, open the clip in the Inbox and choose <strong>Edit copy</strong>, then <strong>Save copy</strong>. For words that appear in the video itself, use the editor. A change to the post description leaves the rendered frames untouched.</p>
+<p>
+  For a typo in a post title, open the clip in the Inbox and choose
+  <strong>Edit copy</strong>, then <strong>Save copy</strong>. For words that
+  appear in the video itself, use the editor. A change to the post description
+  leaves the rendered frames untouched.
+</p>
 <ol>
   <li>
     Choose <strong>Edit</strong> or <strong>Open in Studio</strong> on a clip.
@@ -31,10 +36,30 @@
 </p>
 <h2>Pick a layout for the footage</h2>
 <ul>
-  <li><strong>One speaker.</strong> Try the centre crop when the speaker stays in the middle. Watch a moment where they lean or gesture to see how much room the crop leaves.</li>
-  <li><strong>Two people side by side.</strong> Split screen stacks the left and right halves. If someone crosses the centre line, try full frame with blurred fill to keep both people visible.</li>
-  <li><strong>Screen recording.</strong> Start with full frame. Read the smallest label on a phone and check whether captions cover the buttons being demonstrated.</li>
-  <li><strong>Gameplay.</strong> Check the facecam corner during an important action. Keep the score, map and subtitles visible.</li>
+  <li>
+    <strong>One speaker.</strong> Try the centre crop when the speaker stays in
+    the middle. Watch a moment where they lean or gesture to see how much room
+    the crop leaves.
+  </li>
+  <li>
+    <strong>Two people side by side.</strong> Split screen stacks the left and
+    right halves. If someone crosses the centre line, try full frame with
+    blurred fill to keep both people visible.
+  </li>
+  <li>
+    <strong>Screen recording.</strong> Start with full frame. Read the smallest
+    label on a phone and check whether captions cover the buttons being
+    demonstrated.
+  </li>
+  <li>
+    <strong>Gameplay.</strong> Check the facecam corner during an important
+    action. Keep the score, map and subtitles visible.
+  </li>
 </ul>
 <h2>Reuse a look without changing the original</h2>
-<p>Choose <strong>Save a copy</strong> before experimenting with an existing style. Give the copy a name you will recognize, such as “Interview, two speakers”. Apply it to one clip and render it. Reopen the finished clip in the Library to check the MP4 before using the style again.</p>
+<p>
+  Choose <strong>Save a copy</strong> before experimenting with an existing
+  style. Give the copy a name you will recognize, such as “Interview, two
+  speakers”. Apply it to one clip and render it. Reopen the finished clip in the
+  Library to check the MP4 before using the style again.
+</p>
