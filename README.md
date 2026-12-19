@@ -10,6 +10,8 @@
 
 ![ClipGrid App Preview](ui/public/preview.png)
 
+[Watch the ClipGrid promo video](clipgrid-promo.mp4)
+
 ClipGrid turns recordings and live streams into short vertical videos. Drop a file on the Dashboard or paste a YouTube, Twitch or Kick link. Review highlights in the Inbox, choose a caption style and download an MP4. You can do this on your own computer without a cloud AI key or a social account.
 
 Read the [creator guides](https://aashish-po.github.io/clip-grid/#guide) or open `index.html` locally. For a shared installation, start with the [deployment guide](DEPLOY.md).
