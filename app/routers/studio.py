@@ -303,6 +303,55 @@ def save_clip_text(
     }
 
 
+@router.patch("/api/jobs/{jid}/transcript")
+def edit_transcript(jid: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Edit the master transcript once; overlapping clips are marked for a caption re-render."""
+    _throttle(
+        f"transcript_edit:{ctx.uid()}",
+        20,
+        60,
+        "Too many transcript edits. Wait a moment.",
+    )
+    job = _job_or_404(jid)
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Send the changes as a group of settings.")
+    try:
+        return jobs.edit_transcript(job, body)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/api/jobs/{jid}/clips/{cid}/captions")
+def clip_captions(jid: str, cid: str) -> dict[str, Any]:
+    """Words on screen for this clip, resolved from the master transcript: preview without a render."""
+    job = _job_or_404(jid)
+    clip = _clip_or_404(job, cid)
+    words = jobs.clip_captions(job, clip)
+    return {
+        "ok": True,
+        "words": words,
+        "dirty": bool(clip.get("captions_dirty")),
+        "text": " ".join(str(w.get("w", "")) for w in words),
+    }
+
+
+@router.post("/api/jobs/{jid}/clips/sync-renders")
+def sync_renders(jid: str) -> dict[str, Any]:
+    """Make again only the clips whose captions are out of date with the master transcript."""
+    _throttle(
+        f"sync_renders:{ctx.uid()}", 10, 60, "Too many re-renders. Wait a moment."
+    )
+    job = _job_or_404(jid)
+    dirty = [
+        c["id"]
+        for c in job["clips"]
+        if c.get("captions_dirty") and c.get("status") not in ("queued", "rendering")
+    ]
+    for cid in dirty:
+        jobs.request_render(jid, cid, {})
+    return {"ok": True, "queued": dirty}
+
+
 @router.get("/api/jobs/{jid}/stages")
 def get_job_stages(jid: str) -> dict[str, Any]:
     job = _job_or_404(jid)

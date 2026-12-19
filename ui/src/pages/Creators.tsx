@@ -56,6 +56,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
   twitch: "Twitch",
   kick: "Kick",
+  tiktok: "TikTok",
 };
 
 const platformLabel = (value?: string) =>
@@ -591,7 +592,7 @@ export default function CreatorsPage() {
                   onChange={(e) =>
                     setFormData({ ...formData, channel: e.target.value })
                   }
-                  placeholder="https://twitch.tv/..."
+                  placeholder="https://twitch.tv/... or https://tiktok.com/@..."
                 />
               </div>
 

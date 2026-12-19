@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -1033,6 +1034,106 @@ def _f(v: Any) -> float:
         return -1.0
 
 
+def transcript_rev(words: list[Any]) -> str:
+    """Short fingerprint of the source transcript: a clip is out of date when it differs."""
+    return hashlib.sha256(
+        json.dumps(words, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()[:12]
+
+
+def load_words(job: dict[str, Any]) -> list[Any]:
+    """The job's master transcript: words.json first, then the words kept on the job itself."""
+    try:
+        words = json.loads(
+            (Path(job["dir"]) / "words.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        words = list(job.get("words") or [])
+    return words if isinstance(words, list) else []
+
+
+def edit_transcript(job: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """Change the master transcript once, then mark only the clips that overlap it for a new caption.
+
+    `changes` is {"edits": [{"s": 1.2, "w": "new"}...]} (words matched by their start second) or
+    {"find": "clipgrid", "replace": "ClipGrid", "case": false} for a whole-video replace. A changed word keeps
+    its timing, and the edit is written once at the end, not per word.
+    """
+    words = load_words(job)
+    if not words:
+        raise ValueError("This video has no transcript to edit yet.")
+    before = transcript_rev(words)
+    touched: list[tuple[float, float]] = []
+    edits = changes.get("edits")
+    if isinstance(edits, list):
+        by_start = {round(_f(w.get("s")), 2): w for w in words if isinstance(w, dict)}
+        for edit in edits[:500]:
+            if not isinstance(edit, dict):
+                continue
+            w = by_start.get(round(_f(edit.get("s")), 2))
+            if not w or not str(edit.get("w", "")).strip():
+                continue
+            touched.append((_f(w.get("s")), _f(w.get("e"))))
+            w["w"] = str(edit["w"]).strip()[:80]
+    elif isinstance(changes.get("find"), str):
+        find = changes["find"]
+        replace = str(changes.get("replace") or "")
+        if not find.strip() or len(find) > 80 or len(replace) > 80:
+            raise ValueError("Type what to find, and what to put in its place.")
+        flags = 0 if changes.get("case") else re.IGNORECASE
+        pattern = re.compile(re.escape(find), flags)
+        for w in words:
+            if not isinstance(w, dict):
+                continue
+            old = str(w.get("w", ""))
+            new = pattern.sub(replace, old)
+            if new != old:
+                touched.append((_f(w.get("s")), _f(w.get("e"))))
+                w["w"] = new
+    else:
+        raise ValueError("Send the words to change, or a find and a replace.")  # noqa: TRY004
+    if not touched:
+        return {"ok": True, "changed": 0, "rev": before, "clips": []}
+    path = Path(job["dir"]) / "words.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(
+        path
+    )  # once for the whole edit: a 3-hour stream is tens of thousands of words
+    rev = transcript_rev(words)
+    lo = min(s for s, _ in touched)
+    hi = max(e for _, e in touched)
+    dirty = []
+    with _lock:
+        for clip in job["clips"]:
+            if clip.get("status") in ("queued", "rendering"):
+                continue
+            if _f(clip.get("start")) <= hi and _f(clip.get("end")) >= lo:
+                # fixed_words is keyed only by the clip span, so it would otherwise be reused as is.
+                clip.pop("fixed_words", None)
+                clip.pop("fixed_for", None)
+                clip.update(transcript_rev=rev, captions_dirty=True)
+                dirty.append(clip["id"])
+    save(job)
+    return {"ok": True, "changed": len(touched), "rev": rev, "clips": dirty}
+
+
+def clip_captions(job: dict[str, Any], clip: dict[str, Any]) -> list[dict[str, Any]]:
+    """The words on screen for this clip, resolved right now: no render, no AI call.
+
+    The clip window is cut out of the master transcript and its times start again at zero, exactly as
+    render_one does it, so a caption edited in the transcript shows up in the preview at once.
+    """
+    start, end = _f(clip.get("start")), _f(clip.get("end"))
+    return [
+        dict(w, s=round(_f(w.get("s")) - start, 2), e=round(_f(w.get("e")) - start, 2))
+        for w in load_words(job)
+        if isinstance(w, dict)
+        and start - 1 <= _f(w.get("s")) <= end + 1
+        and str(w.get("w", "")).strip() != ">>"
+    ]
+
+
 def render_one(
     job: dict[str, Any],
     clip: dict[str, Any],
@@ -1110,7 +1211,16 @@ def render_one(
         # A watchdog may have marked the clip while FFmpeg was finishing.
         if clip.get("status") == "error":
             return
-        clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
+        clip.update(
+            out,
+            status="done",
+            version=clip.get("version", 0) + 1,
+            error=None,
+            captions_dirty=False,
+            transcript_rev=transcript_rev(words)
+            if words
+            else clip.get("transcript_rev"),
+        )
         post = {
             k: clip[k]
             for k in (

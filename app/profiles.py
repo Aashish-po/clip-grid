@@ -30,7 +30,22 @@ PIC_HOSTS = (
     "static-cdn.jtvnw.net",
     "files.kick.com",
 )
+PIC_HOST_SUFFIXES = (
+    "tiktokcdn.com",
+    "tiktokcdn-us.com",
+    "tiktokcdn-eu.com",
+    "tiktokcdn-in.com",
+)
 MAX_PIC = 600_000
+
+
+def pic_host_ok(host: str) -> bool:
+    """True for a trusted avatar/thumbnail host, including TikTok's rotating CDN names."""
+    name = (host or "").lower().strip(".")
+    return name in PIC_HOSTS or any(
+        name == suffix or name.endswith("." + suffix) for suffix in PIC_HOST_SUFFIXES
+    )
+
 
 # Bounded worker pool so background lookups never spawn unbounded threads.
 _pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="profiles")
@@ -41,6 +56,8 @@ _live_locks: dict[str, threading.Lock] = {}
 LIVE_SHARED_FOR = 75  # Seconds a shared live-status result stays warm across callers.
 
 _cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_tiktok_cookies: dict[str, str] = {}
+_tiktok_lock = threading.Lock()
 _busy: set[tuple[str | None, str]] = set()
 _tried: dict[tuple[str | None, str], float] = {}
 _again: set[tuple[str | None, str]] = set()
@@ -72,7 +89,7 @@ def _meta(html: str, prop: str) -> str:
 def _picture(url: str) -> tuple[bytes, str] | None:
     """Download an avatar image only from trusted platform CDN hosts; return (bytes, mime_type)."""
     parsed = urlparse(url or "")
-    if parsed.scheme != "https" or (parsed.hostname or "") not in PIC_HOSTS:
+    if parsed.scheme != "https" or not pic_host_ok(parsed.hostname or ""):
         return None
     ctype, data = _get(url, "image/*", MAX_PIC + 1)
     ctype = ctype.split(";")[0].strip()
@@ -104,6 +121,8 @@ def platform_of(url: str) -> str:
         return "Twitch"
     if "kick" in host:
         return "Kick"
+    if "tiktok" in host:
+        return "TikTok"
     return ""
 
 
@@ -152,13 +171,13 @@ def _fetch(url: str, plat: str) -> dict[str, Any]:
         }
     elif plat == "Twitch" and (tw := _twitch_profile(url)):
         out = tw
-    elif plat in ("YouTube", "Twitch"):
+    elif plat in ("YouTube", "Twitch", "TikTok"):
         _, raw = _get(url)
         html = raw.decode("utf-8", "replace")
         name = _meta(html, "og:title")
         if plat == "Twitch":
             name = re.sub(r"\s*-\s*(Live on )?Twitch\s*$", "", name)
-        if not name or name.lower() in ("youtube", "twitch"):
+        if not name or name.lower() in ("youtube", "twitch", "tiktok"):
             raise ValueError("Couldn't find that channel. Check the link.")
         subs = ""
         if plat == "YouTube":
@@ -173,7 +192,7 @@ def _fetch(url: str, plat: str) -> dict[str, Any]:
             "pic_url": _meta(html, "og:image"),
         }
     else:
-        raise ValueError("Channel links must be from YouTube, Twitch or Kick.")
+        raise ValueError("Channel links must be from YouTube, Twitch, Kick or TikTok.")
 
     try:
         out["pic"] = _picture(str(out.pop("pic_url") or ""))
@@ -329,6 +348,111 @@ def _no_date(title: str) -> str:
     ).strip()
 
 
+TIKTOK_LIVE_PAGE = "https://www.tiktok.com/live"
+
+
+def _tiktok_client() -> httpx.Client:
+    return httpx.Client(headers=UA, timeout=10, follow_redirects=True)
+
+
+def _tiktok_prepare(client: httpx.Client) -> None:
+    """Load TikTok's guest cookies once; its public web endpoints reject requests without ttwid."""
+    with _tiktok_lock:
+        cached = dict(_tiktok_cookies)
+    if cached:
+        client.cookies.update(cached)
+    if client.cookies.get("ttwid"):
+        return
+    try:
+        client.get(TIKTOK_LIVE_PAGE)
+    except httpx.HTTPError:
+        return
+    with _tiktok_lock:
+        _tiktok_cookies.clear()
+        _tiktok_cookies.update(dict(client.cookies))
+
+
+def _tiktok_forget(client: httpx.Client) -> None:
+    with _tiktok_lock:
+        _tiktok_cookies.clear()
+    client.cookies.clear()
+
+
+def _int(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def tiktok_json(
+    path: str, params: Mapping[str, str], referer: str = TIKTOK_LIVE_PAGE
+) -> Mapping[str, Any]:
+    """GET one of TikTok's public web JSON endpoints as a guest.
+
+    TikTok rejects requests without its guest `ttwid` cookie, so the live page is loaded once and the
+    cookie is reused. A rejected request retries once with a fresh guest identity. An empty mapping
+    means TikTok did not answer; callers decide whether that is "offline" or "unavailable".
+    """
+    url = "https://www.tiktok.com" + path
+    with _tiktok_client() as client:
+        payload: Mapping[str, Any] = {}
+        for _attempt in range(2):
+            _tiktok_prepare(client)
+            try:
+                resp = client.get(
+                    url,
+                    params=dict(params),
+                    headers={"Referer": referer, "Accept": "application/json"},
+                )
+                resp.raise_for_status()
+                body = resp.json()
+            except (httpx.HTTPError, ValueError):
+                return {}
+            payload = body if isinstance(body, Mapping) else {}
+            if payload.get("statusCode") == 0 or payload.get("status_code") == 0:
+                return payload
+            _tiktok_forget(client)
+    return payload
+
+
+def _tiktok_live(handle: str) -> dict[str, Any] | None:
+    """The public live-room record for one TikTok handle, or None when it is not live."""
+    params = {
+        "aid": "1988",
+        "app_name": "tiktok_web",
+        "device_platform": "web_pc",
+        "app_language": "en-US",
+        "browser_language": "en-US",
+        "region": "US",
+        "user_is_login": "false",
+        "uniqueId": handle,
+        "sourceType": "54",
+        "staleTime": "600000",
+    }
+    payload = tiktok_json(
+        "/api-live/user/room", params, f"https://www.tiktok.com/@{handle}/live"
+    )
+    data = payload.get("data")
+    room = (data if isinstance(data, Mapping) else {}).get("liveRoom")
+    user = (data if isinstance(data, Mapping) else {}).get("user")
+    room = room if isinstance(room, Mapping) else {}
+    user = user if isinstance(user, Mapping) else {}
+    room_id = str(user.get("roomId") or "")
+    status = _int(room.get("status") or user.get("status"))
+    if status != 2 or not room_id.isdigit():
+        return None
+    stats = room.get("liveRoomStats")
+    viewers = _int((stats if isinstance(stats, Mapping) else {}).get("userCount"))
+    return {
+        "live": True,
+        "viewers": viewers or None,
+        "title": " ".join(str(room.get("title") or "").split())[:160],
+        "started": _int(room.get("startTime")) or None,
+        "embed": room_id,
+    }
+
+
 def live_now(platform: str, url: str) -> dict[str, Any]:
     """Return live status {live, viewers, title, started, embed} for a channel URL."""
     clean_url = url.rstrip("/")
@@ -340,6 +464,13 @@ def live_now(platform: str, url: str) -> dict[str, Any]:
         "embed": "",
     }
     path = urlparse(clean_url).path.strip("/").split("/")
+
+    if platform == "TikTok":
+        handle = (path[0] if path else "").lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9_.]{1,50}", handle):
+            return offline
+        found = _tiktok_live(handle)
+        return found if found is not None else offline
 
     if platform == "Kick":
         slug = path[0]

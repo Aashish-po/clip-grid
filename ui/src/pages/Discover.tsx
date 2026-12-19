@@ -13,7 +13,7 @@ import "../styles/discover.css";
 interface Stream {
   key: string;
   name: string;
-  platform: "twitch" | "youtube" | "kick";
+  platform: "twitch" | "youtube" | "kick" | "tiktok";
   channels: Record<string, string>;
   viewers: number;
   title: string;
@@ -23,6 +23,8 @@ interface Stream {
   pic: string;
   followers: number;
   gated: boolean;
+  /** HLS address for a platform without an embeddable player (TikTok live). */
+  hls?: string;
 }
 
 interface FamousStreamer {
@@ -31,7 +33,13 @@ interface FamousStreamer {
   channels: Record<string, string>;
   cover: string;
   pic: string;
-  live: { platform: string; viewers: number; embed: string; thumb: string; gated: boolean } | null;
+  live: {
+    platform: string;
+    viewers: number;
+    embed: string;
+    thumb: string;
+    gated: boolean;
+  } | null;
   followers: number;
   group: string;
 }
@@ -72,6 +80,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   twitch: "Twitch",
   youtube: "YouTube",
   kick: "Kick",
+  tiktok: "TikTok",
 };
 
 function platformName(platform: string) {
@@ -88,6 +97,7 @@ interface PlayerSelection {
   thumb: string;
   viewers: number;
   gated: boolean;
+  hls?: string;
 }
 
 function playerFor(stream: Stream): PlayerSelection {
@@ -101,6 +111,7 @@ function playerFor(stream: Stream): PlayerSelection {
     thumb: stream.thumb,
     viewers: stream.viewers,
     gated: stream.gated,
+    hls: stream.hls,
   };
 }
 
@@ -141,6 +152,7 @@ function playerUrl(selection: PlayerSelection) {
   if (selection.platform === "kick") {
     return `https://player.kick.com/${encodeURIComponent(selection.embed)}?muted=true&autoplay=true`;
   }
+  // TikTok has no embeddable live player; its HLS address plays in a <video> instead.
   return "";
 }
 
@@ -174,9 +186,42 @@ function StreamPlayer({
   onPlayGated: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const visible = useLazyVisible(ref);
   const src = playerUrl(selection);
+  // The page's CSP only allows media from this server, so TikTok's HLS goes through the live proxy.
+  const hlsUrl = src || !selection.hls
+    ? ""
+    : `/api/live/proxy.m3u8?url=${encodeURIComponent(selection.hls)}`;
   const canPlay = !selection.gated || gatedStarted;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !visible || !hlsUrl || !canPlay) return;
+    let hls: { destroy: () => void } | null = null;
+    let cancelled = false;
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = hlsUrl;
+      void video.play().catch(() => {});
+    } else {
+      void import("hls.js").then(({ default: HlsCtor }) => {
+        if (cancelled || !HlsCtor.isSupported()) return;
+        const instance = new HlsCtor();
+        instance.loadSource(hlsUrl);
+        instance.attachMedia(video);
+        instance.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+          void video.play().catch(() => {});
+        });
+        hls = instance;
+      });
+    }
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [hlsUrl, visible, canPlay]);
 
   return (
     <div className="discover-player" ref={ref}>
@@ -187,6 +232,15 @@ function StreamPlayer({
           title={`${selection.name} live stream`}
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+        />
+      ) : visible && canPlay && hlsUrl ? (
+        <video
+          key={selection.key}
+          ref={videoRef}
+          controls
+          autoPlay
+          muted
+          playsInline
         />
       ) : (
         <div
@@ -206,6 +260,15 @@ function StreamPlayer({
               >
                 Play {selection.name}
               </button>
+            ) : !src && !hlsUrl && selection.channel ? (
+              <a
+                className="btn-primary"
+                href={selection.channel}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open {selection.name} on {platformName(selection.platform)}
+              </a>
             ) : (
               <span>
                 {visible ? "Stream unavailable" : "Player loads when visible"}
@@ -241,7 +304,9 @@ async function ensureCreator(stream: Stream): Promise<{
     ...(existing?.channels ?? {}),
     ...stream.channels,
   };
-  const path = existing ? `/api/creator-profiles/${encodeURIComponent(existing.id)}` : "/api/creator-profiles";
+  const path = existing
+    ? `/api/creator-profiles/${encodeURIComponent(existing.id)}`
+    : "/api/creator-profiles";
   const profile = await apiFetch<Creator>(path, {
     method: existing ? "PUT" : "POST",
     body: JSON.stringify({
@@ -257,6 +322,7 @@ async function ensureCreator(stream: Stream): Promise<{
 export default function Discover() {
   const [kind, setKind] = useState("gaming");
   const [lang, setLang] = useState("en");
+  const [platformFilter, setPlatformFilter] = useState("all");
   const [selectedKey, setSelectedKey] = useState("");
   const [gatedKey, setGatedKey] = useState("");
   const [searchText, setSearchText] = useState("");
@@ -304,7 +370,9 @@ export default function Discover() {
     }
   };
 
-  const rows = live.data?.streams ?? EMPTY_STREAMS;
+  const rows = (live.data?.streams ?? EMPTY_STREAMS).filter(
+    (row) => platformFilter === "all" || row.platform === platformFilter,
+  );
   const selected = useMemo(() => {
     const stream = [...rows, ...(searchRows ?? [])].find(
       (row) => row.key === selectedKey,
@@ -416,6 +484,25 @@ export default function Discover() {
                 setKind(value);
                 setSelectedKey("");
               }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="discover-chips" role="group" aria-label="Platform">
+          {[
+            ["all", "All platforms"],
+            ["twitch", "Twitch"],
+            ["youtube", "YouTube"],
+            ["kick", "Kick"],
+            ["tiktok", "TikTok"],
+          ].map(([value, label]) => (
+            <button
+              type="button"
+              key={value}
+              className={`discover-chip${platformFilter === value ? " active" : ""}`}
+              aria-pressed={platformFilter === value}
+              onClick={() => setPlatformFilter(value)}
             >
               {label}
             </button>
@@ -617,9 +704,17 @@ export default function Discover() {
               <div>
                 <h2 id="live-list-title">Live streams</h2>
                 {live.error ? (
-                  <p>{rows.length ? "Showing the last available streams." : "Live listings are unavailable. Try again when connected."}</p>
-                ) : live.data && (
-                  <p>{rows.length} channels streaming now on Twitch and YouTube</p>
+                  <p>
+                    {rows.length
+                      ? "Showing the last available streams."
+                      : "Live listings are unavailable. Try again when connected."}
+                  </p>
+                ) : (
+                  live.data && (
+                    <p>
+                      {rows.length} channels streaming now on Twitch, YouTube and TikTok
+                    </p>
+                  )
                 )}
               </div>
             </div>
@@ -703,7 +798,8 @@ export default function Discover() {
                               platform: live.platform.toLowerCase() as
                                 | "kick"
                                 | "twitch"
-                                | "youtube",
+                                | "youtube"
+                                | "tiktok",
                               channels: person.channels,
                               viewers: live.viewers,
                               title: "",

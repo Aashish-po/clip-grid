@@ -21,7 +21,7 @@ interface LiveStream {
   title: string;
   creator_id?: string | number | null;
   creator_name: string;
-  platform: "youtube" | "twitch" | "kick" | "custom";
+  platform: "youtube" | "twitch" | "kick" | "tiktok" | "custom";
   source_url: string;
   hls_url: string;
   thumbnail_url?: string;
@@ -60,6 +60,18 @@ function CreatorLogo({
     </span>
   );
 }
+
+const PLATFORM_LABELS: Record<string, string> = {
+  youtube: "YouTube",
+  twitch: "Twitch",
+  kick: "Kick",
+  tiktok: "TikTok",
+  custom: "Custom",
+  hls: "HLS",
+};
+
+const platformLabel = (value: string) =>
+  PLATFORM_LABELS[value.toLowerCase()] ?? value;
 
 type ManualRequestState = "queued" | "processing" | "completed" | "failed";
 
@@ -601,7 +613,7 @@ export function LiveConsole() {
             <input
               type="url"
               required
-              placeholder="Paste YouTube / Twitch / Kick live URL..."
+              placeholder="Paste YouTube / Twitch / Kick / TikTok live URL..."
               value={newUrl}
               onChange={(e) => setNewUrl(e.target.value)}
               className="w-full md:w-80 rounded-lg border border-line bg-surface-1 px-3 py-2 text-sm text-fg placeholder-fg-muted focus:border-primary-500 focus:outline-none"
@@ -660,7 +672,7 @@ export function LiveConsole() {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between text-[11px] mb-1">
                               <span className="uppercase font-semibold text-fg-muted">
-                                {s.platform}
+                                {platformLabel(s.platform)}
                               </span>
                               <span className="text-danger font-bold">
                                 ● LIVE
@@ -880,7 +892,7 @@ export function LiveConsole() {
                     </div>
                     <p className="text-xs text-fg-secondary mt-0.5">
                       {currentStream.creator_name} •{" "}
-                      {currentStream.platform.toUpperCase()}
+                      {platformLabel(currentStream.platform).toUpperCase()}
                       {liveStatus
                         ? ` • Buffer: ${Math.round(liveStatus.bufferSeconds)}s • Words: ${liveStatus.words} • AI Checks: ${liveStatus.checks ?? 0}`
                         : ""}
