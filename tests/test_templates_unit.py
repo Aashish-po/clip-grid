@@ -42,6 +42,29 @@ class TemplatesTests(unittest.TestCase):
         self.assertEqual(templates._pct(-5, 10), 0)
         self.assertEqual(templates._pct(150, 10), 100)
 
+    def test_platform_y_kept_only_for_known_platforms_and_bounded(self) -> None:
+        """Per-platform caption Y overrides survive cleaning only when valid."""
+        look = templates.clean_look(
+            {
+                "cap": {
+                    "y": 70,
+                    "platform_y": {
+                        "tiktok": 65,
+                        "reels": 500,
+                        "shorts": "x",
+                        "bogus": 40,
+                    },
+                }
+            }
+        )
+        self.assertEqual(look["cap"]["y"], 70)
+        self.assertEqual(
+            look["cap"]["platform_y"], {"tiktok": 65, "reels": 100, "shorts": 72}
+        )
+
+    def test_platform_y_absent_is_empty(self) -> None:
+        self.assertEqual(templates.clean_look({})["cap"]["platform_y"], {})
+
     def test_hex_valid(self) -> None:
         """_hex() returns valid hex color."""
         self.assertEqual(templates._hex("ff0000", "000000"), "FF0000")

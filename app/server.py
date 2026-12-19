@@ -832,7 +832,9 @@ def serve_media(job_id: str, filename: str, download: str = "") -> FileResponse:
         (
             c
             for c in job["clips"]
-            if c.get("file") == filename or c.get("cover") == filename
+            if c.get("file") == filename
+            or c.get("cover") == filename
+            or filename in (c.get("variants") or {}).values()
         ),
         None,
     )

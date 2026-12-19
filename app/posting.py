@@ -648,7 +648,21 @@ def _run_post(post_id: int) -> None:
         if not acc:
             raise RuntimeError("That account was disconnected.")
 
-        path = Path(str(job["dir"])) / "clips" / str(clip["file"])
+        variants = (
+            clip.get("variants") if isinstance(clip.get("variants"), dict) else {}
+        )
+        variant = variants.get(
+            {"youtube": "shorts", "instagram": "reels", "tiktok": "tiktok"}.get(
+                str(acc["platform"]), ""
+            )
+        )
+        if variant and not (Path(str(job["dir"])) / "clips" / str(variant)).is_file():
+            variant = None  # a variant that was deleted or never written: post the shared file
+        path = (
+            Path(str(job["dir"])) / "clips" / str(variant)
+            if variant
+            else Path(str(job["dir"])) / "clips" / str(clip["file"])
+        )
         creator = creators.get(job.get("creator")) or dict(
             creators.DEFAULTS, name="clips"
         )

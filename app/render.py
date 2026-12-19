@@ -188,6 +188,9 @@ _FILLS = (
     "right",
     "gameplay",
 )  # layouts where the picture covers the whole frame
+# Caption height per platform, as a percent of the frame: higher up the frame clears the
+# platform's bottom UI. One "bundle" render writes a clip for each of these.
+PLATFORM_CAP_Y: dict[str, float] = {"tiktok": 68.0, "reels": 74.0, "shorts": 77.0}
 
 
 def _ts(t: float) -> str:
@@ -623,14 +626,27 @@ def _render_in(
     W: int = config.OUT_W,
     H: int = config.OUT_H,
     speaker: float | None = None,
+    variants: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    (work / f"{name}.ass").write_text(ass, encoding="utf-8")
+    # variants: platform -> its own ass text. The picture is decoded and laid out once, then each
+    # variant burns its captions and encodes from the same layout output.
+    asses = {f"{name}_{p}": t for p, t in variants.items()} if variants else {name: ass}
+    for suffix, text in asses.items():
+        (work / f"{suffix}.ass").write_text(text, encoding="utf-8")
     (work / "f").mkdir()
     for font_file in config.FONTS_DIR.glob("*.ttf"):
         shutil.copyfile(font_file, work / "f" / font_file.name)
-    fc = (
-        _filter(layout, fg_h, face, W, H, speaker) + f"[v0]ass={name}.ass:fontsdir=f[v]"
-    )
+    names = list(asses)
+    if variants:
+        fc = _filter(layout, fg_h, face, W, H, speaker).rstrip(";")
+        fc += f";[v0]split={len(names)}" + "".join(f"[s{i}]" for i in range(len(names)))
+        for i, suffix in enumerate(names):
+            fc += f";[s{i}]ass={suffix}.ass:fontsdir=f[o{i}]"
+    else:
+        fc = (
+            _filter(layout, fg_h, face, W, H, speaker)
+            + f"[v0]ass={name}.ass:fontsdir=f[v]"
+        )
     base = [
         "ffmpeg",
         "-y",
@@ -644,23 +660,28 @@ def _render_in(
         str(src),
         "-filter_complex",
         fc,
-        "-map",
-        "[v]",
-        "-map",
-        "0:a:0",
-        "-af",
-        "loudnorm=I=-14:TP=-1.5:LRA=11",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
-        "-ar",
-        "48000",
     ]
-    for k, v in (meta or {}).items():
-        if v:
-            base += ["-metadata", f"{k}={v}"]
-    base += ["-movflags", "+faststart", "-pix_fmt"]
+
+    def one_output(i: int, suffix: str, enc: list[str]) -> list[str]:
+        out = [
+            "-map",
+            f"[o{i}]" if variants else "[v]",
+            "-map",
+            "0:a:0",
+            "-af",
+            "loudnorm=I=-14:TP=-1.5:LRA=11",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-ar",
+            "48000",
+        ]
+        for k, v in (meta or {}).items():
+            if v:
+                out += ["-metadata", f"{k}={v}"]
+        return out + ["-movflags", "+faststart", "-pix_fmt", *enc, f"{suffix}.mp4"]
+
     encoders: list[tuple[str, list[str]]] = []
     if _encoder_ready("nvenc"):
         encoders.append(
@@ -700,11 +721,12 @@ def _render_in(
         ("x264", ["yuv420p", "-c:v", "libx264", "-crf", "21", "-preset", "veryfast"])
     )
     err: str | None = None
-    deadline = time.monotonic() + RENDER_SECONDS
+    total = RENDER_SECONDS * len(names)
+    deadline = time.monotonic() + total
     for label, enc in encoders:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise subprocess.TimeoutExpired("ffmpeg", RENDER_SECONDS)
+            raise subprocess.TimeoutExpired("ffmpeg", total)
         began = time.monotonic()
         logger.info(
             "Clip encode started: clip=%s encoder=%s duration=%.2fs",
@@ -712,9 +734,12 @@ def _render_in(
             label,
             end - start,
         )
+        command = base + [
+            arg for i, suffix in enumerate(names) for arg in one_output(i, suffix, enc)
+        ]
         try:
             p = subprocess.run(
-                base + enc + [f"{name}.mp4"],
+                command,
                 cwd=work,
                 capture_output=True,
                 check=False,
@@ -722,9 +747,7 @@ def _render_in(
                 encoding="utf-8",
                 errors="replace",
                 creationflags=NO_WINDOW,
-                timeout=min(remaining, RENDER_SECONDS / 3)
-                if label != "x264"
-                else remaining,
+                timeout=min(remaining, total / 3) if label != "x264" else remaining,
             )
         except subprocess.TimeoutExpired:
             logger.warning(
@@ -785,7 +808,19 @@ def _render_in(
     )
     for ext in ("mp4", "jpg", "ass"):
         shutil.move(str(work / f"{name}.{ext}"), str(out_dir / f"{name}.{ext}"))
-    return {"file": f"{name}.mp4", "cover": f"{name}.jpg", "layout": layout}
+    out: dict[str, Any] = {
+        "file": f"{name}.mp4",
+        "cover": f"{name}.jpg",
+        "layout": layout,
+    }
+    if variants:
+        # The bundle's cuts, each kept per platform next to the primary file.
+        out["variants"] = {p: f"{name}_{p}.mp4" for p in variants}
+        for platform in variants:
+            suffix = f"{name}_{platform}"
+            shutil.move(str(work / f"{suffix}.mp4"), str(out_dir / f"{suffix}.mp4"))
+            shutil.move(str(work / f"{suffix}.ass"), str(out_dir / f"{suffix}.ass"))
+    return out
 
 
 def render_clip(
@@ -842,36 +877,57 @@ def render_clip(
         _speaker_center(src, start, end) if look and look["auto_reframe"] else None
     )
     caption_began = time.monotonic()
-    ass = build_ass(
-        words
-        if (
-            look["cap"]["show"]
+
+    def ass_for(cap: float) -> str:
+        return build_ass(
+            words
+            if (
+                look["cap"]["show"]
+                if isinstance(look, Mapping)
+                else clip.get("captions", True)
+            )
+            else [],
+            start,
+            end,
+            str(clip.get("hook", "")),
+            look["cap"]
             if isinstance(look, Mapping)
-            else clip.get("captions", True)
+            else str(clip.get("style", "bounce")),
+            clip.get("highlight_words") or [],
+            resolved_hook_y,
+            cap,
+            look["hook"] if isinstance(look, Mapping) else None,
+            W,
+            H,
         )
-        else [],
-        start,
-        end,
-        str(clip.get("hook", "")),
-        look["cap"] if isinstance(look, Mapping) else str(clip.get("style", "bounce")),
-        clip.get("highlight_words") or [],
-        resolved_hook_y,
-        cap_y,
-        look["hook"] if isinstance(look, Mapping) else None,
-        W,
-        H,
+
+    def with_brand(text: str) -> str:
+        if not (look and (brand := _clean(look["brand_overlay"]))):
+            return text
+        size = min(48, int(W * 0.85 / len(brand)))
+        return (
+            text
+            + f"\nDialogue: 5,{_ts(0)},{_ts(end - start)},Hook,,0,0,0,,"
+            + f"{{\\an8\\pos({W // 2},{H // 24})\\fs{size}\\bord3\\c&HFFFFFF&}}{brand}\n"
+        )
+
+    ass = with_brand(ass_for(cap_y))
+    # A bundle wants the same clip once per platform, each with its captions higher or lower
+    # so they clear that platform's bottom UI. The picture is still made once.
+    overrides = look["cap"].get("platform_y") or {} if isinstance(look, Mapping) else {}
+    variants = (
+        {
+            p: with_brand(ass_for(round(H * float(overrides.get(p, pct)) / 100.0)))
+            for p, pct in PLATFORM_CAP_Y.items()
+        }
+        if clip.get("export_mode") == "bundle"
+        else None
     )
     logger.info(
         "Caption events built: clip=%s elapsed=%.3fs",
         name,
         time.monotonic() - caption_began,
     )
-    if look and (brand := _clean(look["brand_overlay"])):
-        size = min(48, int(W * 0.85 / len(brand)))
-        ass += (
-            f"\nDialogue: 5,{_ts(0)},{_ts(end - start)},Hook,,0,0,0,,"
-            f"{{\\an8\\pos({W // 2},{H // 24})\\fs{size}\\bord3\\c&HFFFFFF&}}{brand}\n"
-        )
     # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
     # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
     # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
@@ -899,6 +955,7 @@ def render_clip(
             speaker=speaker,
             W=W,
             H=H,
+            variants=variants,
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -68,6 +68,12 @@ def _bool(v: Any, d: bool) -> bool:
     return v if isinstance(v, bool) else d
 
 
+def _platform_y(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        return {}
+    return {p: _pct(raw[p], 72) for p in ("tiktok", "reels", "shorts") if p in raw}
+
+
 def _cap(raw: Mapping[str, Any]) -> dict[str, Any]:
     font = str(raw.get("font", "Poppins ExtraBold"))
     if font not in FONTS:
@@ -89,6 +95,7 @@ def _cap(raw: Mapping[str, Any]) -> dict[str, Any]:
         "upper": _bool(raw.get("upper"), True),
         "pop": _num(raw.get("pop"), 100, 130, 112),
         "y": _pct(raw.get("y"), 72),
+        "platform_y": _platform_y(raw.get("platform_y")),
         "bg": _bool(raw.get("bg"), False),
         "bgc": _hex(raw.get("bgc"), "000000"),
     }

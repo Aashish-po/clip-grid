@@ -129,6 +129,7 @@ _LOOK_KEYS = (
     "look",
     "template",
     "aspectRatio",
+    "export_mode",
 )
 _TEXT_KEYS = ("title", "description", "hashtags")
 
