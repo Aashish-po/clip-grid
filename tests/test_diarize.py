@@ -1,4 +1,4 @@
-"""Speaker diarization (plan 03 / SP-02, SP-03).
+"""Speaker diarization .
 
 MFCC sentence embeddings, average-linkage clustering, a silhouette gate (a
 wrong label is worse than no label), one Viterbi smoothing pass, and host
@@ -8,10 +8,13 @@ inference from question rate.
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from app.speech.diarize import (
+    Speaker,
     cluster,
     detect_host,
     diarize,
@@ -22,8 +25,11 @@ from app.speech.diarize import (
 
 
 def _clusters(
-    n_per: int, centres: list[np.ndarray], spread: float = 0.05, seed: int = 0
-):
+    n_per: int,
+    centres: list[NDArray[Any]],
+    spread: float = 0.05,
+    seed: int = 0,
+) -> NDArray[Any]:
     rng = np.random.default_rng(seed)
     out = []
     for c in centres:
@@ -104,7 +110,7 @@ class ViterbiTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
-    def _sp(self, sentences, questions):
+    def _sp(self, sentences: int, questions: int) -> Speaker:
         return {
             "id": "S0",
             "sentences": sentences,

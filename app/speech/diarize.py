@@ -1,4 +1,4 @@
-"""Speaker diarization (plan 03 / SP-02) and host inference (SP-03).
+"""Speaker diarization and host inference .
 
 MFCC sentence embeddings always work with no model file; a WeSpeaker ONNX
 embedder plugs into the same interface when its model is present. Clustering is
@@ -9,9 +9,10 @@ rather than guessing: a wrong label is worse than no label.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import numpy as np
+from numpy.typing import NDArray
 
 MERGE_DISTANCE = 0.45
 MAX_SPEAKERS = 4
@@ -29,27 +30,35 @@ class Speaker(TypedDict):
     is_host: bool
 
 
+class Sentence(TypedDict):
+    i: int
+    text: str
+    speaker_id: str
+
+
 class Diarization(TypedDict):
     version: int
     method: str
     speakers: list[Speaker]
     silhouette: float | None
-    sentences: list[dict]
+    sentences: list[Sentence]
     limitations: list[str]
 
 
 # ---------------------------------------------------------------- embeddings
+def mel2hz(m: float) -> float:
+    return 700 * (10 ** (m / 2595) - 1)
 
 
-def _mel_bank(n_mels: int = N_MELS, fft: int = 512, sr: int = 16000) -> np.ndarray:
-    def hz2mel(f):
-        return 2595 * np.log10(1 + f / 700)
+def hz2mel(hz: float) -> float:
+    return float(2595 * np.log10(1 + hz / 700))
 
-    def mel2hz(m):
-        return 700 * (10 ** (m / 2595) - 1)
 
+def _mel_bank(
+    n_mels: int = N_MELS, fft: int = 512, sr: int = 16000
+) -> NDArray[np.float64]:
     mels = np.linspace(hz2mel(20), hz2mel(7600), n_mels + 2)
-    bins = np.floor((fft + 1) * mel2hz(mels) / sr).astype(int)
+    bins = [int((fft + 1) * mel2hz(float(m)) / sr) for m in mels]
     bank = np.zeros((n_mels, fft // 2 + 1))
     for m in range(1, n_mels + 1):
         lo, mid, hi = bins[m - 1], bins[m], bins[m + 1]
@@ -63,7 +72,7 @@ def _mel_bank(n_mels: int = N_MELS, fft: int = 512, sr: int = 16000) -> np.ndarr
 _BANK = _mel_bank()
 
 
-def _frames(audio: np.ndarray, sr: int = 16000) -> np.ndarray:
+def _frames(audio: NDArray[Any], sr: int = 16000) -> NDArray[np.float64]:
     win, hop = 400, 160
     if len(audio) < win:
         audio = np.pad(audio, (0, win - len(audio)))
@@ -72,7 +81,9 @@ def _frames(audio: np.ndarray, sr: int = 16000) -> np.ndarray:
     return audio[idx].astype(np.float64)
 
 
-def _mfcc_frames(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _mfcc_frames(
+    audio: NDArray[Any],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     frames = _frames(audio)
     frames = np.append(
         frames[:, 0][:, None], frames[:, 1:] - 0.97 * frames[:, :-1], axis=1
@@ -90,7 +101,7 @@ def _mfcc_frames(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate([ceps, delta, dd], axis=1), energy
 
 
-def mfcc_embedding(audio: np.ndarray, sr: int = 16000) -> np.ndarray:
+def mfcc_embedding(audio: NDArray[Any], sr: int = 16000) -> NDArray[Any]:
     """39-d L2-normalised mean over voiced frames; [] if there is nothing voiced."""
     feats, energy = _mfcc_frames(audio)
     floor = max(float(np.percentile(energy, 20)) + 6.0, -35.0)
@@ -107,16 +118,16 @@ def mfcc_embedding(audio: np.ndarray, sr: int = 16000) -> np.ndarray:
 # ----------------------------------------------------------------- clustering
 
 
-def _cosine_dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    sim = a @ b.T
+def _cosine_dist(a: NDArray[Any], b: NDArray[Any]) -> NDArray[Any]:
+    sim: NDArray[Any] = a @ b.T
     return 1.0 - np.clip(sim, -1.0, 1.0)
 
 
 def cluster(
-    embeddings: np.ndarray,
+    embeddings: NDArray[Any],
     max_speakers: int = MAX_SPEAKERS,
     merge_distance: float = MERGE_DISTANCE,
-) -> tuple[list[int], np.ndarray]:
+) -> tuple[list[int], NDArray[Any]]:
     """Average-linkage agglomerative clustering; deterministic tie-break."""
     n = len(embeddings)
     groups: dict[int, list[int]] = {i: [i] for i in range(n)}
@@ -148,7 +159,7 @@ def cluster(
     return labels, centres
 
 
-def silhouette(embeddings: np.ndarray, labels: Sequence[int]) -> float:
+def silhouette(embeddings: NDArray[Any], labels: Sequence[int]) -> float:
     """Mean silhouette over sentence embeddings; 0.0 when fewer than 2 labels."""
     n = len(embeddings)
     uniq = sorted(set(labels))
@@ -175,7 +186,7 @@ def silhouette(embeddings: np.ndarray, labels: Sequence[int]) -> float:
 
 
 def viterbi(
-    labels: Sequence[str], embeddings: np.ndarray, penalty: float = SWITCH_PENALTY
+    labels: Sequence[str], embeddings: NDArray[Any], penalty: float = SWITCH_PENALTY
 ) -> list[str]:
     """One pass: penalise speaker switches, keep genuine turns.
 
@@ -218,7 +229,7 @@ def viterbi(
 
 
 def diarize(
-    sentence_embeddings: Sequence[np.ndarray | None],
+    sentence_embeddings: Sequence[NDArray[Any] | None],
     sentences: Sequence[str],
     max_speakers: int = MAX_SPEAKERS,
     merge_distance: float = MERGE_DISTANCE,
@@ -226,11 +237,13 @@ def diarize(
     switch_penalty: float = SWITCH_PENALTY,
 ) -> Diarization:
     """Label each sentence with a speaker id; degrade to one speaker when unsure."""
-    embs: list[np.ndarray] = []
+    embs: list[NDArray[Any]] = []
     valid: list[int] = []
     for i, e in enumerate(sentence_embeddings):
         if e is not None and len(e):
-            embs.append(np.asarray(e, dtype=float) / max(np.linalg.norm(e), 1e-9))
+            embs.append(
+                np.asarray(e, dtype=float) / max(float(np.linalg.norm(e)), 1e-9)
+            )
             valid.append(i)
     limitations: list[str] = []
     if len(valid) < 2:
@@ -262,7 +275,7 @@ def diarize(
                     last = labels[i]
                 else:
                     labels[i] = last
-    out_sentences = [
+    out_sentences: list[Sentence] = [
         {"i": i, "text": t, "speaker_id": labels[i]} for i, t in enumerate(sentences)
     ]
     speakers: list[Speaker] = []
@@ -292,11 +305,11 @@ def detect_host(
     speakers: list[Speaker], sentence_count: int | None = None
 ) -> list[Speaker]:
     """Mark the host from question rate; abstains rather than guesses."""
-    out = [dict(s) for s in speakers]  # type: ignore[misc]
+    out: list[Speaker] = [s.copy() for s in speakers]
     total = sum(s["sentences"] for s in out)
     questions = sum(round(s["question_rate"] * s["sentences"]) for s in out)
     if len(out) < 2 or total < 3 or questions < 3:
-        return out  # type: ignore[return-value]
+        return out
     ranked = sorted(out, key=lambda s: s["question_rate"], reverse=True)
     top, second = ranked[0], ranked[1]
     if (
@@ -304,4 +317,4 @@ def detect_host(
         and top["question_rate"] >= 2.0 * second["question_rate"]
     ):
         top["is_host"] = True
-    return out  # type: ignore[return-value]
+    return out
