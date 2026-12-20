@@ -539,7 +539,6 @@ def transcribe(
                         )
                     got = local_got
                 except Exception:
-                    got = None
                     raise
                 continue
             time.sleep(0.02)
