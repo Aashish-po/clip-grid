@@ -475,6 +475,19 @@ def main() -> int:
             ["tests/test_usage.py"],
             "local",
         ),
+        (
+            "compliance: licence gate, claims register, docs consistency",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_claims_register.py",
+                "tests/test_compliance.py",
+                "tests/test_docs_consistency.py",
+                "tests/test_licence_gate.py",
+            ],
+            "local",
+        ),
     ]
 
     listed = {
