@@ -187,6 +187,8 @@ word and a sentence.
 | `envelope.py` | 20 ms RMS / 10 ms hop dBFS envelope and silence runs with a relative floor |
 | `plan_edit.py` | Tight-edit cut planner (pads, word-boundary clamp, 2.5 s tail, 2% floor) and safe filler removal |
 | `timemap.py` | `TimeMap.out_of`/`src_of`, monotone, validated on construction |
+| `edit.py` | Mezzanine builder: per-piece `trim`/`atrim` + `concat`, 6 ms audio fades, CRF 16 video + PCM audio, always in `data/tmp/` |
+| `settings.py` | Plan 03 config surface; every master switch defaults to today's behaviour |
 | `master.py` | Two-pass `loudnorm`, `off`/`natural`/`broadcast` voice chain, sidechain ducking graph |
 
 `p` is decoder confidence in `[0,1]` or `None` when the runtime does not expose it;
@@ -261,6 +263,7 @@ Offload speech-to-text processing to a dedicated machine with an NVIDIA GPU:
 * Deploy the worker stack using `infra/gpu/docker-compose.yml`.
 * Configure `CLIPGRID_ASR_URL` and `CLIPGRID_ASR_TOKEN` on the primary server, keeping the GPU worker port firewalled from public internet access.
 * If the remote worker becomes unreachable, ClipGrid seamlessly falls back to local CPU transcription.
+* **Protocol:** `GET /healthz` reports readiness and loaded languages; `POST /decode` returns `{"lang", "pieces": [{"tokens", "timestamps", "probs"}]}`. `probs` is optional: an older worker omits it and the client then records `p: null` (treated as 1.0 by consumers). Retries use bounded exponential backoff before the fallback.
 
 ---
 
