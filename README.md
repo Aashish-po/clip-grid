@@ -192,7 +192,7 @@ Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Set
 
 ## Gaming Mode & Live Stream Governor
 
-- **Automatic Game Recognition (`app/games.py`):** Identifies **25 titles** (*GTA VI*, *GTA V*, *GTA IV*, *GTA: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*) from creator settings, stream titles, filenames, or channel names—automatically injecting game-specific AI rules and hashtags.
+- **Automatic Game Recognition (`app/games.py`):** Identifies **23 titles** (*GTA VI*, *GTA V*, *GTA IV*, *GTA: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*) from creator settings, stream titles, filenames, or channel names—automatically injecting game-specific AI rules and hashtags.
 - **Stationary-Border Facecam Detection (`app/facecam.py`):** Detects webcam overlays by measuring stationary straight edges and low interior pixel variance across frames (with optional single-frame AI confirmation), automatically falling back to `crop` if no webcam is present.
 - **Zero-Impact Resource Governor:** Continuously samples CPU, GPU, and fullscreen game state with 30-second hysteresis:
 - `IDLE` / `STREAM_LIGHT`: Executes signal extraction, live ASR, and low-priority rendering.
@@ -285,7 +285,7 @@ See [app/config.py](app/config.py) for current defaults and [.env.example](.env.
 | --- | --- |
 | **[architecture.md](architecture.md)** | Full internal architecture: module boundaries, database schemas, thread pools, and failure recovery |
 | **[DEPLOY.md](DEPLOY.md)** | Production Linux deployment with Docker Compose, PostgreSQL, Caddy HTTPS, BYO OAuth, and GPU workers |
-| **[GAMING.md](GAMING.md)** | Game detection across 25 titles, bot-resistant chat counting, facecam detection, and stream presets |
+| **[GAMING.md](GAMING.md)** | Game detection across 23 titles, bot-resistant chat counting, facecam detection, and stream presets |
 | **[AGENTS.md](AGENTS.md)** | Core engineering priorities, path-length rules, security invariants, and AI assistant guidelines |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Development workflow, branch naming, Conventional Commits, and pull request checklist |
 | **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** | Contributor Covenant community standards and enforcement guidelines |
@@ -306,13 +306,10 @@ python tests/run.py
 # Or run the full audit (backend tests + lint, typecheck, build, secret scan, etc.)
 bash scripts/audit.sh
 
-# 2. Run pure scoring & policy unit tests
-pytest tests/unit
+# 2. Run the pure unit tests (no server)
+python -m unittest discover -s tests -p "test_*_unit.py"
 
-# 3. Verify architectural layer boundaries
-lint-imports
-
-# 4. Run frontend lint and production build (if modifying ui/)
+# 3. Run frontend lint and production build (if modifying ui/)
 cd ui && npm run lint && npm run build
 
 ```
@@ -329,7 +326,7 @@ cd ui && npm run lint && npm run build
 
 ## License, Brand Assets & Responsible Use
 
-- **Source Code:** Open-source under the [MIT License](https://www.google.com/search?q=LICENSE). You are free to use, modify, distribute, and self-host the software under its terms.
+- **Source Code:** Open-source under the [MIT License](LICENSE). You are free to use, modify, distribute, and self-host the software under its terms. Upstream attribution is in [NOTICE](NOTICE); third-party components in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **Brand Assets:** The **ClipGrid** name, winking play-button mark, and files inside `ui/brand/` and `ui/public/brand/` are proprietary trademarks and are **not** covered by the MIT License. See [TRADEMARKS.md](TRADEMARKS.md) for usage rules.
 - **Responsible Use:** Only clip, repurpose, or publish content that you own or have explicit authorization to use. Always comply with platform Terms of Service and copyright laws—responsibility for published content remains with the user.
 

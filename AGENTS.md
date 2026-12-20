@@ -158,6 +158,7 @@ cd ui && npm run lint && npm run build
 * **Adding ASR Languages:** Register a `sherpa-onnx`-compatible NVIDIA NeMo transducer model (using `▁` word-boundary tokens) in `app/fetch_model.py` and pass the language code via `transcribe.transcribe(..., lang=...)`.
 * **Short Render Paths:** Execute FFmpeg rendering inside short temporary paths (`data/tmp/`) before moving final clips into place to prevent Windows path-length failures with subtitle/caption filters.
 * **Secret Hygiene:** Store sensitive credentials strictly in environment variables, `*_FILE` secret mounts, or the OS keychain. Never commit API keys, OAuth tokens, personal paths, or email addresses.
+* **Dependency Licences:** Before adding a model, wheel, font or binary, check [docs/FORBIDDEN-DEPENDENCIES.md](docs/FORBIDDEN-DEPENDENCIES.md) and add the component to [NOTICE.md](NOTICE.md). The CI licence gate (`scripts/check_licences.py`) rejects copyleft, non-commercial and unknown licences.
 
 ---
 

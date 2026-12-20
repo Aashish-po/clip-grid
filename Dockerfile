@@ -27,6 +27,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# Debian's ffmpeg carries GPL parts (libx264). Fail the build unless it is a
+# non-GPL build; see docs/FORBIDDEN-DEPENDENCIES.md.
+RUN if ffmpeg -version 2>/dev/null | grep -q -- --enable-gpl; then \
+    echo "ffmpeg in this image is a GPL build; see docs/FORBIDDEN-DEPENDENCIES.md"; \
+    ffmpeg -version 2>&1 | head -3; exit 1; \
+    fi
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip \

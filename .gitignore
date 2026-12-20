@@ -75,7 +75,6 @@ claude/
 *.swp
 *.swo
 *~
-docs/
 plans/
 
 # OS Generated Files
