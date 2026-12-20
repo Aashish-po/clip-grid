@@ -175,6 +175,20 @@ never blocked or blank.
 
 ---
 
+## Speech Contract (`app/speech/`)
+
+The one typed accessor over word dicts, so eight consumers share one definition of a
+word and a sentence.
+
+| Module | Responsibility |
+| --- | --- |
+| `model.py` | `TranscriptWord`/`TranscriptSentence`, `words()` (validates, clamps `0 < e-s <= 0.6`, monotonic `s` without re-sorting), `sentences()` (same grouping rule as `brain.sentence_ends`), `to_raw`/`from_raw` JSON boundary |
+
+`p` is decoder confidence in `[0,1]` or `None` when the runtime does not expose it;
+consumers must treat `None` as 1.0.
+
+---
+
 ## Storage Architecture
 
 The default installation keeps media, models and the SQLite database together (default: `./data`, configurable via `CLIPGRID_DATA`):

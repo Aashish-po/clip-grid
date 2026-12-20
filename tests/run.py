@@ -502,6 +502,11 @@ def main() -> int:
             ],
             "local",
         ),
+        (
+            "speech: word contract",
+            ["-m", "pytest", "-q", "tests/test_speech_model.py"],
+            "local",
+        ),
     ]
 
     listed = {
