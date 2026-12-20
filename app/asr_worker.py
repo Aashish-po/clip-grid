@@ -112,9 +112,12 @@ async def decode(request: Request) -> dict[str, Any]:
         return out
 
     got = await anyio.to_thread.run_sync(work)
+    # probs is optional: older servers omit it and the client then gets p=None
     return {
         "lang": lang,
-        "pieces": [{"tokens": tok, "timestamps": ts} for tok, ts in got],
+        "pieces": [
+            {"tokens": tok, "timestamps": ts, "probs": probs} for tok, ts, probs in got
+        ],
     }
 
 

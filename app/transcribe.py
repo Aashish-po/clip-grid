@@ -357,7 +357,11 @@ ARABIC_MARKS = re.compile(r"[ً-ْٰـ]")  # vowel marks and the stretching line
 
 
 def _words(
-    tokens: Sequence[str], timestamps: Sequence[float], a: int, b: int
+    tokens: Sequence[str],
+    timestamps: Sequence[float],
+    a: int,
+    b: int,
+    probs: Sequence[float] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     cleaned_tokens = [
@@ -366,7 +370,7 @@ def _words(
     off, seg_end = a / 16000.0, b / 16000.0
     cur: dict[str, Any] | None = None
     gap = False
-    for tok, t in zip(cleaned_tokens, timestamps):
+    for i, (tok, t) in enumerate(zip(cleaned_tokens, timestamps)):
         new_word = tok.startswith((" ", "▁")) or gap
         piece = tok.replace("▁", " ").strip()
         if not piece:
@@ -374,13 +378,24 @@ def _words(
             continue
         gap = False
         is_punct = all(not c.isalnum() for c in piece)
+        prob = probs[i] if probs is not None and i < len(probs) else None
         if cur is None or (new_word and not is_punct):
             if cur:
                 out.append(cur)
-            cur = {"w": piece, "s": round(off + t, 2), "e": round(off + t + 0.12, 2)}
+            cur = {
+                "w": piece,
+                "s": round(off + t, 2),
+                "e": round(off + t + 0.12, 2),
+                "p": None if prob is None else round(float(prob), 4),
+            }
         else:
             cur["w"] += piece
             cur["e"] = round(off + t + 0.12, 2)
+            if prob is not None:
+                # a word is as confident as its least-certain token
+                cur["p"] = round(
+                    min(1.0 if cur["p"] is None else float(cur["p"]), float(prob)), 4
+                )
     if cur:
         cur["e"] = min(cur["e"], round(seg_end, 2))
         out.append(cur)
@@ -391,8 +406,8 @@ def decode_pieces(
     pieces: Sequence[NDArray[np.float32]],
     rec: Any = None,
     lang: str = fetch_model.DEFAULT,
-) -> list[tuple[list[str], list[float]]]:
-    """[(tokens, timestamps), ...] for float32 pieces of audio, done on this machine with one copy of the model."""
+) -> list[tuple[list[str], list[float], list[float] | None]]:
+    """[(tokens, timestamps, probs), ...] for float32 pieces of audio, done on this machine with one copy of the model."""
     streams: list[Any] = []
     recognizer = rec or _take(
         lang
@@ -407,10 +422,20 @@ def decode_pieces(
         recognizer.decode_streams(streams)
     finally:
         _give_back(recognizer, lang)
-    return [
-        (list(st.result.tokens), [float(t) for t in st.result.timestamps])
-        for st in streams
-    ]
+    out = []
+    for st in streams:
+        res = st.result
+        # sherpa-onnx 2.0.1 exposes tokens and timestamps; per-token probability
+        # is not part of the public API, so p stays None (treated as 1.0).
+        probs = getattr(res, "log_probs", None)
+        out.append(
+            (
+                list(res.tokens),
+                [float(t) for t in res.timestamps],
+                [float(np.exp(x)) for x in probs] if probs is not None else None,
+            )
+        )
+    return out
 
 
 class RemoteLacks(Exception):
@@ -425,7 +450,7 @@ def _remote_ok(lang: str = fetch_model.DEFAULT) -> bool:
 
 def _decode_remote(
     pieces: Sequence[NDArray[np.float32]], lang: str = fetch_model.DEFAULT
-) -> list[tuple[list[str], list[float]]]:
+) -> list[tuple[list[str], list[float], list[float] | None]]:
     """The same, on the machine with the graphics card. Audio goes as 16-bit sound, the answer comes back as text."""
     import httpx
 
@@ -457,7 +482,10 @@ def _decode_remote(
     got = body["pieces"]
     if len(got) != len(pieces):
         raise ValueError("wrong number of pieces came back")
-    return [(list(p["tokens"]), [float(t) for t in p["timestamps"]]) for p in got]
+    return [
+        (list(p["tokens"]), [float(t) for t in p["timestamps"]], p.get("probs"))
+        for p in got
+    ]
 
 
 def transcribe(
@@ -485,7 +513,7 @@ def transcribe(
     ) -> list[list[dict[str, Any]]]:
         global _remote_down_until
         segs = [seg for _, _, seg in group]
-        got: list[tuple[list[str], list[float]]] | None = None
+        got: list[tuple[list[str], list[float], list[float] | None]] | None = None
         while got is None:
             # whichever is free first: a place on the card's machine, or a copy of the model on this one
             if remote and _remote_ok(lang) and REMOTE_SLOTS.acquire(blocking=False):
@@ -502,7 +530,7 @@ def transcribe(
             if rec is None and not (remote and _remote_ok(lang)):
                 rec = _take(lang)  # nothing else to wait for: wait for a copy here
             if rec is not None:
-                local_got: list[tuple[list[str], list[float]]] = []
+                local_got: list[tuple[list[str], list[float], list[float] | None]] = []
                 step = max(1, BATCH)
                 try:
                     for i in range(0, len(segs), step):
@@ -515,7 +543,10 @@ def transcribe(
                     raise
                 continue
             time.sleep(0.02)
-        out = [_words(tok, ts, a, b) for (a, b, _), (tok, ts) in zip(group, got)]
+        out = [
+            _words(tok, ts, a, b, probs)
+            for (a, b, _), (tok, ts, probs) in zip(group, got)
+        ]
         done[0] += 1
         if on_progress:
             on_progress(done[0] / len(groups))

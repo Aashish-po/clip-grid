@@ -1,4 +1,4 @@
-"""Remote GPU ASR hardening (plan 03 / SP-09)."""
+"""Remote GPU ASR hardening ."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class RetryTests(unittest.TestCase):
                 raise OSError("502")
             return "ok"
 
-        with patch.object(transcribe.time, "sleep"):
+        with patch.object(time, "sleep"):
             self.assertEqual(transcribe._retry(flaky, attempts=3, base_ms=1), "ok")
         self.assertEqual(len(calls), 3)
 
@@ -30,23 +30,23 @@ class RetryTests(unittest.TestCase):
             calls.append(1)
             raise OSError("down")
 
-        with patch.object(transcribe.time, "sleep"), self.assertRaises(OSError):
+        with patch.object(time, "sleep"), self.assertRaises(OSError):
             transcribe._retry(dead, attempts=3, base_ms=1)
         self.assertEqual(len(calls), 3)
 
     def test_total_backoff_is_bounded(self) -> None:
-        slept = []
+        slept: list[float] = []
 
         def dead() -> str:
             raise OSError("down")
 
         with (
-            patch.object(transcribe.time, "sleep", slept.append),
+            patch.object(time, "sleep", slept.append),
             self.assertRaises(OSError),
         ):
             transcribe._retry(dead, attempts=3, base_ms=500)
         # 0.5 + 1.0 = 1.5 s before the third attempt; jitter is +-20%
-        self.assertLessEqual(sum(slept), 1.5 * 1.2 + 0.01)
+        self.assertLessEqual(float(sum(slept)), 1.5 * 1.2 + 0.01)
 
 
 class HealthTests(unittest.TestCase):
