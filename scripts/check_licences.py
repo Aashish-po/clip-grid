@@ -65,6 +65,9 @@ JS_FALLBACK: dict[str, str] = {}
 
 def _norm(lic: str) -> str:
     lic = re.sub(r"\s+", " ", lic or "").strip().rstrip(".")
+    # Classifiers say "BSD License"/"Apache Software License"; map the family to SPDX.
+    if lic in ("BSD License", "Apache Software License", "MIT License"):
+        lic = {"BSD License": "BSD-3-Clause", "Apache Software License": "Apache-2.0", "MIT License": "MIT"}[lic]
     return lic
 
 
@@ -134,7 +137,7 @@ def _verdict(name: str, lic: str, overrides: dict[str, str]) -> str:
 
 
 def _sbom(py: dict[str, str], js: dict[str, str]) -> dict[str, object]:
-    components = [
+    components: list[dict[str, object]] = [
         {
             "type": "library",
             "name": n,
