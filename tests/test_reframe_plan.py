@@ -56,7 +56,7 @@ class PlanTests(unittest.TestCase):
         plan = static_plan(
             fps=30.0, n_frames=1, source_w=1080, source_h=1920, reason="x"
         )
-        self.assertTrue(set(plan["frames"][0]) <= set(FRAME_KEYS))
+        self.assertLessEqual(set(plan["frames"][0]), set(FRAME_KEYS))
 
     def test_detection_rate_helper(self) -> None:
         self.assertEqual(_detection_rate(3, 4), 0.75)
