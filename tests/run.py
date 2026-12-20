@@ -488,6 +488,20 @@ def main() -> int:
             ],
             "local",
         ),
+        (
+            "reframe: shot cuts, tracking, speaker, camera, plan",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_reframe_shots.py",
+                "tests/test_reframe_track.py",
+                "tests/test_reframe_speaker.py",
+                "tests/test_reframe_camera.py",
+                "tests/test_reframe_plan.py",
+            ],
+            "local",
+        ),
     ]
 
     listed = {
