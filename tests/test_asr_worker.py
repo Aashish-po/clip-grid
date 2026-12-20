@@ -152,7 +152,7 @@ def test_decode_accepts_valid_chunked_body() -> None:
         yield payload[1000:]
 
     def _fake_decode_pieces(batch: Any, lang: str = "en") -> list[Any]:
-        return [(["hello"], [0.1]) for _ in batch]
+        return [(["hello"], [0.1], None) for _ in batch]
 
     with (
         patch("app.asr_worker.fetch_model.ready", return_value=True),
@@ -171,7 +171,9 @@ def test_decode_accepts_valid_chunked_body() -> None:
             content=_chunks(),
         )
     assert res.status_code == 200
-    assert res.json()["pieces"] == [{"tokens": ["hello"], "timestamps": [0.1]}]
+    assert res.json()["pieces"] == [
+        {"tokens": ["hello"], "timestamps": [0.1], "probs": None}
+    ]
 
 
 def test_decode_rejects_chunked_body_beyond_declared_lengths() -> None:
@@ -236,7 +238,9 @@ def test_decode_batches_pieces_and_updates_healthz_stats() -> None:
     pcm_payload = _pcm_bytes_for_lengths(lengths)
 
     def _fake_decode_pieces(batch: Any, lang: str = "en") -> list[Any]:
-        return [(["hello", f"piece_{idx}"], [0.1, 0.5]) for idx, _ in enumerate(batch)]
+        return [
+            (["hello", f"piece_{idx}"], [0.1, 0.5], None) for idx, _ in enumerate(batch)
+        ]
 
     with (
         patch("app.asr_worker.fetch_model.ready", return_value=True),
@@ -262,6 +266,7 @@ def test_decode_batches_pieces_and_updates_healthz_stats() -> None:
     assert body["pieces"][0] == {
         "tokens": ["hello", "piece_0"],
         "timestamps": [0.1, 0.5],
+        "probs": None,
     }
     assert mock_decode.call_count == 2
 
