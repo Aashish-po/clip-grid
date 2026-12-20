@@ -8,7 +8,7 @@ Four targeted adaptations make ClipGrid effective for gaming broadcasts:
 
 ## 1. Automatic Game Recognition (`app/games.py`)
 
-ClipGrid identifies the active game across **25 supported titles**, including *Grand Theft Auto VI*, *Grand Theft Auto V*, *Grand Theft Auto IV*, *Grand Theft Auto: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*.
+ClipGrid identifies the active game across **23 supported titles**, including *Grand Theft Auto VI*, *Grand Theft Auto V*, *Grand Theft Auto IV*, *Grand Theft Auto: San Andreas*, *Fortnite*, *Minecraft*, *Valorant*, *League of Legends*, *Counter-Strike*, *Elden Ring*, *Palworld*, *Call of Duty*, *Helldivers 2*, *Cyberpunk 2077*, *Starfield*, *Black Myth: Wukong*, *Marvel Rivals*, *Overwatch 2*, *ARK*, *Dead by Daylight*, *Rocket League*, *Apex Legends*, and *PUBG*.
 
 ### Detection Priority Order
 
@@ -37,7 +37,9 @@ ClipGrid's chat tracker (`_chat`) records **unique participant usernames** along
 * **Spike Watcher (`_chat_spike`):** A message surge only registers as a spike when backed by a rise in distinct chatters.
 * **Reaction Judge (`judge_signals`):** Evaluates how many *unique people* were active in each time slice, preventing bot storms from triggering false highlight clips.
 
-*(If participant names are unavailable from a chat source, ClipGrid falls back cleanly to raw message counting.)*
+## If participant names are unavailable
+
+If participant names are unavailable from a chat source, ClipGrid falls back cleanly to raw message counting.
 
 ---
 
