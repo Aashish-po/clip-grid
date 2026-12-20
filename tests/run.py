@@ -503,8 +503,28 @@ def main() -> int:
             "local",
         ),
         (
-            "speech: word contract",
-            ["-m", "pytest", "-q", "tests/test_speech_model.py"],
+            "speech: word contract, diarization, remote ASR",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_speech_model.py",
+                "tests/test_diarize.py",
+                "tests/test_asr_remote.py",
+            ],
+            "local",
+        ),
+        (
+            "speech: ducking, diarization, mastering, tight edit",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_ducking.py",
+                "tests/test_diarize.py",
+                "tests/test_master.py",
+                "tests/test_tight_edit.py",
+            ],
             "local",
         ),
     ]

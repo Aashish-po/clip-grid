@@ -183,6 +183,11 @@ word and a sentence.
 | Module | Responsibility |
 | --- | --- |
 | `model.py` | `TranscriptWord`/`TranscriptSentence`, `words()` (validates, clamps `0 < e-s <= 0.6`, monotonic `s` without re-sorting), `sentences()` (same grouping rule as `brain.sentence_ends`), `to_raw`/`from_raw` JSON boundary |
+| `diarize.py` | MFCC sentence embeddings, deterministic average-linkage clustering (≤4 voices), silhouette gate 0.30 (below it: one speaker, never a guess), one Viterbi pass (switch penalty 0.35), host inference from question rate |
+| `envelope.py` | 20 ms RMS / 10 ms hop dBFS envelope and silence runs with a relative floor |
+| `plan_edit.py` | Tight-edit cut planner (pads, word-boundary clamp, 2.5 s tail, 2% floor) and safe filler removal |
+| `timemap.py` | `TimeMap.out_of`/`src_of`, monotone, validated on construction |
+| `master.py` | Two-pass `loudnorm`, `off`/`natural`/`broadcast` voice chain, sidechain ducking graph |
 
 `p` is decoder confidence in `[0,1]` or `None` when the runtime does not expose it;
 consumers must treat `None` as 1.0.

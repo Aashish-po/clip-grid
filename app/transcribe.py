@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import os
 import queue
+import random
 import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
 
 import numpy as np
 from numpy.typing import NDArray
@@ -105,6 +108,57 @@ _remote_down_until = 0.0
 _remote_lacks: dict[
     str, float
 ] = {}  # language -> until when: the card's machine has no model for it, so it is done here
+REMOTE_RETRIES = max(1, int(os.environ.get("CLIPGRID_ASR_RETRIES", "3")))
+REMOTE_RETRY_BASE_MS = max(1, int(os.environ.get("CLIPGRID_ASR_RETRY_BASE_MS", "500")))
+REMOTE_DOWN_MS = max(1000, int(os.environ.get("CLIPGRID_ASR_DOWN_MS", "60000")))
+_remote_checked_at = 0.0
+REMOTE_PROBE_MIN_S = 5.0
+
+
+def _retry(
+    fn: Callable[[], _T],
+    attempts: int = REMOTE_RETRIES,
+    base_ms: int = REMOTE_RETRY_BASE_MS,
+) -> _T:
+    """Call fn up to `attempts` times with 0.5/1.0/2.0 s backoff (+-20% jitter)."""
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception:
+            if i == attempts - 1:
+                raise
+            delay = base_ms / 1000 * 2**i
+            time.sleep(delay * random.uniform(0.8, 1.2))
+    raise AssertionError("unreachable")
+
+
+def _remote_health() -> bool:
+    """Probe the worker at most once per down window; never on the hot path.
+
+    Returns True when the worker answers `ok` within 1 s. An unreachable worker
+    marks the existing down window, so the next probe waits.
+    """
+    global _remote_down_until, _remote_checked_at
+    if not REMOTE:
+        return False
+    now = time.time()
+    if now < _remote_down_until or now - _remote_checked_at < REMOTE_PROBE_MIN_S:
+        return now >= _remote_down_until
+    _remote_checked_at = now
+    import httpx
+
+    try:
+        r = httpx.get(
+            REMOTE + "/healthz",
+            headers={"Authorization": "Bearer " + REMOTE_TOKEN},
+            timeout=1.0,
+        )
+        ok = r.status_code == 200 and bool(r.json().get("ok"))
+    except Exception:  # noqa: BLE001 - any failure means the worker is away
+        ok = False
+    if not ok:
+        _remote_down_until = now + REMOTE_DOWN_MS / 1000
+    return ok
 
 
 def model_ready(lang: str = fetch_model.DEFAULT) -> bool:
