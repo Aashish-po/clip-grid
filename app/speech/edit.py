@@ -1,4 +1,4 @@
-"""Mezzanine edit builder (plan 03 / SP-04).
+"""Mezzanine edit builder.
 
 Builds the ffmpeg argv for the tight edit: per-piece ``trim``/``atrim`` plus
 ``concat`` on video and audio together (exact A/V sync), 6 ms audio fades at
