@@ -156,6 +156,25 @@ Rendered using bundled SIL Open Font License typefaces located in `app/fonts/`:
 
 ---
 
+## Auto-Reframe Engine (`app/reframe/`)
+
+Builds a per-frame camera plan instead of one static geometry per clip. The plan is
+normalised 0..1 in source coordinates so other aspect ratios can re-project it.
+
+| Module | Responsibility |
+| --- | --- |
+| `shots.py` | Shot-cut detection: 64x36 grey thumbnail MAD + 8x8 HSV histogram correlation, adaptive 15-frame median, 0.35 s minimum shot |
+| `track.py` | Greedy face identity: IoU > 0.25 or centre distance < 0.5x width; 0.5 s timeout; ids reset per shot |
+| `speaker.py` | Mouth-motion scoring (lower third minus 0.8x forehead patch) and the hysteresis selector (1.35x / 0.5 s; 1.05x / 0.15 s near an audio cue; 1.0 s / 1.5 s hold-down) |
+| `camera.py` | Dead zone (0.12 crop width), 0.2 s median + box pre-smoothing, critically damped spring, resolution-bound zoom cap |
+| `plan.py` | `CameraPlan` assembly, confidence formula, static fallback below 0.5 |
+
+Tracking is **mouth motion, not voice**: a silent listener who moves their mouth can
+steal the camera. Low-confidence clips fall back to the configured static layout and are
+never blocked or blank.
+
+---
+
 ## Storage Architecture
 
 The default installation keeps media, models and the SQLite database together (default: `./data`, configurable via `CLIPGRID_DATA`):

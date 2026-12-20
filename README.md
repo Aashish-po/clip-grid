@@ -254,7 +254,10 @@ clipgrid/
 ├── GAMING.md               # Gaming Mode detection, facecam heuristics & launch-night presets
 ├── PRIVACY.md              # Local-first data handling & compliance policy
 ├── SECURITY.md             # Vulnerability disclosure policy & research scope
-├── TRADEMARKS.md            # Brand asset & logo usage guidelines
+├── TRADEMARKS.md           # Brand asset & logo usage guidelines
+├── NOTICE.md               # Upstream and third-party attribution
+├── THIRD-PARTY-NOTICES.md  # Every shipped model, wheel, font and binary with its licence
+├── docs/                   # Licence policy, forbidden dependencies, claims register
 └── LICENSE                 # MIT License (source code)
 
 ```
