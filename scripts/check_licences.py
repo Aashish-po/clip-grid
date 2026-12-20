@@ -58,17 +58,15 @@ MANUAL = {
     "soundfile": "BSD-3-Clause",
     "pip-audit": "Apache-2.0",
     "python-multipart": "Apache-2.0",
+    # CI installs unpinned versions; this one's metadata only says "BSD License".
+    "websockets": "BSD-3-Clause",
 }
 # Packages with no metadata we could resolve at all: treated as unknown unless listed.
 JS_FALLBACK: dict[str, str] = {}
 
 
 def _norm(lic: str) -> str:
-    lic = re.sub(r"\s+", " ", lic or "").strip().rstrip(".")
-    # Classifiers say "BSD License"/"Apache Software License"; map the family to SPDX.
-    if lic in ("BSD License", "Apache Software License", "MIT License"):
-        lic = {"BSD License": "BSD-3-Clause", "Apache Software License": "Apache-2.0", "MIT License": "MIT"}[lic]
-    return lic
+    return re.sub(r"\s+", " ", lic or "").strip().rstrip(".")
 
 
 def _python_licence(name: str) -> str:
@@ -145,7 +143,8 @@ def _sbom(py: dict[str, str], js: dict[str, str]) -> dict[str, object]:
             "licenses": [{"license": {"id": lic}}],
         }
         for n, lic in py.items()
-    ] + [
+    ]
+    components += [
         {
             "type": "library",
             "name": n,
