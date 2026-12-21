@@ -1,0 +1,118 @@
+{
+ "version": 1,
+ "tol": 0.15,
+ "gap_min": 0.12,
+ "clips": [
+  {
+   "id": "gc-001",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 0.5,
+   "end": 3.0,
+   "label": "must_clip",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-002",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 3.5,
+   "end": 5.5,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-003",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 5.6,
+   "end": 6.4,
+   "label": "must_not",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-004",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 6.5,
+   "end": 9.5,
+   "label": "must_clip",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-005",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 0.5,
+   "end": 3.0,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-006",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 5.6,
+   "end": 6.4,
+   "label": "must_not",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-007",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 6.5,
+   "end": 9.5,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-008",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 0.5,
+   "end": 3.0,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-009",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 0.5,
+   "end": 3.0,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-010",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 5.6,
+   "end": 6.4,
+   "label": "must_not",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-011",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 6.5,
+   "end": 9.5,
+   "label": "must_clip",
+   "checked": false,
+   "boundaries": []
+  },
+  {
+   "id": "gc-012",
+   "video": "tests/fixtures/10s.mp4",
+   "start": 6.5,
+   "end": 9.5,
+   "label": "acceptable",
+   "checked": false,
+   "boundaries": []
+  }
+ ],
+ "boundaries": 0,
+ "dirty": 0,
+ "mid_sentence_rate": 0.0
+}

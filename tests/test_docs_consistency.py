@@ -7,6 +7,7 @@ the other claims.
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -77,6 +78,38 @@ class DocumentedCountTests(unittest.TestCase):
         )
         for pid in re.findall(r"^\| `([a-z-]+)` \|", section, re.MULTILINE):
             self.assertIn(pid, ai.PROVIDERS, f"README documents unknown provider {pid}")
+
+    def test_readme_baseline_matches_eval_baseline(self) -> None:
+        """The README's Measured Baseline is the committed eval/baseline.json, digit for digit."""
+        baseline = json.loads(
+            (ROOT / "eval" / "baseline.json").read_text(encoding="utf-8")
+        )
+        readme = _read("README.md")
+        m = baseline["metrics"]
+        expected = {
+            "dataset hash": baseline["dataset_sha256"],
+            "commit": f"`{baseline['git_sha'][:7]}`",
+            "date": baseline["generated_at"][:10],
+            "k": f"| k | {baseline['k']} ",
+            "counts": f"{baseline['n_labelled']} labelled clips, {baseline['n_videos']} video",
+            "P@k": "| P@1 / P@3 / P@5 | "
+            + " / ".join(f"{m[f'precision_at_{k}']:.2f}" for k in (1, 3, 5)),
+            "R@k": "| R@1 / R@3 / R@5 | "
+            + " / ".join(f"{m[f'recall_at_{k}']:.2f}" for k in (1, 3, 5)),
+            "MSR": f"| Mid-sentence boundary rate | {m['mid_sentence_rate']:.2f} |",
+            "tokens/h": f"| Tokens per video-hour | {m['tokens_per_video_hour']:.0f} |",
+            "seconds/h": f"| Seconds per video-hour | {m['seconds_per_video_hour']:.2f} ",
+        }
+        for name, text in expected.items():
+            with self.subTest(field=name):
+                self.assertIn(text, readme)
+        for vertical, values in baseline["per_vertical"].items():
+            with self.subTest(vertical=vertical):
+                self.assertIn(
+                    f"| {vertical} | {values['precision_at_3']:.2f} | "
+                    f"{values['mid_sentence_rate']:.2f} |",
+                    readme,
+                )
 
 
 if __name__ == "__main__":
