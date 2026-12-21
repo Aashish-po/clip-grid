@@ -77,6 +77,10 @@ MODELS = {
 DEFAULT = "en"
 WAIT = 60  # seconds of silence from the connection before giving up, so a stalled download cannot hang everything
 
+# Not a speech language: a plain .onnx file (no archive to unpack), so it has its own
+# download below and never goes through the tar.bz2 path above.
+YAMNET = (config.YAMNET_NAME, config.YAMNET_URL, 16, "YAMNet by Google (Apache-2.0)")
+
 _locks = {lang: threading.Lock() for lang in MODELS}
 state = {lang: {"doing": False, "percent": 0, "error": ""} for lang in MODELS}
 
@@ -232,6 +236,53 @@ def _save(lang: str, dest: Path) -> str:
     return digest.hexdigest()
 
 
+def yamnet_path() -> Path:
+    return _within_models_dir(config.YAMNET_NAME, f"{config.YAMNET_NAME}.onnx")
+
+
+def yamnet_ready() -> bool:
+    """The model file is there and is the pinned one (size cheap check; SHA on load)."""
+    p = yamnet_path()
+    return p.is_file() and p.stat().st_size > 0
+
+
+def ensure_yamnet() -> Path:
+    """Download YAMNet once if it is missing; returns its path. Raises on a SHA-256 mismatch."""
+    dest = yamnet_path()
+    if yamnet_ready():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _within_models_dir(f"{config.YAMNET_NAME}.part")
+    name, url, size, _credit = YAMNET
+    print(f"\n  Downloading {name} (one time, about {size} MB)...\n", flush=True)
+    try:
+        digest = _save_url(url, tmp)
+        if config.YAMNET_SHA256 and digest != config.YAMNET_SHA256:
+            raise WrongFile(
+                f"its fingerprint (SHA-256) is {digest}, but ClipGrid expects {config.YAMNET_SHA256}"
+            )
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def _save_url(url: str, dest: Path) -> str:
+    """Stream url to dest (inside the models dir), returning the SHA-256. Shared by the plain-file models."""
+    if not dest.resolve().is_relative_to(config.MODELS_DIR.resolve()):
+        raise ValueError("Model download path escapes the models directory.")
+    digest = hashlib.sha256()
+    with (
+        httpx.stream("GET", url, timeout=WAIT, follow_redirects=True) as r,
+        open(dest, "wb") as f,
+    ):
+        r.raise_for_status()
+        for chunk in r.iter_bytes():
+            f.write(chunk)
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _fetch(lang: str) -> None:
     lang = _model_key_or_raise(lang, MODELS)
     name, size, want = MODELS[lang][1], MODELS[lang][3], MODELS[lang][5]
@@ -346,6 +397,9 @@ def remove(lang: str) -> None:
 
 def main() -> None:
     lang = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
+    if lang == config.YAMNET_NAME:
+        print(ensure_yamnet())
+        return
     if lang not in MODELS:
         raise SystemExit(f"Unknown language {lang!r}. Known: {', '.join(MODELS)}")
     if ready(lang):

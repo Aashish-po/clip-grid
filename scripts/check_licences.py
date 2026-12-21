@@ -58,6 +58,8 @@ MANUAL = {
     "soundfile": "BSD-3-Clause",
     "pip-audit": "Apache-2.0",
     "python-multipart": "Apache-2.0",
+    # Its metadata says only "MIT License"; the repo LICENSE is MIT.
+    "onnxruntime": "MIT",
     # CI installs unpinned versions; this one's metadata only says "BSD License".
     "websockets": "BSD-3-Clause",
 }

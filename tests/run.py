@@ -375,6 +375,41 @@ def main() -> int:
             "local",
         ),
         (
+            "eval harness: metric arithmetic, dataset rules, kappa, --strict",
+            ["tests/test_eval_metrics.py"],
+            "local",
+        ),
+        (
+            "audio events: YAMNet scores, hysteresis, determinism",
+            ["tests/test_audio_events.py"],
+            "local",
+        ),
+        (
+            "contact sheets: rate clamp, real cells, -t before -i",
+            ["tests/test_frames.py"],
+            "local",
+        ),
+        (
+            "scoring: fuse/normalize/rank exports, weights, equivalence, leaf package",
+            ["tests/test_scoring.py"],
+            "local",
+        ),
+        (
+            "boundaries: 0.15 tolerance, MSR classification, audit JSON",
+            ["tests/test_boundary.py"],
+            "local",
+        ),
+        (
+            "AI budgets: zero overrun, 0 = unlimited, degradation, per-purpose",
+            ["tests/test_budget.py"],
+            "local",
+        ),
+        (
+            "review gate & quorum: two passes, coverage 0.9 floor, truth table",
+            ["tests/test_review_gate.py"],
+            "local",
+        ),
+        (
             "live stream router, HLS proxy SSRF, and rolling-buffer clip endpoints",
             ["tests/test_live_console.py"],
             "local",

@@ -19,6 +19,16 @@ License: CC-BY-4.0
 URL: <https://huggingface.co/nvidia>
 Note: re-packaged for use with sherpa-onnx; changes were made.
 
+onnxruntime
+Copyright (c) Microsoft Corporation
+License: MIT
+URL: <https://github.com/microsoft/onnxruntime>
+
+YAMNet (audio event classifier, ONNX export)
+Copyright (c) Google LLC
+License: Apache-2.0
+URL: <https://huggingface.co/zeropointnine/yamnet-onnx>
+
 yt-dlp
 License: Unlicense
 URL: <https://github.com/yt-dlp/yt-dlp>

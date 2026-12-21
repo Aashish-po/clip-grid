@@ -1,0 +1,13 @@
+{
+ "_note": "Resolved from the model's own class map (index,mid,display_name), never from memory. Regenerate by re-reading the CSV and grepping the six display names.",
+ "csv_sha256": "cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2",
+ "csv_url": "https://huggingface.co/zeropointnine/yamnet-onnx/resolve/main/yamnet_class_map.csv",
+ "classes": {
+  "applause": 62,
+  "cheering": 61,
+  "gasp": 39,
+  "laughter": 13,
+  "music": 132,
+  "shout": 6
+ }
+}

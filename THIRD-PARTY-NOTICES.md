@@ -17,6 +17,7 @@ and must indicate that changes were made.
 | httpx | 0.28.1 | BSD-3-Clause | <https://github.com/encode/httpx> | copyright notice | no |
 | keyring | 25.7.0 | MIT | <https://github.com/jaraco/keyring> | copyright notice | no |
 | numpy | 2.2.6 | BSD-3-Clause | <https://github.com/numpy/numpy> | copyright notice | no |
+| onnxruntime | 1.32.0 | MIT | <https://github.com/microsoft/onnxruntime> | copyright notice | no |
 | opencv-python-headless | 4.12.0.88 | Apache-2.0 | <https://github.com/opencv/opencv-python> | NOTICE, attribution | no |
 | pillow | 13.0.0 | MIT-CMU | <https://github.com/python-pillow/Pillow> | copyright notice | no |
 | psycopg | 3.3.10 | LGPL-3.0-only | <https://github.com/psycopg/psycopg> | LGPL: user must be able to relink; do not bundle into a binary | no |
@@ -57,6 +58,12 @@ vite MIT, vitest MIT.
 | IndicConformer Hindi | int8 | MIT | <https://huggingface.co/ai4bharat> | copyright notice | yes |
 | IndicConformer Urdu | int8 | MIT | <https://huggingface.co/ai4bharat> | copyright notice | yes |
 | IndicConformer Nepali | int8 | MIT | <https://huggingface.co/ai4bharat> | copyright notice | yes |
+
+## Audio event model (downloaded at runtime, `app/fetch_model.py`)
+
+| Component | Version | Licence | Source | Obligation | Modified |
+| --- | --- | --- | --- | --- | --- |
+| YAMNet (audio event classifier, ONNX) | onnx export | Apache-2.0 | <https://huggingface.co/zeropointnine/yamnet-onnx> | NOTICE, attribution; model card declares Apache-2.0 | no (converted export) |
 
 ## Fonts (`app/fonts/`)
 
