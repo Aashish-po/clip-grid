@@ -49,6 +49,8 @@ from . import (
 from . import (
     db as _db,
 )
+from .understand import audio_events as _audio_events_mod
+from .understand import vision as review_gate
 
 logger = logging.getLogger(__name__)
 _render_slots = threading.BoundedSemaphore(config.RENDER_WORKERS)
@@ -1137,6 +1139,38 @@ def clip_captions(job: dict[str, Any], clip: dict[str, Any]) -> list[dict[str, A
     ]
 
 
+def _review_candidate(
+    job: dict[str, Any], clip: dict[str, Any], local: dict[str, Any], video: Path
+) -> dict[str, Any]:
+    """UN-06 on the rendered clip: pass 1 (contact sheets) then pass 2 (boundaries).
+
+    Capped at CLIPGRID_REVIEW_MAX_CANDIDATES per video-hour: beyond the cap the clip
+    proceeds un-reviewed with a limitation, so cost stays bounded."""
+    if not config.VISION_REVIEW:
+        return {
+            "promoted": True,
+            "closed": False,
+            "reason": "review off",
+            "limitations": ["review off"],
+        }
+    hours = max(1.0, float(job.get("duration") or 0) / 3600.0)
+    cap = int(config.REVIEW_MAX_CANDIDATES * hours)
+    seen = int(job.get("_reviewed", 0))
+    if seen >= cap:
+        return {
+            "promoted": True,
+            "closed": False,
+            "reason": "review candidate cap reached",
+            "limitations": ["review candidate cap reached"],
+        }
+    job["_reviewed"] = seen + 1
+    job_dir = Path(job["dir"]) / "review" / str(clip["id"])
+    job_dir.mkdir(parents=True, exist_ok=True)
+    duration = max(0.1, float(local.get("end", 0)) - float(local.get("start", 0)))
+    # The rendered clip file starts at local time 0, so no t0 shift is needed.
+    return review_gate.fire_review(video, job_dir, duration=duration)
+
+
 def render_one(
     job: dict[str, Any],
     clip: dict[str, Any],
@@ -1214,11 +1248,27 @@ def render_one(
         # A watchdog may have marked the clip while FFmpeg was finishing.
         if clip.get("status") == "error":
             return
+        promoted = True
+        if config.VISION_REVIEW:
+            # UN-06: two passes on the rendered file; only two approvals promote the clip.
+            verdict = _review_candidate(job, clip, local, d / "clips" / out["file"])
+            clip["review"] = verdict
+            promoted = bool(verdict.get("promoted"))
+            if not promoted:
+                clip.update(
+                    rejected=True,
+                    error=f"AI review: {verdict.get('reason') or 'not approved'}",
+                )
+                creators.log(
+                    job["creator"],
+                    "Clip not promoted by AI review: "
+                    f"{clip.get('title') or clip.get('hook') or clip['id']}",
+                )
         clip.update(
             out,
             status="done",
             version=clip.get("version", 0) + 1,
-            error=None,
+            error=None if promoted else clip.get("error"),
             captions_dirty=False,
             transcript_rev=transcript_rev(words)
             if words
@@ -1241,12 +1291,13 @@ def render_one(
         )
         if clip["version"] == 1:
             clip.setdefault("made_at", time.time())
-            creators.log(
-                job["creator"],
-                f"Clip ready (score {clip['score']}): {clip['title'] or clip['hook']}",
-            )
+            if not clip.get("rejected"):
+                creators.log(
+                    job["creator"],
+                    f"Clip ready (score {clip['score']}): {clip['title'] or clip['hook']}",
+                )
             save(job)
-            for fn in on_clip_ready:
+            for fn in [] if clip.get("rejected") else on_clip_ready:
                 try:
                     fn(job, clip)
                 except Exception:  # noqa: BLE001
@@ -1877,6 +1928,7 @@ def _discover_block(
     remaining: int,
     statics: Any,
     notes: list[str],
+    audio: Any = None,
 ) -> list[Any]:
     o = job["options"]
     game = job.get("game", "")
@@ -1897,6 +1949,7 @@ def _discover_block(
         int(o["max_len"]),
         notes.append,
         game=game,
+        audio_events=_block_events(job, audio, a, b),
     )
     logger.info(
         "job %s block %s: find_clips returned %d (quota=%d, max_clips=%s)",
@@ -1912,6 +1965,11 @@ def _discover_block(
         "model": ai.get("model") or previous.get("model"),
         "note": "",
         "log": notes[-5:],
+        # Per job: how many candidate clips the self-contained boundary check refused,
+        # and whether an AI stage was skipped for a budget.
+        "boundary_rejected": previous.get("boundary_rejected", 0)
+        + ai.get("boundary_rejected", 0),
+        "degraded": bool(previous.get("degraded")) or bool(ai.get("degraded")),
     }
     if ai.get("note"):
         notes.append(ai["note"])
@@ -2029,6 +2087,38 @@ def _transcriber(
     return block
 
 
+def _block_events(job: dict[str, Any], audio: Any, a: int, b: int) -> Any:
+    """Audio events (UN-04) for the [a, b) sample block, or None when disabled.
+
+    The cached envelope is computed once for the whole job's audio and stored on the job
+    dict, so every block shares one inference run; a missing model becomes None, never an
+    error."""
+    if not config.AUDIO_EVENTS or audio is None:
+        return None
+    if "_audio_events" not in job:
+        try:
+            job["_audio_events"] = _audio_events_mod.from_audio(audio, Path(job["dir"]))
+        except Exception:
+            logger.exception("Audio events unavailable; continuing without them")
+            job["_audio_events"] = None
+    events = job.get("_audio_events")
+    if not events:
+        return None
+    # Events are indexed from the start of the job's audio buffer (source second
+    # _audio_origin + t); clips are indexed from the start of this block, so re-base.
+    base = (a - int(job.get("_audio_origin", 0))) / 16000
+    span = (b - a) / 16000
+    raw = events.get("per_second", [])
+    return {
+        **events,
+        "per_second": [
+            {**row, "t": round(row["t"] - base, 3)}
+            for row in raw
+            if base <= row.get("t", -1) < base + span
+        ],
+    }
+
+
 def _process_blocks(
     job: dict[str, Any],
     words: list[Any],
@@ -2099,7 +2189,7 @@ def _process_blocks(
             continue
         _set(job, stage="Finding the best moments" + where, word_count=len(words))
         found = _discover_block(
-            job, bw, db, a, b, lo, bi, len(blocks) - bi, statics, notes
+            job, bw, db, a, b, lo, bi, len(blocks) - bi, statics, notes, audio
         )
         face = _queue_block(job, found, words, shift, bi, face)
         for clip in found:
@@ -2176,6 +2266,8 @@ def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
     job["ai"] = {
         "model": model,
         "tokens": tokens,
+        "boundary_rejected": ai.get("boundary_rejected", 0),
+        "degraded": bool(ai.get("degraded")),
         "log": notes[-5:],
         "note": "The AI was unavailable, so clips were picked by loudness only."
         if clips and not model
