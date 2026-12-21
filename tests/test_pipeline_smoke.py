@@ -169,6 +169,7 @@ def run_pipeline_with_stubs(job_dir: Path) -> dict[str, Any]:
         max_len: int,
         add_note: str,
         game: str = "",
+        audio_events: Any = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         clips = []
         for i in range(min(quota, 3)):

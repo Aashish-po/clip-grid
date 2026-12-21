@@ -26,6 +26,11 @@ def set_context(creator: Any = None, where: str | None = None) -> None:
     _where.creator, _where.where = creator, where
 
 
+def uid() -> str | None:
+    """The user this thread works for, or None outside a request or job."""
+    return ctx.uid_or_none()
+
+
 def record(tokens_in: int, tokens_out: int, purpose: str) -> None:
     uid = ctx.uid_or_none()
     if not uid:
@@ -61,6 +66,70 @@ def _day(t: float) -> str:
 
 def _tokens() -> sa.ColumnElement[int]:
     return db.usage.c.tokens_in + db.usage.c.tokens_out
+
+
+def _midnight(now: float | None = None) -> float:
+    t = time.time() if now is None else now
+    return time.mktime(time.localtime(t)[:3] + (0, 0, 0, 0, 0, -1))
+
+
+def spent_today(uid: str | None = None) -> int:
+    """Tokens this user has spent since midnight (0 with no user or nothing recorded)."""
+    uid = uid or ctx.uid_or_none()
+    if not uid:
+        return 0
+    u = db.usage.c
+    with db.engine.connect() as c:
+        return int(
+            c.execute(
+                sa.select(sa.func.coalesce(sa.func.sum(_tokens()), 0)).where(
+                    u.user_id == uid, u.t >= _midnight()
+                )
+            ).scalar()
+            or 0
+        )
+
+
+def spent_for_video(place: str) -> int:
+    """Tokens spent on one video, matched by the usage record's place (its title) for this user."""
+    uid = ctx.uid_or_none()
+    if not place or not uid:
+        return 0
+    u = db.usage.c
+    with db.engine.connect() as c:
+        return int(
+            c.execute(
+                sa.select(sa.func.coalesce(sa.func.sum(_tokens()), 0)).where(
+                    u.user_id == uid, u.place == place[:200]
+                )
+            ).scalar()
+            or 0
+        )
+
+
+def allows(
+    uid: str | None,
+    tokens: int,
+    video_budget: int = 0,
+    day_budget: int = 0,
+) -> bool:
+    """May this user spend `tokens` more? A budget of 0 means unlimited.
+
+    A rough call cost is checked *before* the call, so a job with a 1,000-token
+    budget never spends 1,001: the call that would cross the line is skipped."""
+    if video_budget <= 0 and day_budget <= 0:
+        return True
+    uid = uid or ctx.uid_or_none()
+    if not uid:
+        return True
+    need = max(0, int(tokens))
+    if day_budget > 0 and spent_today(uid) + need > day_budget:
+        return False
+    if video_budget > 0:
+        where = getattr(_where, "where", None) or ""
+        if spent_for_video(where) + need > video_budget:
+            return False
+    return True
 
 
 def brief() -> dict[str, Any]:

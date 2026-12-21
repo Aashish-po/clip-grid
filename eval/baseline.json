@@ -1,0 +1,75 @@
+{
+  "dataset_sha256": "16ae1b579ffb841df5d9fc3e915d23d56fb8d3a68a5e5f0c7f19930a4aa5e41c",
+  "generated_at": "2026-12-21T13:48:52Z",
+  "git_sha": "aab3332f4402b27282e4031517a9d05c655b61c7-dirty",
+  "k": 3,
+  "latency": {
+    "max": 0.005254299998341594,
+    "p50": 0.005254299998341594,
+    "p95": 0.005254299998341594
+  },
+  "metrics": {
+    "mid_sentence_rate": 0.0,
+    "precision_at_1": 0.0,
+    "precision_at_3": 0.0,
+    "precision_at_5": 0.0,
+    "recall_at_1": 0.0,
+    "recall_at_3": 0.0,
+    "recall_at_5": 0.0,
+    "seconds_per_video_hour": 1.8901,
+    "tokens_per_video_hour": 0.0
+  },
+  "n_labelled": 12,
+  "n_videos": 1,
+  "per_vertical": {
+    "gameplay": {
+      "mid_sentence_rate": 0.0,
+      "precision_at_1": 0.0,
+      "precision_at_3": 0.0,
+      "precision_at_5": 0.0,
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "seconds_per_video_hour": 1.8901,
+      "tokens_per_video_hour": 0.0
+    },
+    "podcast": {
+      "mid_sentence_rate": 0.0,
+      "precision_at_1": 0.0,
+      "precision_at_3": 0.0,
+      "precision_at_5": 0.0,
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "seconds_per_video_hour": 1.8901,
+      "tokens_per_video_hour": 0.0
+    },
+    "talking_head": {
+      "mid_sentence_rate": 0.0,
+      "precision_at_1": 0.0,
+      "precision_at_3": 0.0,
+      "precision_at_5": 0.0,
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "seconds_per_video_hour": 1.8901,
+      "tokens_per_video_hour": 0.0
+    },
+    "vlog": {
+      "mid_sentence_rate": 0.0,
+      "precision_at_1": 0.0,
+      "precision_at_3": 0.0,
+      "precision_at_5": 0.0,
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "seconds_per_video_hour": 1.8901,
+      "tokens_per_video_hour": 0.0
+    }
+  },
+  "quorum": {
+    "precision_at_3_q1": 0.0,
+    "precision_at_3_q2": 0.0
+  },
+  "version": 1
+}

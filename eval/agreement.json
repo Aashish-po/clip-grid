@@ -1,0 +1,12 @@
+[
+  {"id": "gc-001", "annotator": "SK", "label": "must_clip"},
+  {"id": "gc-002", "annotator": "SK", "label": "acceptable"},
+  {"id": "gc-003", "annotator": "SK", "label": "must_not"},
+  {"id": "gc-004", "annotator": "SK", "label": "must_clip"},
+  {"id": "gc-005", "annotator": "SK", "label": "acceptable"},
+  {"id": "gc-006", "annotator": "SK", "label": "must_not"},
+  {"id": "gc-007", "annotator": "SK", "label": "acceptable"},
+  {"id": "gc-008", "annotator": "SK", "label": "acceptable"},
+  {"id": "gc-009", "annotator": "SK", "label": "acceptable"},
+  {"id": "gc-010", "annotator": "SK", "label": "must_not"}
+]

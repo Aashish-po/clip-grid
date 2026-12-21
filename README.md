@@ -215,6 +215,39 @@ Configure your preferred LLM via `CLIPGRID_AI_PROVIDER` in `.env` or under **Set
 
 ---
 
+## Measured Baseline
+
+Clip selection is measured, not asserted. The numbers below come from the committed golden set with the local scoring path (no AI key), and anyone can regenerate them:
+
+```bash
+python scripts/eval.py            # writes eval/out/eval.json
+python scripts/eval.py --strict   # same, and fails if a metric regressed
+```
+
+| | |
+| --- | --- |
+| Date | 2026-12-21 |
+| Commit | `aab3332` (working tree dirty) |
+| Dataset | [eval/dataset.json](eval/dataset.json), 12 labelled clips, 1 video, rubric v1 ([eval/rubric.md](eval/rubric.md)) |
+| Dataset SHA-256 | `16ae1b579ffb841df5d9fc3e915d23d56fb8d3a68a5e5f0c7f19930a4aa5e41c` |
+| k | 3 (k = 1 and 5 are also computed) |
+| P@1 / P@3 / P@5 | 0.00 / 0.00 / 0.00 |
+| R@1 / R@3 / R@5 | 0.00 / 0.00 / 0.00 |
+| Mid-sentence boundary rate | 0.00 |
+| Tokens per video-hour | 0 |
+| Seconds per video-hour | 1.89 (p50 = p95 = max on one video) |
+
+| Vertical | P@3 | MSR |
+| --- | --- | --- |
+| podcast | 0.00 | 0.00 |
+| gameplay | 0.00 | 0.00 |
+| vlog | 0.00 | 0.00 |
+| talking_head | 0.00 | 0.00 |
+
+Read this honestly: it is a starter set, not a quality claim. With no AI configured, selection falls back to loudness, which returns one long clip that fails the two-sided hit rule for every labelled window, so P@k is 0. The set holds 12 hand-labelled windows over one 10 s fixture, and the full 50-clip set across four verticals needs human labelling (see [eval/rubric.md](eval/rubric.md)). The zero is the point of publishing early: it makes every later improvement a delta against a number that can be checked.
+
+---
+
 ## Privacy, Security & Trust Boundaries
 
 - **Local by Default:** Source videos, extracted audio, transcripts, signal tracks, and SQLite databases never leave your device unless you opt into cloud integrations.

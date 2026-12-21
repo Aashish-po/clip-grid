@@ -2,6 +2,8 @@
 
 A technical overview of ClipGrid's system design, processing pipelines, storage architecture, and deployment topology for developers and researchers.
 
+Last verified against the code: 2026-12-21.
+
 ---
 
 ## System Overview
@@ -196,6 +198,26 @@ consumers must treat `None` as 1.0.
 
 ---
 
+## Understanding & Evaluation (`app/understand/`)
+
+Evidence channels and the measurement harness behind clip selection. Every flag defaults
+to today's behaviour; each channel is off until switched on in `.env.example`.
+
+| Module | Responsibility |
+| --- | --- |
+| `model.py` | Contract types (`GoldenClip`, `EvalReport`) and dataset validation; Cohen's kappa over the double-labelled subset |
+| `metrics.py` | Pure metric functions: two-sided `hit`, macro-averaged `precision_at_k`/`recall_at_k`, `mid_sentence_rate`, tokens and seconds per video-hour |
+| `audio_events.py` | YAMNet ONNX per-second scores for six classes (laughter, applause, cheering, shout, gasp, music), max over frame centres, hysteresis 0.30/0.25, cached in `stages` |
+| `frames.py` | Contact sheets, 4x5 at 320x180, rate clamped 0.5-4 fps, cell-luma sanity check, manifest with absolute times |
+| `vision.py` | Review gate: pass 1 tile review with the 0.9 coverage floor, pass 2 boundary close check; only two approvals promote a clip |
+| `judges.py` | One judge per channel (transcript, audio, visual) with closed inputs, and the pure `arbitrate(verdicts, q, min_channels)` quorum |
+
+`app/scoring/` stays a leaf package with no `app.*` imports: `fuse`, `normalize`, `rank`,
+`weights`, and `__version__`. `scripts/eval.py` is the single command for the golden-set
+numbers; `eval/baseline.json` is the committed baseline and `README.md` quotes it.
+
+---
+
 ## Storage Architecture
 
 The default installation keeps media, models and the SQLite database together (default: `./data`, configurable via `CLIPGRID_DATA`):
@@ -206,7 +228,7 @@ data/
 │   ├── creators/       # Per-creator configuration and live buffer profiles
 │   ├── jobs/           # Ingested media, transcripts, and rendered clips
 │   └── accounts.json   # OAuth credentials for connected social platforms
-├── models/             # Downloaded sherpa-onnx Parakeet speech model (~480 MB)
+├── models/             # Downloaded sherpa-onnx Parakeet speech model (~480 MB) and YAMNet ONNX (~16 MB)
 ├── tmp/                # Ephemeral working directory for active FFmpeg renders
 ├── ai.json             # AI provider settings persisted from the web UI
 └── clipgrid.db         # Default SQLite database

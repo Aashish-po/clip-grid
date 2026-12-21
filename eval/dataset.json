@@ -1,0 +1,134 @@
+[
+  {
+    "id": "gc-001",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "vlog",
+    "start": 0.5,
+    "end": 3.0,
+    "label": "must_clip",
+    "why": "Continuous visible motion right after the opening frame, the strongest stretch of the clip.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-002",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "vlog",
+    "start": 3.5,
+    "end": 5.5,
+    "label": "acceptable",
+    "why": "Motion continues but changes less than the first stretch, so the moment is usable rather than strong.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-003",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "vlog",
+    "start": 5.6,
+    "end": 6.4,
+    "label": "must_not",
+    "why": "The scene nearly stops here (mean frame difference 0.8), so there is nothing to clip around.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-004",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "vlog",
+    "start": 6.5,
+    "end": 9.5,
+    "label": "must_clip",
+    "why": "Motion resumes and builds to the largest frame difference of the clip at the end.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-005",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "talking_head",
+    "start": 0.5,
+    "end": 3.0,
+    "label": "acceptable",
+    "why": "A steady frame with no cut is what a talking-head clip looks like, but nothing is said here.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-006",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "talking_head",
+    "start": 5.6,
+    "end": 6.4,
+    "label": "must_not",
+    "why": "A still screen with flat audio: dead air, the case the rubric lists as looks-clippable but is not.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-007",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "podcast",
+    "start": 6.5,
+    "end": 9.5,
+    "label": "acceptable",
+    "why": "No visual cut interrupts a stretch long enough for a spoken exchange, so a podcast window could sit here.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-008",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "podcast",
+    "start": 0.5,
+    "end": 3.0,
+    "label": "acceptable",
+    "why": "Same uncut stretch at the start: usable for a podcast window, with no speech evidence either way.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-009",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "gameplay",
+    "start": 0.5,
+    "end": 3.0,
+    "label": "acceptable",
+    "why": "Fast-changing frames like active gameplay, but no event is visible to call it a highlight.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-010",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "gameplay",
+    "start": 5.6,
+    "end": 6.4,
+    "label": "must_not",
+    "why": "A frozen screen in a gameplay stream reads as a loading screen or a pause, never a moment.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-011",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "gameplay",
+    "start": 6.5,
+    "end": 9.5,
+    "label": "must_clip",
+    "why": "The busiest stretch of the clip after the freeze: the payoff window a gameplay clip would cut.",
+    "annotator": "AP",
+    "rubric_version": 1
+  },
+  {
+    "id": "gc-012",
+    "video": "tests/fixtures/10s.mp4",
+    "vertical": "talking_head",
+    "start": 6.5,
+    "end": 9.5,
+    "label": "acceptable",
+    "why": "Steady framing that suits a face-to-camera cutaway, though the motion is scene motion, not a speaker.",
+    "annotator": "AP",
+    "rubric_version": 1
+  }
+]

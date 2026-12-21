@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import difflib
 import math
-import os
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -14,20 +13,15 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import ai, config, games, roman, usage
-
-_sc_self_contained: (
-    Callable[[float, float, Sequence[Mapping[str, Any]]], bool] | None
-) = None
-
-try:
-    from .scoring.normalize import self_contained as _imported_self_contained
-
-    _sc_self_contained = _imported_self_contained
-    _SCORING_AVAILABLE = True
-except ModuleNotFoundError:
-    _SCORING_AVAILABLE = False
+from .scoring import normalize as _scoring
+from .scoring.rank import rank as _rank
+from .scoring.rank import weights as _weights
+from .understand import judges
 
 WINDOW_SEC, OVERLAP_SEC = 15 * 60, 60
+
+# Tokens: rough room an answer needs. The budget is checked before a call, never during one.
+_OUT_RESERVE = 256
 
 SCHEMA: dict[str, Any] = {
     "type": "ARRAY",
@@ -429,9 +423,17 @@ def _snap(
         e = min(ends, key=lambda x: abs(x - e))
     e = max(e, s + min_len)
     e = min(e, s + max_len, duration)
-    # a short breath after the last word, but never into the next sentence
+    # a short breath after the last word, but never into the next sentence.
+    # The tail is silence, so it must leave the clip end on (or within the boundary
+    # tolerance of) a word end, or the self-contained check would refuse every clip.
     nxt = next((float(w["s"]) for w in words if float(w["s"]) > e - 0.01), None)
     tail = 0.35 if nxt is None else min(0.35, max(0.08, nxt - e - 0.05))
+    tol = config.SCORING_BOUNDARY_TOL
+    last_end = max(
+        (float(w["e"]) for w in words if float(w["e"]) <= e + 1e-6), default=None
+    )
+    if last_end is not None:
+        tail = min(tail, max(0.0, last_end + tol - e))
     return round(max(0.0, s - 0.15), 2), round(min(duration, e + tail), 2)
 
 
@@ -496,6 +498,7 @@ def find_clips(
     max_len: float = 60,
     log: Callable[[str], Any] = print,
     game: Any = None,
+    audio_events: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     z = loud_zscore(db)
     lines = make_lines(words, z)
@@ -506,12 +509,14 @@ def find_clips(
     tokens = 0
     t = 0.0
     window_failed = False
+    budget_stopped = False
     windows: list[tuple[float, float]] = []
     while t < duration:
         windows.append((t, min(duration, t + WINDOW_SEC)))
         t += WINDOW_SEC - OVERLAP_SEC
     per_window = max(2, min(8, int(np.ceil(max_clips * 1.5 / len(windows))) + 1))
     extra = _game_rules(game)
+    uid = usage.uid()
     for a, b in windows:
         chunk = [ln for ln in lines if a <= float(ln["s"]) < b]
         if len(chunk) < 3:
@@ -525,6 +530,16 @@ def find_clips(
             + extra
             + _rules(int(min_len), int(max_len), _fmt(chunk))
         )
+        # The budget is checked before the call, never during one: a call that would cross the
+        # line is skipped and local scoring carries on (a stop must not empty the library).
+        if not usage.allows(
+            uid,
+            len(prompt) // 4 + _OUT_RESERVE,
+            config.AI_VIDEO_BUDGET_TOKENS,
+            config.AI_DAY_BUDGET_TOKENS,
+        ):
+            budget_stopped = True
+            break
         try:
             out, used_model, spent = ask_ai(prompt, purpose="Video: finding clips")
             tokens += spent
@@ -549,31 +564,57 @@ def find_clips(
         note = "The AI was unavailable, so clips were picked by loudness only."
     elif window_failed:
         note = "The AI could only review part of the video."
+    if budget_stopped:
+        if not found:
+            found = fallback_by_loudness(db, words, max_clips, max_len, duration)
+            note = "This video's AI budget is used up, so clips were picked without the AI."
+        else:
+            note = "This video's AI budget is used up, so the AI stopped early; local scoring finished the rest."
 
-    use_scoring = bool(_SCORING_AVAILABLE and _sc_self_contained is not None) and (
-        os.environ.get("CLIPGRID_SCORING", "").strip() in ("1", "true", "yes")
-    )
-
-    clips: list[dict[str, Any]] = []
-    for c in sorted(found, key=lambda item: -_num(item.get("score"))):
-        if _num(c.get("score")) < config.CLIP_SCORE_FLOOR:
+    keep = max_clips
+    rejected = 0
+    quorum_rejected = 0
+    w = _weights(config.SCORING_WEIGHTS)
+    snapped: list[dict[str, Any]] = []
+    for c in found:
+        if _num(c.get("score")) < float(w.get("floor", config.CLIP_SCORE_FLOOR)):
             continue
         start, end = _snap(c, lines, words, min_len, max_len, duration)
         if end - start < min(min_len, duration) - 1:
             continue
-        if _overlaps(start, end, clips):
-            continue
-        if (
-            use_scoring
-            and _sc_self_contained is not None
-            and not _sc_self_contained(start, end, words)
+        if config.SCORING_SELF_CONTAINED and not _scoring.self_contained(
+            start, end, words, tol=config.SCORING_BOUNDARY_TOL
         ):
+            rejected += 1  # counted per job so the rejection rate can be measured
             continue
-        clips.append(_tidy(c, start, end, game))
-        if len(clips) >= max_clips:
-            break
+        snapped.append(dict(c, start=start, end=end))
+    # rank() does the ordering and the overlap rejection over what the checks above kept.
+    ranked = _rank(snapped, weights=w, k=keep)
+    # UN-07 quorum: each channel sees only its own evidence. A channel absent (no audio
+    # events, no visual review) is not a "no"; too few channels degrades to today's decision.
+    # With the default CLIPGRID_QUORUM=1 any single yes is enough, so nothing changes.
+    kept: list[dict[str, Any]] = []
+    for c in ranked:
+        verdicts = [
+            judges.judge_transcript(True),
+            judges.judge_audio(audio_events, c["start"], c["end"]),
+            judges.judge_visual(None),
+        ]
+        decision = judges.arbitrate(verdicts, config.QUORUM, config.QUORUM_MIN_CHANNELS)
+        if not decision["promoted"]:
+            quorum_rejected += 1
+            continue
+        kept.append(c)
+    clips = [_tidy(c, c["start"], c["end"], game) for c in kept]
     clips.sort(key=lambda item: item["start"])
-    return clips, {"model": used_model, "tokens": tokens, "note": note}
+    return clips, {
+        "model": used_model,
+        "tokens": tokens,
+        "note": note,
+        "boundary_rejected": rejected,
+        "quorum_rejected": quorum_rejected,
+        "degraded": budget_stopped,
+    }
 
 
 def find_live_clips(

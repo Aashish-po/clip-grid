@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -238,6 +239,43 @@ class FetchModelTests(unittest.TestCase):
         """WrongFile exception can be raised and caught."""
         with self.assertRaises(fetch_model.WrongFile):
             raise fetch_model.WrongFile("test error")
+
+    def test_yamnet_path_is_inside_models_dir(self) -> None:
+        """The .onnx lives at models/yamnet/yamnet.onnx, inside the models dir."""
+        with patch("app.fetch_model.config.MODELS_DIR", Path("/tmp/models")):
+            self.assertEqual(
+                fetch_model.yamnet_path(),
+                (Path("/tmp/models") / "yamnet" / "yamnet.onnx").resolve(),
+            )
+
+    def test_yamnet_ready_false_when_missing(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("app.fetch_model.config.MODELS_DIR", Path(tmp)),
+        ):
+            self.assertFalse(fetch_model.yamnet_ready())
+            p = fetch_model.yamnet_path()
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b"")
+            self.assertFalse(fetch_model.yamnet_ready())  # empty file is not a model
+            p.write_bytes(b"onnx")
+            self.assertTrue(fetch_model.yamnet_ready())
+
+    def test_yamnet_sha_mismatch_is_wrong_file(self) -> None:
+        """A downloaded file whose SHA-256 differs from the pin raises WrongFile, nothing replaces the model."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("app.fetch_model.config.MODELS_DIR", Path(tmp)),
+            patch("app.fetch_model.config.YAMNET_SHA256", "0" * 64),
+            patch("app.fetch_model._save_url", return_value="f" * 64),
+        ):
+            with self.assertRaises(fetch_model.WrongFile):
+                fetch_model.ensure_yamnet()
+            self.assertFalse(fetch_model.yamnet_ready())
+
+    def test_yamnet_not_in_speech_models(self) -> None:
+        """The speech registry is untouched: yamnet is not a language."""
+        self.assertNotIn("yamnet", fetch_model.MODELS)
 
 
 if __name__ == "__main__":

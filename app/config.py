@@ -438,3 +438,62 @@ TIDY = env("CLIPGRID_TIDY", "0") == "1"
 KEEP_SOURCE = env("CLIPGRID_KEEP_SOURCE", "1") == "1"
 MAX_SOURCE_HEIGHT = int(env("CLIPGRID_MAX_SOURCE_HEIGHT", "2160"))
 OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30
+
+# ---------------------------------------------------------------- scoring & AI budgets (plan 04)
+# The named weight set for app/scoring (only "default" exists; a change needs an eval delta).
+SCORING_WEIGHTS = (env("CLIPGRID_SCORING_WEIGHTS") or "default").strip()
+# The self-contained boundary check is on unless explicitly switched off.
+SCORING_SELF_CONTAINED = env("CLIPGRID_SCORING_SELF_CONTAINED", "1").strip() not in (
+    "0",
+    "false",
+    "no",
+)
+# Seconds: one boundary tolerance for both the check and the MSR metric.
+SCORING_BOUNDARY_TOL = float(env("CLIPGRID_SCORING_BOUNDARY_TOL", "0.15"))
+# Token budgets for optional AI work: per video and per user per day. 0 = unlimited.
+AI_VIDEO_BUDGET_TOKENS = max(0, int(env("CLIPGRID_AI_VIDEO_BUDGET_TOKENS", "0") or 0))
+AI_DAY_BUDGET_TOKENS = max(0, int(env("CLIPGRID_AI_DAY_BUDGET_TOKENS", "0") or 0))
+
+# ---------------------------------------------------------------- review & quorum (plan 04 UN-06/UN-07)
+# 0 = no vision review calls, single-channel behaviour.
+VISION_REVIEW = env("CLIPGRID_VISION_REVIEW", "0") == "1"
+# Hard floor: below this coverage the review cannot pass, whatever the model said.
+REVIEW_COVERAGE_MIN = float(env("CLIPGRID_REVIEW_COVERAGE_MIN", "0.90"))
+# Frames per second in the pass-2 close check (0.5 = 2 s per frame).
+REVIEW_CLOSE_RATE = float(env("CLIPGRID_REVIEW_CLOSE_RATE", "0.5"))
+# Candidates reviewed per video-hour: the structural cost cap.
+REVIEW_MAX_CANDIDATES = max(1, int(env("CLIPGRID_REVIEW_MAX_CANDIDATES", "40")))
+# Quorum: 1 = any single channel (today's behaviour); N = N channels must agree.
+# "transcript+1" = the transcript plus any one other channel.
+QUORUM = (env("CLIPGRID_QUORUM", "1") or "1").strip().lower()
+# Fewer available channels than this -> degrade to today's decision, do not vote.
+QUORUM_MIN_CHANNELS = max(1, int(env("CLIPGRID_QUORUM_MIN_CHANNELS", "2")))
+
+# ---------------------------------------------------------------- audio events & frames (plan 04 UN-04/UN-05)
+# Audio events are off by default: 0 = no events, scoring behaves as today.
+AUDIO_EVENTS = env("CLIPGRID_AUDIO_EVENTS", "0") == "1"
+AUDIO_EVENTS_MODEL = env("CLIPGRID_AUDIO_EVENTS_MODEL", "yamnet").strip().lower()
+# Two consecutive seconds at or above onset start an event; one second below offset ends it.
+AUDIO_EVENTS_ONSET = float(env("CLIPGRID_AUDIO_EVENTS_ONSET", "0.30"))
+AUDIO_EVENTS_OFFSET = float(env("CLIPGRID_AUDIO_EVENTS_OFFSET", "0.25"))
+# Contact sheets are off by default: 0 = none, and no ffmpeg runs.
+FRAMES = env("CLIPGRID_FRAMES", "0") == "1"
+FRAMES_MAX = max(20, int(env("CLIPGRID_FRAMES_MAX", "100")))  # frames per review set
+FRAMES_RATE_MIN = float(env("CLIPGRID_FRAMES_RATE_MIN", "0.5"))
+FRAMES_RATE_MAX = float(env("CLIPGRID_FRAMES_RATE_MAX", "4.0"))
+FRAMES_TILE = env(
+    "CLIPGRID_FRAMES_TILE", "320x180"
+).strip()  # cell size; grid is fixed 4x5
+# YAMNet's audio event classifier: a plain .onnx file, not a tar.bz2 speech archive.
+YAMNET_NAME = "yamnet"
+YAMNET_URL = env("CLIPGRID_YAMNET_URL") or (
+    "https://huggingface.co/zeropointnine/yamnet-onnx/resolve/main/yamnet.onnx"
+)
+YAMNET_SHA256 = (
+    (
+        env("CLIPGRID_YAMNET_SHA256")
+        or "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
+    )
+    .strip()
+    .lower()
+)
