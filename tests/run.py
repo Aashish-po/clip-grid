@@ -566,6 +566,20 @@ def main() -> int:
             ],
             "local",
         ),
+        (
+            "presentation: aspects, styles, grouping, keywords, speakers",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_presentation_aspects.py",
+                "tests/test_presentation_grouping.py",
+                "tests/test_presentation_keywords.py",
+                "tests/test_presentation_speakers.py",
+                "tests/test_presentation_styles.py",
+            ],
+            "local",
+        ),
     ]
 
     listed = {

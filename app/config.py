@@ -497,3 +497,42 @@ YAMNET_SHA256 = (
     .strip()
     .lower()
 )
+
+# ---------------------------------------------------------------- presentation (captions, aspects, brand)
+# 0 = today's render path exactly; 1 = profiles, style catalogue, keyword rules.
+PRESENTATION_V2 = env("CLIPGRID_PRESENTATION_V2", "0") == "1"
+# Default output profile, and the list offered to the UI. 9:16 is today's shape.
+ASPECT_DEFAULT = (env("CLIPGRID_ASPECT", "9:16") or "9:16").strip()
+ASPECTS = tuple(
+    a.strip()
+    for a in (env("CLIPGRID_ASPECTS", "9:16") or "9:16").split(",")
+    if a.strip()
+)
+# Zoom cap basis: source upscale factor allowed at zoom 1.
+ASPECT_MAX_UPSCALE = max(1.0, float(env("CLIPGRID_ASPECT_MAX_UPSCALE", "2.0")))
+# builtin = the three shipped looks only; extended = the full style catalogue.
+CAPTION_STYLES = (env("CLIPGRID_CAPTION_STYLES", "builtin") or "builtin").strip()
+CAPTION_STYLE_DIR = (env("CLIPGRID_CAPTION_STYLE_DIR", "") or "").strip()
+CAPTION_MODE = (env("CLIPGRID_CAPTION_MODE", "auto") or "auto").strip()
+# Legacy grouping defaults; a style's own per/mode fields win when present.
+CAPTION_GROUP_WORDS = max(1, int(env("CLIPGRID_CAPTION_GROUP_WORDS", "3")))
+CAPTION_GROUP_CHARS = max(6, int(env("CLIPGRID_CAPTION_GROUP_CHARS", "16")))
+CAPTION_GROUP_GAP_S = max(0.05, float(env("CLIPGRID_CAPTION_GROUP_GAP_S", "0.45")))
+# Keyword highlighting is off by default: only the caller's highlight_words apply.
+KEYWORD_HIGHLIGHT = env("CLIPGRID_KEYWORD_HIGHLIGHT", "0") == "1"
+SPEAKER_COLOURS = env("CLIPGRID_SPEAKER_COLOURS", "0") == "1"
+EMOJI = env("CLIPGRID_EMOJI", "0") == "1"
+EMOJI_DIR = (env("CLIPGRID_EMOJI_DIR", "") or "").strip()
+INTRO_MAX_S = max(0.0, float(env("CLIPGRID_INTRO_MAX_S", "3")))
+OVERLAY_DIR = (env("CLIPGRID_OVERLAY_DIR", "") or "").strip()
+TRANSITION_DEFAULT = (env("CLIPGRID_TRANSITION_DEFAULT", "cut") or "cut").strip()
+SPEED_MIN = max(0.1, float(env("CLIPGRID_SPEED_MIN", "0.25")))
+SPEED_MAX = min(8.0, float(env("CLIPGRID_SPEED_MAX", "4.0")))
+LUT = env("CLIPGRID_LUT", "0") == "1"
+LUT_DIR = (env("CLIPGRID_LUT_DIR", "") or "").strip()
+COVER_VARIANTS = max(1, int(env("CLIPGRID_COVER_VARIANTS", "1")))
+BRAND_KIT = env("CLIPGRID_BRAND_KIT", "0") == "1"
+# Base-render cache: 1 = reuse the cut/camera pass across caption edits.
+RENDER_BASE_CACHE = env("CLIPGRID_RENDER_BASE_CACHE", "1") == "1"
+BASE_CACHE_GB = max(0.0, float(env("CLIPGRID_BASE_CACHE_GB", "8")))
+BASE_CRF = max(10, min(30, int(env("CLIPGRID_BASE_CRF", "16"))))

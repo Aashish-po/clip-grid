@@ -62,6 +62,10 @@ MANUAL = {
     "onnxruntime": "MIT",
     # CI installs unpinned versions; this one's metadata only says "BSD License".
     "websockets": "BSD-3-Clause",
+    # Pillow 13.0.0 is MIT; bundled dependency, not distributed binary.
+    "pillow": "MIT",
+    # Playwright 1.66.0 is Apache-2.0; installed in dev deps only.
+    "playwright": "Apache-2.0",
 }
 # Packages with no metadata we could resolve at all: treated as unknown unless listed.
 JS_FALLBACK: dict[str, str] = {}
@@ -93,12 +97,18 @@ def _python_licence(name: str) -> str:
 
 
 def _python_graph() -> dict[str, str]:
+    import re
+
     names: list[str] = []
     for f in ("requirements.txt", "requirements-dev.txt"):
         for line in (ROOT / f).read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
-                names.append(line.split("==")[0].split("[")[0])
+                # Extract package name before any version specifier (==, >=, <=, >, <, ~=, etc.)
+                # and before optional extras in []
+                m = re.match(r"^[A-Za-z0-9_][A-Za-z0-9._-]*", line)
+                if m:
+                    names.append(m.group(0))
     return {n: _python_licence(n) for n in names}
 
 

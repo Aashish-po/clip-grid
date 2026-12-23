@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 
 from . import config, roman, templates
 from .media import NO_WINDOW, run
+from .presentation import aspects
 
 logger = logging.getLogger(__name__)
 
@@ -839,16 +840,8 @@ def render_clip(
 
     # Handle aspect ratio - default to 9:16 (1080x1920)
     aspect_ratio = str(clip.get("aspectRatio", "9:16"))
-    if aspect_ratio == "9:16":
-        W, H = 1080, 1920
-    elif aspect_ratio == "1:1":
-        W, H = 1080, 1080
-    elif aspect_ratio == "16:9":
-        W, H = 1920, 1080
-    elif aspect_ratio == "4:5":
-        W, H = 1080, 1350
-    else:
-        W, H = config.OUT_W, config.OUT_H
+    profile = aspects.profile_for(aspect_ratio)
+    W, H = profile["w"], profile["h"]
 
     if isinstance(look, Mapping):
         look = templates.clean_look(look)

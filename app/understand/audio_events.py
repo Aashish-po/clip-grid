@@ -21,7 +21,7 @@ import logging
 import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,6 +69,30 @@ def _log_once(reason: str) -> None:
         logger.warning("Audio events unavailable: %s", reason)
 
 
+def _read_cached_events(path: str | Path) -> AudioEvents | None:
+    """Safely read cached AudioEvents JSON; return None if missing or malformed."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Ignoring corrupt audio_events cache %s: %s", path, exc)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not isinstance(payload.get("per_second"), list):
+        return None
+    return cast(AudioEvents, payload)
+
+
+def _normalize_waveform(audio: NDArray[Any]) -> NDArray[np.float32]:
+    """Convert PCM integers to [-1, 1] float32; keep floating waveforms on their existing scale."""
+    x = np.asarray(audio)
+    if np.issubdtype(x.dtype, np.integer):
+        info = np.iinfo(x.dtype)
+        scale = float(max(abs(info.min), info.max))
+        return x.astype(np.float32) / scale
+    return x.astype(np.float32)
+
+
 def class_indices(path: Path = CLASS_MAP) -> dict[str, int]:
     """Six names -> YAMNet class indices, read from the committed class map."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -89,7 +113,11 @@ def load_model() -> Any:
         if config.YAMNET_SHA256 and got != config.YAMNET_SHA256:
             _log_once(f"{path} is not the expected file (SHA-256 {got})")
             return None
-        import onnxruntime as ort  # only needed when events are actually computed
+        try:
+            import onnxruntime as ort  # only needed when events are actually computed
+        except ImportError:
+            _log_once("onnxruntime is not installed")
+            return None
 
         so = ort.SessionOptions()
         so.enable_cpu_mem_arena = (
@@ -137,11 +165,18 @@ def per_second_max(
 ) -> list[dict[str, float]]:
     """One dict per second: max over frames whose centre (i*hop + win/2) falls in it; all six keys."""
     out = [{name: 0.0 for name in TARGETS} for _ in range(n_seconds)]
-    for i, row in enumerate(scores):
+    arr = np.asarray(scores, dtype=np.float32)
+    if arr.ndim != 2:
+        return out
+    n_frames, n_classes = arr.shape
+    target_idx = {
+        name: indices[name] for name in TARGETS if 0 <= indices[name] < n_classes
+    }
+    for i in range(n_frames):
         sec = int((i * HOP + WIN / 2) / SR)
         if sec < n_seconds:
-            for name in TARGETS:
-                out[sec][name] = max(out[sec][name], float(row[indices[name]]))
+            for name, idx in target_idx.items():
+                out[sec][name] = max(out[sec][name], float(arr[i, idx]))
     return out
 
 
@@ -236,11 +271,10 @@ def from_video(
     if stages.is_done(job_dir, "audio_events", key):
         saved = stages.artifact(job_dir, "audio_events")
         if saved:
-            saved_events: AudioEvents = json.loads(
-                Path(saved).read_text(encoding="utf-8")
-            )
-            return saved_events
-    audio = media.load_audio(wav).astype(np.float32) / 32768.0
+            cached = _read_cached_events(saved)
+            if cached is not None:
+                return cached
+    audio = _normalize_waveform(media.load_audio(wav))
     got = detect(audio)
     out = Path(job_dir) / f"audio_events_{key}.json"
     out.write_text(json.dumps(got, indent=1), encoding="utf-8")
@@ -260,10 +294,7 @@ def from_audio(
     from .. import stages
 
     x = np.asarray(audio)
-    if audio_sha:
-        digest = audio_sha
-    else:
-        digest = hashlib.sha256(x.tobytes()).hexdigest()
+    digest = audio_sha or hashlib.sha256(x.tobytes()).hexdigest()
     key = stages.key_for(
         "audio_events",
         video_sha=digest,
@@ -274,16 +305,10 @@ def from_audio(
     if stages.is_done(job_dir, "audio_events", key):
         saved = stages.artifact(job_dir, "audio_events")
         if saved:
-            saved_events2: AudioEvents = json.loads(
-                Path(saved).read_text(encoding="utf-8")
-            )
-            return saved_events2
-    # int16 WAV samples come from media.load_audio; anything already in [-1, 1] is left alone.
-    top = float(np.max(np.abs(x))) if x.size else 0.0
-    floats = x.astype(np.float32)
-    if top > 1.0:
-        floats = floats / 32768.0
-    got = detect(floats)
+            cached = _read_cached_events(saved)
+            if cached is not None:
+                return cached
+    got = detect(_normalize_waveform(x))
     out = Path(job_dir) / f"audio_events_{key}.json"
     out.write_text(json.dumps(got, indent=1), encoding="utf-8")
     stages.record(job_dir, "audio_events", key, str(out))

@@ -68,7 +68,9 @@ def _git_sha() -> str:
         return "unknown"
 
 
-def _synthetic_inputs(duration: float, positives: list[tuple[float, float]]):
+def _synthetic_inputs(
+    duration: float, positives: list[tuple[float, float]]
+) -> tuple[list[dict[str, Any]], list[float]]:
     """A deterministic transcript and loudness curve for a video we cannot read.
 
     Words are 0.6 s on a 1.0 s grid, a sentence mark every fourth word, so
@@ -95,7 +97,7 @@ def _synthetic_inputs(duration: float, positives: list[tuple[float, float]]):
     return words, db
 
 
-def _real_inputs(path: Path):
+def _real_inputs(path: Path) -> tuple[list[dict[str, Any]], list[float], float]:
     """Words and loudness from the actual fixture, through the production helpers.
 
     shortcut: no ASR in the harness, so words are a fixed 1 s grid over the
@@ -122,7 +124,9 @@ def _real_inputs(path: Path):
     return words, db, duration
 
 
-def inputs_for(video: str, entries: list[dict[str, Any]]):
+def inputs_for(
+    video: str, entries: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[float], float]:
     positives = [
         (float(e["start"]), float(e["end"]))
         for e in entries
@@ -142,7 +146,13 @@ def inputs_for(video: str, entries: list[dict[str, Any]]):
     return words, db, duration
 
 
-def find_clips_call(words, db, duration, max_clips, max_len) -> tuple[tuple, dict]:
+def find_clips_call(
+    words: list[dict[str, Any]],
+    db: list[float],
+    duration: float,
+    max_clips: int,
+    max_len: int,
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """The exact argument shape jobs._discover_block uses (game and audio_events included)."""
     args = (words, db, duration, "", "", max_clips, MIN_LEN, max_len, lambda _m: None)
     return args, {"game": None, "audio_events": None}
@@ -150,7 +160,7 @@ def find_clips_call(words, db, duration, max_clips, max_len) -> tuple[tuple, dic
 
 def run_video(
     video: str, entries: list[dict[str, Any]], no_ai: bool, quorum: str | None = None
-):
+) -> tuple[list[dict[str, Any]], dict[str, Any], float, list[dict[str, Any]], float]:
     from app import brain, config
 
     words, db, duration = inputs_for(video, entries)
@@ -161,7 +171,9 @@ def run_video(
         config.QUORUM = quorum
     try:
         if no_ai:
-            with mock.patch.object(brain, "ask_ai", side_effect=RuntimeError("--no-ai")):
+            with mock.patch.object(
+                brain, "ask_ai", side_effect=RuntimeError("--no-ai")
+            ):
                 clips, info = brain.find_clips(*args, **kwargs)
         else:
             clips, info = brain.find_clips(*args, **kwargs)
@@ -254,9 +266,7 @@ def quorum_comparison(
                 v, [e for e in entries if e["video"] == v], no_ai, quorum=q
             )
             returned[v] = clips
-        out[f"precision_at_{k}_q{q}"] = round(
-            M.precision_at_k(returned, entries, k), 4
-        )
+        out[f"precision_at_{k}_q{q}"] = round(M.precision_at_k(returned, entries, k), 4)
     return out
 
 
