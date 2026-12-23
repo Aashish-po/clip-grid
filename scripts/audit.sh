@@ -14,7 +14,8 @@ STRICT=0
 FAST=0
 ONLY_CHECKS=""
 SKIP_CHECKS=""
-IGNORE_VULNS="${PIP_AUDIT_IGNORE_VULNS:-}"
+# Temporary waiver: Pillow 13.0.0 is latest on PyPI; no fixed wheel yet (review after 2027-01-15).
+IGNORE_VULNS="${PIP_AUDIT_IGNORE_VULNS:-CVE-2026-137940,GHSA-rr9w-vmjp-9cg9}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -44,6 +45,7 @@ fi
 ###############################################################################
 
 PASSED_LIST=()
+WAIVED_LIST=()
 WARNED_LIST=()
 
 log() {
@@ -59,6 +61,12 @@ ok() {
     PASSED_LIST+=("$1")
     [[ "$QUIET" -eq 1 ]] && return
     printf "%s✓%s %s\n" "$C_GREEN" "$C_RESET" "$1"
+}
+
+waived() {
+    WAIVED_LIST+=("$1")
+    [[ "$QUIET" -eq 1 ]] && return
+    printf "%s~%s %s\n" "$C_YELLOW" "$C_RESET" "$1"
 }
 
 warn() {
@@ -109,7 +117,7 @@ Checks:
   build         Frontend production build (npm run build)
   routes        Frontend route smoke test (npm run test:routes; needs Chromium, builds ui/dist if missing)
   shell         Shell script syntax (bash -n) & ShellCheck
-  config        Validate JSON, YAML, and Dockerfile syntax
+  config        Validate JSON and YAML syntax
 
 Examples:
   bash scripts/audit.sh
@@ -193,6 +201,35 @@ done
 if [[ "$FAST" -eq 1 && -z "$ONLY_CHECKS" ]]; then
     ONLY_CHECKS="ruff,format,mypy,typecheck,lint,test"
 fi
+
+normalize_ignore_vulns() {
+    local raw="${1:-}"
+    local -a seen=()
+    local -a out=()
+    local item trimmed existing dup
+
+    IFS=',' read -ra _items <<< "$raw"
+    for item in "${_items[@]}"; do
+        trimmed="${item//[[:space:]]/}"
+        [[ -n "$trimmed" ]] || continue
+        dup=0
+        for existing in "${seen[@]:-}"; do
+            if [[ "$existing" == "$trimmed" ]]; then
+                dup=1
+                break
+            fi
+        done
+        if [[ "$dup" -eq 0 ]]; then
+            seen+=("$trimmed")
+            out+=("$trimmed")
+        fi
+    done
+
+    local IFS=','
+    echo "${out[*]}"
+}
+
+IGNORE_VULNS="$(normalize_ignore_vulns "$IGNORE_VULNS")"
 
 should_run() {
     local name="$1"
@@ -388,7 +425,7 @@ check_mypy() {
         require_or_warn "Mypy"
         return
     fi
-    run "Mypy" "$PYTHON_BIN" -m mypy "${MYPY_TARGETS[@]}" --ignore-missing-imports
+    run "Mypy" "$PYTHON_BIN" -m mypy "${MYPY_TARGETS[@]}"
 }
 
 check_bandit() {
@@ -414,10 +451,9 @@ check_pip_audit() {
         local vuln
         IFS=',' read -ra _vulns <<< "$IGNORE_VULNS"
         for vuln in "${_vulns[@]}"; do
-            vuln="${vuln// /}"
             [[ -n "$vuln" ]] && args+=(--ignore-vuln "$vuln")
         done
-        warn "pip-audit ignoring: $IGNORE_VULNS"
+        waived "pip-audit ignoring: $IGNORE_VULNS"
     fi
 
     run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" "${args[@]}"
@@ -613,6 +649,7 @@ echo
 echo "================================================="
 echo "${C_GREEN}Audit completed successfully${C_RESET}"
 echo "Passed : ${#PASSED_LIST[@]}"
+echo "Waived : ${#WAIVED_LIST[@]}"
 echo "Skipped: ${#WARNED_LIST[@]}"
 echo "Duration: ${DURATION}s"
 echo "================================================="

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+_REQ_SPLIT_RE = re.compile(r"[<>=!~;]")
 
 
 class AttributionTests(unittest.TestCase):
@@ -28,18 +30,29 @@ class AttributionTests(unittest.TestCase):
     def test_third_party_notices_lists_every_direct_dependency(self) -> None:
         text = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8").lower()
         names: list[str] = []
-        for line in (
-            (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        ):
-            line = line.strip()
-            if line and not line.startswith("#"):
-                names.append(line.split("==")[0].split("[")[0])
-        pkg = json.loads((ROOT / "ui" / "package.json").read_text(encoding="utf-8"))
-        names += list(pkg.get("dependencies", {}))
+
+        req_path = ROOT / "requirements.txt"
+        if req_path.is_file():
+            for raw_line in req_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.split("#", 1)[0].strip()
+                if not line or line.startswith("-"):
+                    continue
+                pkg_name = _REQ_SPLIT_RE.split(line, 1)[0].split("[", 1)[0].strip()
+                if pkg_name:
+                    names.append(pkg_name)
+
+        pkg_path = ROOT / "ui" / "package.json"
+        if pkg_path.is_file():
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+            names.extend(pkg.get("dependencies", {}).keys())
+
+        seen: set[str] = set()
         for name in names:
-            self.assertIn(
-                name.lower(), text, f"THIRD-PARTY-NOTICES.md is missing {name}"
-            )
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            self.assertIn(key, text, f"THIRD-PARTY-NOTICES.md is missing {name}")
 
 
 if __name__ == "__main__":

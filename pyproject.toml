@@ -22,6 +22,8 @@ warn_return_any = false
 
 [[tool.mypy.overrides]]
 module = [
+    "onnxruntime",
+    "onnxruntime.*",
     "pynvml",
     "pynvml.*",
     "soundfile",
