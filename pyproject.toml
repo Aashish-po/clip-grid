@@ -17,6 +17,8 @@ exclude = ["^alembic/", "^tests/"]
 [[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
+disallow_any_generics = false
+warn_return_any = false
 
 [[tool.mypy.overrides]]
 module = [

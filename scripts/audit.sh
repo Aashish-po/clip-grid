@@ -14,6 +14,7 @@ STRICT=0
 FAST=0
 ONLY_CHECKS=""
 SKIP_CHECKS=""
+IGNORE_VULNS="${PIP_AUDIT_IGNORE_VULNS:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -82,21 +83,22 @@ Usage:
   bash scripts/audit.sh [OPTIONS]
 
 Options:
-  -v, --verbose         Show commands
-  -q, --quiet           Minimal output
-  -j, --jobs N          Parallel workers
-  --fix                 Apply Ruff & ESLint auto-fixes
-  --fast                Run fast static checks only (ruff,format,mypy,typecheck,lint,test)
-  --strict              Fail if optional tools (bandit, pip-audit, shellcheck) are missing
-  --only LIST           Comma-separated checks to run (e.g. ruff,mypy,bandit)
-  --skip LIST           Comma-separated checks to skip (e.g. backend,build)
-  -h, --help            Show help
+  -v, --verbose             Show commands
+  -q, --quiet               Minimal output
+  -j, --jobs N              Parallel workers
+  --fix                     Apply Ruff & ESLint auto-fixes
+  --fast                    Run fast static checks only (ruff,format,mypy,typecheck,lint,test)
+  --strict                  Fail if optional tools (bandit, pip-audit, shellcheck) are missing
+  --ignore-vuln LIST        Comma-separated CVE/GHSA/PYSEC IDs for pip-audit (or PIP_AUDIT_IGNORE_VULNS)
+  --only LIST               Comma-separated checks to run (e.g. ruff,mypy,bandit)
+  --skip LIST               Comma-separated checks to skip (e.g. backend,build)
+  -h, --help                Show help
 
 Checks:
   secrets       Scan tracked files for accidental API keys / credentials
   ruff          Python linting (ruff check)
   format        Python formatting (ruff format --check)
-  mypy          Python static type checking (mypy --ignore-missing-imports)
+  mypy          Python static type checking (mypy)
   bandit        Python security static analysis (CWE-312, CWE-918, etc.)
   pip-audit     Python dependency CVE audit
   backend       Backend test suite (tests/run.py)
@@ -113,7 +115,8 @@ Examples:
   bash scripts/audit.sh
   bash scripts/audit.sh --fast
   bash scripts/audit.sh --fix
-  bash scripts/audit.sh --skip backend,build
+  PIP_AUDIT_IGNORE_VULNS=CVE-2026-137940 bash scripts/audit.sh
+  bash scripts/audit.sh --ignore-vuln CVE-2026-137940 --skip backend,build
   bash scripts/audit.sh --only ruff,mypy,bandit,secrets
 EOF
 }
@@ -151,6 +154,19 @@ while [[ $# -gt 0 ]]; do
             ;;
         --strict)
             STRICT=1
+            shift
+            ;;
+        --ignore-vuln)
+            shift
+            if [[ $# -eq 0 || -z "${1:-}" ]]; then
+                echo "--ignore-vuln requires a comma-separated list of advisory IDs" >&2
+                exit 1
+            fi
+            if [[ -n "$IGNORE_VULNS" ]]; then
+                IGNORE_VULNS="$IGNORE_VULNS,$1"
+            else
+                IGNORE_VULNS="$1"
+            fi
             shift
             ;;
         --only)
@@ -298,8 +314,6 @@ check_secrets() {
         return
     fi
 
-    # Tracked files plus untracked, non-ignored files, so uncommitted work
-    # is scanned before it is staged.
     local untracked
     untracked="$(git ls-files --others --exclude-standard)"
 
@@ -390,11 +404,23 @@ check_pip_audit() {
         require_or_warn "Python Dependency Audit (pip-audit)"
         return
     fi
+
+    local -a args=(-m pip_audit)
     if [[ -f requirements.txt ]]; then
-        run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" -m pip_audit -r requirements.txt
-    else
-        run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" -m pip_audit
+        args+=(-r requirements.txt)
     fi
+
+    if [[ -n "$IGNORE_VULNS" ]]; then
+        local vuln
+        IFS=',' read -ra _vulns <<< "$IGNORE_VULNS"
+        for vuln in "${_vulns[@]}"; do
+            vuln="${vuln// /}"
+            [[ -n "$vuln" ]] && args+=(--ignore-vuln "$vuln")
+        done
+        warn "pip-audit ignoring: $IGNORE_VULNS"
+    fi
+
+    run "Python Dependency Audit (pip-audit)" "$PYTHON_BIN" "${args[@]}"
 }
 
 ###############################################################################
@@ -455,12 +481,9 @@ check_routes() {
         return
     fi
 
-    # smoke-routes.mjs drives an installed Chromium and serves ui/dist.
     local browser="${CHROMIUM_PATH:-}"
     if [[ -z "$browser" ]]; then
         local candidate found
-        # Prefer a real Chrome/Chromium over Ubuntu's chromium-browser snap
-        # stub, which exits immediately when the snap is unavailable (CI).
         for candidate in google-chrome-stable google-chrome chromium chrome msedge microsoft-edge chromium-browser \
             /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser \
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
