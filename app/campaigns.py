@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse, urlsplit
 
 import httpx
@@ -39,14 +39,6 @@ from . import cache, config, creators, ctx, db, media
 
 SOURCE = "Content Rewards"
 SOURCE_KEY = "contentrewards"
-
-_jobs_getter: Callable[[str], Mapping[str, Any] | None] | None = None
-
-
-def set_jobs_getter(getter: Callable[[str], Mapping[str, Any] | None]) -> None:
-    """Inject the jobs lookup function to avoid direct module imports/cycles."""
-    global _jobs_getter
-    _jobs_getter = getter
 # /c/campaigns is the signed-in member list; the public catalogue lives at /c/discover.
 PAGE = "https://contentrewards.com/c/discover"
 DETAIL = "https://contentrewards.com/c/campaigns/{id}"
@@ -806,17 +798,7 @@ def _clean_sub_id(sub_id: Any) -> str:
 
 def _safe_child_path(base_dir: Path, name: str, *, allow_symlink: bool = False) -> Path:
     base_resolved = base_dir.resolve()
-    part = str(name or "").strip()
-    if not part:
-        raise ValueError("Invalid path.")
-    name_path = Path(part)
-    if name_path.is_absolute():
-        raise ValueError("Invalid path.")
-    if any(p == ".." for p in name_path.parts):
-        raise ValueError("Invalid path.")
-    if len(name_path.parts) != 1:
-        raise ValueError("Invalid path.")
-    candidate = (base_resolved / name_path).resolve(strict=False)
+    candidate = (base_resolved / name).resolve(strict=False)
     try:
         candidate.relative_to(base_resolved)
     except ValueError as exc:
@@ -846,7 +828,8 @@ def _campaign_files(key: str) -> list[Path]:
 def _submission_folder(key: str, create: bool = True) -> Path:
     key_str = _clean_own_key(key)
     base = _logo_folder(create=create)
-    sub_dir = _safe_child_path(base, f"{key_str}/submissions")
+    camp_dir = _safe_child_path(base, key_str)
+    sub_dir = _safe_child_path(camp_dir, "submissions")
     if create:
         sub_dir.mkdir(parents=True, exist_ok=True)
     return sub_dir
@@ -1071,21 +1054,10 @@ def use(key: str, creator_id: str) -> dict[str, Any]:
         return {"campaign": _row_to_campaign(row), "creator": updated}
 
 
-def _list_jobs_for_usage() -> list[Mapping[str, Any]]:
-    """Return jobs as mapping objects for campaign usage reporting.
-
-    Import is intentionally local to avoid module-level circular imports.
-    """
-    from . import jobs as jobs_module
-
-    return [
-        j if isinstance(j, Mapping) else {}
-        for j in (jobs_module.list_jobs() or [])
-    ]
-
-
 def usage(key: str) -> dict[str, Any]:
     """Who and what uses this campaign: streamers it is attached to, and videos/recordings carrying it."""
+    from . import jobs
+
     if _own_row(key) is None:
         raise NotFound(key)
     key = str(key)
@@ -1100,7 +1072,7 @@ def usage(key: str) -> dict[str, Any]:
     ]
     videos: list[dict[str, Any]] = []
     recordings: list[dict[str, Any]] = []
-    for job in _list_jobs_for_usage():
+    for job in jobs.list_jobs():
         options_value = job.get("options")
         options: Mapping[str, Any] = (
             options_value if isinstance(options_value, Mapping) else {}
@@ -1423,9 +1395,9 @@ def start_clip_job(
     body: Mapping[str, Any],
     *,
     enqueue: bool = True,
-    enqueue_fn: Any | None = None,
 ) -> dict[str, Any]:
     """Queue a VOD or bounded live clip-generation job linked to a campaign."""
+    from . import jobs
 
     with _write_lock:
         campaign = _resolve_or_import_own(key)
@@ -1555,6 +1527,7 @@ def create_submission_from_upload(
     meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate, probe, store and record a directly uploaded campaign clip."""
+    from . import jobs
 
     info_meta = meta or {}
     with _write_lock:
@@ -1693,8 +1666,7 @@ def create_submission_from_job(
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Attach an existing rendered clip from one of the user's jobs to a campaign."""
-    if _jobs_getter is None:
-        raise RuntimeError("Jobs getter is not configured.")
+    from . import jobs
 
     with _write_lock:
         campaign = _resolve_or_import_own(key)
@@ -1707,7 +1679,7 @@ def create_submission_from_job(
         if not job_id or not clip_id:
             raise ValueError("Provide both job_id and clip_id.")
 
-        job = _jobs_getter(job_id)
+        job = jobs.get(job_id)
         if not job:
             raise NotFound(job_id)
         clip = next(
@@ -1863,9 +1835,6 @@ def delete_submission(key: str, sub_id: str) -> bool:
             ).first()
             if row is None:
                 return False
-            stored_sub_key = str(row.id or "").strip().lower()
-            if not SUBMISSION_ID_RE.fullmatch(stored_sub_key):
-                return False
             file_name = str(row.file_name or "")
             c.execute(
                 st.delete().where(
@@ -1880,7 +1849,7 @@ def delete_submission(key: str, sub_id: str) -> bool:
             if ext is not None:
                 try:
                     folder = _submission_folder(cleaned, create=False)
-                    path = _safe_child_path(folder, f"{stored_sub_key}{ext}")
+                    path = _safe_child_path(folder, f"{sub_key}{ext}")
                     if path.is_file():
                         path.unlink(missing_ok=True)
                 except (OSError, ValueError):

@@ -296,7 +296,8 @@ def test_submissions_upload_and_json_attach_and_cleanup(page_client, monkeypatch
     assert not stored[0].exists()
 
     # Deleting the campaign cleans up remaining submission records.
-    assert page_client.delete(f"/api/campaigns/{key}").status_code == 200
+    deleted_campaign = page_client.delete(f"/api/campaigns/{key}")
+    assert deleted_campaign.status_code == 200
     assert page_client.get(f"/api/campaigns/{key}/submissions").status_code == 404
 
 

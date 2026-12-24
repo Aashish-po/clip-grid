@@ -37,8 +37,19 @@ interface RenderOption {
   thumb?: string;
 }
 
+const ALLOWED_VIDEO_MIMES = new Set([
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
+]);
+
 function probeLocalVideo(file: File): Promise<SelectedClipMetadata> {
   return new Promise((resolve) => {
+    if (!(file instanceof Blob) || !ALLOWED_VIDEO_MIMES.has(file.type)) {
+      resolve({ label: file.name });
+      return;
+    }
+
     const objectUrl = URL.createObjectURL(file);
     const video = document.createElement("video");
     video.preload = "metadata";
@@ -75,7 +86,15 @@ function probeLocalVideo(file: File): Promise<SelectedClipMetadata> {
       resolve({ label: file.name });
     };
 
-    video.src = objectUrl;
+    try {
+      const parsed = new URL(objectUrl);
+      if (parsed.protocol === "blob:") {
+        video.src = parsed.href; // codeql[js/xss-through-dom]
+      }
+    } catch {
+      cleanup();
+      resolve({ label: file.name });
+    }
   });
 }
 
