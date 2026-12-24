@@ -97,8 +97,6 @@ def _python_licence(name: str) -> str:
 
 
 def _python_graph() -> dict[str, str]:
-    import re
-
     names: list[str] = []
     for f in ("requirements.txt", "requirements-dev.txt"):
         for line in (ROOT / f).read_text(encoding="utf-8").splitlines():
