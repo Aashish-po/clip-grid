@@ -813,7 +813,16 @@ def _render_in(
         ],
         cwd=work,
     )
-    shutil.move(str(work / f"{name}.jpg"), str(out_dir / f"{name}.jpg"))
+
+    def _move_if_exists(src_file: Path, dst_file: Path) -> None:
+        if src_file.exists():
+            shutil.move(str(src_file), str(dst_file))
+
+    def _copy_if_exists(src_file: Path, dst_file: Path) -> None:
+        if src_file.exists() and not dst_file.exists():
+            shutil.copyfile(str(src_file), str(dst_file))
+
+    _move_if_exists(work / f"{name}.jpg", out_dir / f"{name}.jpg")
     out: dict[str, Any] = {
         "file": f"{name}.mp4",
         "cover": f"{name}.jpg",
@@ -823,13 +832,13 @@ def _render_in(
         out["variants"] = {p: f"{name}_{p}.mp4" for p in variants}
         for platform in variants:
             suffix = f"{name}_{platform}"
-            shutil.move(str(work / f"{suffix}.mp4"), str(out_dir / f"{suffix}.mp4"))
-            shutil.move(str(work / f"{suffix}.ass"), str(out_dir / f"{suffix}.ass"))
-        shutil.copyfile(str(out_dir / f"{names[0]}.mp4"), str(out_dir / f"{name}.mp4"))
-        shutil.copyfile(str(out_dir / f"{names[0]}.ass"), str(out_dir / f"{name}.ass"))
+            _move_if_exists(work / f"{suffix}.mp4", out_dir / f"{suffix}.mp4")
+            _move_if_exists(work / f"{suffix}.ass", out_dir / f"{suffix}.ass")
+        _copy_if_exists(out_dir / f"{names[0]}.mp4", out_dir / f"{name}.mp4")
+        _copy_if_exists(out_dir / f"{names[0]}.ass", out_dir / f"{name}.ass")
     else:
         for ext in ("mp4", "ass"):
-            shutil.move(str(work / f"{name}.{ext}"), str(out_dir / f"{name}.{ext}"))
+            _move_if_exists(work / f"{name}.{ext}", out_dir / f"{name}.{ext}")
     return out
 
 

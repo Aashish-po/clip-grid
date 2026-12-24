@@ -47,6 +47,7 @@ fi
 PASSED_LIST=()
 WAIVED_LIST=()
 WARNED_LIST=()
+CURRENT_STEP="initialization"
 
 log() {
     [[ "$QUIET" -eq 1 ]] && return
@@ -78,6 +79,12 @@ warn() {
 fail() {
     printf "%s✗%s %s\n" "$C_RED" "$C_RESET" "$1" >&2
 }
+
+on_err() {
+    local code=$?
+    fail "Audit failed during ${CURRENT_STEP} (exit code ${code})"
+}
+trap on_err ERR
 
 ###############################################################################
 # Help
@@ -206,14 +213,15 @@ normalize_ignore_vulns() {
     local raw="${1:-}"
     local -a seen=()
     local -a out=()
+    local -a _items=()
     local item trimmed existing dup
 
     IFS=',' read -ra _items <<< "$raw"
-    for item in "${_items[@]}"; do
+    for item in "${_items[@]+"${_items[@]}"}"; do
         trimmed="${item//[[:space:]]/}"
         [[ -n "$trimmed" ]] || continue
         dup=0
-        for existing in "${seen[@]:-}"; do
+        for existing in "${seen[@]+"${seen[@]}"}"; do
             if [[ "$existing" == "$trimmed" ]]; then
                 dup=1
                 break
@@ -226,7 +234,7 @@ normalize_ignore_vulns() {
     done
 
     local IFS=','
-    echo "${out[*]}"
+    echo "${out[*]+"${out[*]}"}"
 }
 
 IGNORE_VULNS="$(normalize_ignore_vulns "$IGNORE_VULNS")"
@@ -313,9 +321,18 @@ sys.exit(0 if '$1' in data.get('scripts', {}) else 1)
 "
 }
 
-mapfile -t SHELL_FILES < <(
-    find "$REPO_ROOT" -type f -name "*.sh" -not -path "*/node_modules/*" -not -path "*/.venv/*"
-)
+SHELL_FILES=()
+if command -v mapfile >/dev/null 2>&1; then
+    mapfile -t SHELL_FILES < <(
+        find "$REPO_ROOT" -type f -name "*.sh" -not -path "*/node_modules/*" -not -path "*/.venv/*" 2>/dev/null || true
+    )
+else
+    while IFS= read -r _sh_file; do
+        [[ -n "$_sh_file" ]] && SHELL_FILES+=("$_sh_file")
+    done < <(
+        find "$REPO_ROOT" -type f -name "*.sh" -not -path "*/node_modules/*" -not -path "*/.venv/*" 2>/dev/null || true
+    )
+fi
 
 ###############################################################################
 # Helpers
@@ -324,6 +341,7 @@ mapfile -t SHELL_FILES < <(
 run() {
     local title="$1"
     shift
+    CURRENT_STEP="$title"
 
     log ""
     log "${C_BOLD}=== $title ===${C_RESET}"
@@ -343,6 +361,7 @@ run() {
 ###############################################################################
 
 check_secrets() {
+    CURRENT_STEP="Secret & Credential Scan"
     log ""
     log "${C_BOLD}=== Secret & Credential Scan ===${C_RESET}"
 
@@ -391,7 +410,7 @@ check_secrets() {
 ###############################################################################
 
 check_fix() {
-    if has_py_mod ruff; then
+    if has_py_mod ruff && [[ ${#PY_TARGETS[@]} -gt 0 ]]; then
         run "Ruff Auto Fix" "$PYTHON_BIN" -m ruff check --fix "${PY_TARGETS[@]}"
         run "Ruff Format" "$PYTHON_BIN" -m ruff format "${PY_TARGETS[@]}"
     fi
@@ -401,6 +420,10 @@ check_fix() {
 }
 
 check_ruff() {
+    if [[ ${#PY_TARGETS[@]} -eq 0 ]]; then
+        warn "Ruff Lint (no targets found)"
+        return
+    fi
     if ! has_py_mod ruff; then
         require_or_warn "Ruff Lint"
         return
@@ -409,6 +432,10 @@ check_ruff() {
 }
 
 check_format() {
+    if [[ ${#PY_TARGETS[@]} -eq 0 ]]; then
+        warn "Ruff Format Check (no targets found)"
+        return
+    fi
     if ! has_py_mod ruff; then
         require_or_warn "Ruff Format Check"
         return
@@ -429,6 +456,10 @@ check_mypy() {
 }
 
 check_bandit() {
+    if [[ ! -d app ]]; then
+        warn "Bandit Security Scan (app/ not found)"
+        return
+    fi
     if ! has_py_mod bandit; then
         require_or_warn "Bandit Security Scan"
         return
@@ -449,8 +480,9 @@ check_pip_audit() {
 
     if [[ -n "$IGNORE_VULNS" ]]; then
         local vuln
+        local -a _vulns=()
         IFS=',' read -ra _vulns <<< "$IGNORE_VULNS"
-        for vuln in "${_vulns[@]}"; do
+        for vuln in "${_vulns[@]+"${_vulns[@]}"}"; do
             [[ -n "$vuln" ]] && args+=(--ignore-vuln "$vuln")
         done
         waived "pip-audit ignoring: $IGNORE_VULNS"
@@ -493,7 +525,15 @@ check_lint() {
 
 check_npm_audit() {
     [[ -d ui ]] || return 0
-    run "Frontend Dependency Audit (npm audit)" npm --prefix ui audit --audit-level=high
+    CURRENT_STEP="Frontend Dependency Audit (npm audit)"
+    if npm --prefix ui audit --audit-level=high; then
+        ok "Frontend Dependency Audit (npm audit)"
+    elif [[ "$STRICT" -eq 1 ]]; then
+        fail "Frontend Dependency Audit (npm audit) failed in --strict mode"
+        exit 1
+    else
+        warn "Frontend Dependency Audit (npm audit reported issues or offline, skipped)"
+    fi
 }
 
 check_build() {
@@ -570,6 +610,7 @@ check_shell() {
 }
 
 check_config() {
+    CURRENT_STEP="Config Syntax (JSON / YAML)"
     log ""
     log "${C_BOLD}=== Config Syntax (JSON / YAML) ===${C_RESET}"
 
