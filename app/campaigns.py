@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse, urlsplit
 
 import httpx
@@ -39,6 +39,14 @@ from . import cache, config, creators, ctx, db, media
 
 SOURCE = "Content Rewards"
 SOURCE_KEY = "contentrewards"
+
+_jobs_getter: Callable[[str], Mapping[str, Any] | None] | None = None
+
+
+def set_jobs_getter(getter: Callable[[str], Mapping[str, Any] | None]) -> None:
+    """Inject the jobs lookup function to avoid direct module imports/cycles."""
+    global _jobs_getter
+    _jobs_getter = getter
 # /c/campaigns is the signed-in member list; the public catalogue lives at /c/discover.
 PAGE = "https://contentrewards.com/c/discover"
 DETAIL = "https://contentrewards.com/c/campaigns/{id}"
@@ -1686,7 +1694,8 @@ def create_submission_from_job(
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Attach an existing rendered clip from one of the user's jobs to a campaign."""
-    from . import jobs
+    if _jobs_getter is None:
+        raise RuntimeError("Jobs getter is not configured.")
 
     with _write_lock:
         campaign = _resolve_or_import_own(key)
@@ -1699,7 +1708,7 @@ def create_submission_from_job(
         if not job_id or not clip_id:
             raise ValueError("Provide both job_id and clip_id.")
 
-        job = jobs.get(job_id)
+        job = _jobs_getter(job_id)
         if not job:
             raise NotFound(job_id)
         clip = next(
