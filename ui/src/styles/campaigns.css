@@ -75,3 +75,532 @@
   color: var(--primary-400);
   font-size: var(--text-sm);
 }
+
+.campaign-toolbar-selects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.campaign-source-pill,
+.campaign-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.campaign-status-pill.status-joined,
+.campaign-status-pill.status-ready {
+  border-color: color-mix(in srgb, var(--accent-blue) 45%, var(--border));
+  color: var(--accent-blue);
+}
+
+.campaign-status-pill.status-submitted,
+.campaign-status-pill.status-posted,
+.campaign-status-pill.status-pending_review {
+  border-color: color-mix(in srgb, var(--accent-amber) 45%, var(--border));
+  color: var(--accent-amber);
+}
+
+.campaign-status-pill.status-approved,
+.campaign-status-pill.status-verified,
+.campaign-status-pill.status-payable,
+.campaign-status-pill.status-paid {
+  border-color: color-mix(in srgb, var(--primary-500) 45%, var(--border));
+  color: var(--primary-400);
+}
+
+.campaign-status-pill.status-rejected {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger-text-small);
+}
+
+.campaign-drawer-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.campaign-join-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--primary-500) 40%, var(--border));
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+}
+
+.campaign-join-banner p {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.campaign-participation {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+}
+
+.campaign-participation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.campaign-participation-head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.campaign-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.campaign-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+button.campaign-check-pill {
+  cursor: pointer;
+}
+
+button.campaign-check-pill:hover {
+  border-color: var(--border-input);
+  color: var(--text-primary);
+}
+
+.campaign-check-pill.pass {
+  border-color: color-mix(in srgb, var(--primary-500) 50%, var(--border));
+  color: var(--primary-400);
+}
+
+.campaign-check-pill.fail {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  color: var(--danger-text-small);
+}
+
+.campaign-dropzone-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.campaign-subtabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.campaign-subtabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.campaign-subtabs button[aria-selected="true"] {
+  border-color: var(--primary-500);
+  background: color-mix(in srgb, var(--primary-500) 14%, var(--surface-2));
+  color: var(--primary-400);
+}
+
+.campaign-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 14px;
+  border: 1px dashed var(--border-input);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.campaign-dropzone.is-dragging {
+  border-color: var(--primary-500);
+  background: color-mix(in srgb, var(--primary-500) 10%, var(--surface-2));
+}
+
+.campaign-dropzone small {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-upload-confirm {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  font-size: var(--text-sm);
+}
+
+.campaign-upload-confirm-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.campaign-upload-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.campaign-upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.campaign-render-picker {
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.campaign-render-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.campaign-render-item {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.campaign-render-item img {
+  width: 56px;
+  height: 36px;
+  border-radius: var(--r-sm);
+  object-fit: cover;
+  background: var(--surface-1);
+}
+
+.campaign-render-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.campaign-render-copy strong,
+.campaign-render-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.campaign-render-copy strong {
+  font-size: var(--text-sm);
+}
+
+.campaign-render-copy span {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-submissions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.campaign-submissions h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.campaign-submission-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.campaign-submission-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.campaign-submission-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.campaign-submission-thumb {
+  display: grid;
+  width: 48px;
+  height: 64px;
+  flex: 0 0 48px;
+  overflow: hidden;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-muted);
+}
+
+.campaign-submission-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.campaign-submission-info {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.campaign-submission-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.campaign-submission-payout {
+  color: var(--primary-400);
+  font-size: var(--text-xs);
+}
+
+.campaign-submission-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--primary-400);
+}
+
+.campaign-submission-controls {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) 88px;
+  gap: 8px;
+}
+
+.campaign-submission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.campaign-submission-actions .btn-secondary,
+.campaign-submission-actions .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  font-size: var(--text-xs);
+}
+
+.campaign-muted-note {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-earnings {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.campaign-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.campaign-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+}
+
+.campaign-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.campaign-kpi-card strong {
+  font-size: var(--text-2xl);
+  letter-spacing: -0.02em;
+}
+
+.campaign-kpi-card small {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-earnings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.campaign-earnings-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.campaign-earnings-toolbar .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+
+.campaign-ledger-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+}
+
+.campaign-ledger {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.campaign-ledger th,
+.campaign-ledger td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.campaign-ledger th {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.campaign-ledger tbody tr {
+  cursor: pointer;
+  transition: background-color var(--ease);
+}
+
+.campaign-ledger tbody tr:hover {
+  background: var(--surface-2);
+}
+
+.campaign-ledger tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.campaign-ledger-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.campaign-ledger-link span {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.campaign-cap {
+  text-transform: capitalize;
+}
+
+@media (max-width: 900px) {
+  .campaign-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .campaign-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .campaign-submission-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .campaign-join-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
