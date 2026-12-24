@@ -15,6 +15,7 @@ Both are looked up through `ctx.uid()`, never from a request body, so one person
 from __future__ import annotations
 
 import csv
+import importlib
 import io
 import json
 import math
@@ -1423,9 +1424,9 @@ def start_clip_job(
     body: Mapping[str, Any],
     *,
     enqueue: bool = True,
+    enqueue_fn: Any | None = None,
 ) -> dict[str, Any]:
     """Queue a VOD or bounded live clip-generation job linked to a campaign."""
-    from . import jobs
 
     with _write_lock:
         campaign = _resolve_or_import_own(key)
