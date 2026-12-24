@@ -1844,6 +1844,9 @@ def delete_submission(key: str, sub_id: str) -> bool:
             ).first()
             if row is None:
                 return False
+            stored_sub_key = str(row.id or "").strip().lower()
+            if not SUBMISSION_ID_RE.fullmatch(stored_sub_key):
+                return False
             file_name = str(row.file_name or "")
             c.execute(
                 st.delete().where(
@@ -1858,7 +1861,7 @@ def delete_submission(key: str, sub_id: str) -> bool:
             if ext is not None:
                 try:
                     folder = _submission_folder(cleaned, create=False)
-                    path = _safe_child_path(folder, f"{sub_key}{ext}")
+                    path = _safe_child_path(folder, f"{stored_sub_key}{ext}")
                     if path.is_file():
                         path.unlink(missing_ok=True)
                 except (OSError, ValueError):
