@@ -1310,14 +1310,24 @@ class Session:
         while True:
             busy = False
             try:
+                camp_cfg = (self.job.get("options") or {}).get("campaign")
+                camp_cap = (
+                    float(camp_cfg.get("max_live_seconds") or 0)
+                    if isinstance(camp_cfg, dict)
+                    else 0.0
+                )
+                hard_cap = config.MAX_LIVE_HOURS * 3600
+                effective_cap = min(hard_cap, camp_cap) if camp_cap > 0 else hard_cap
                 if (
                     not self.user_stopped
                     and not self.ended
                     # a recording cannot run for ever
-                    and time.time() - self.started_at > config.MAX_LIVE_HOURS * 3600
+                    and time.time() - self.started_at > effective_cap
                 ):
                     self.stop(
-                        f"Stopped after {config.MAX_LIVE_HOURS:g} hours, the longest one recording can run"
+                        f"Stopped after {round(effective_cap / 60)} minutes, the recording limit for this stream"
+                        if camp_cap > 0 and camp_cap < hard_cap
+                        else f"Stopped after {config.MAX_LIVE_HOURS:g} hours, the longest one recording can run"
                     )
                 self._scan_segments()
                 busy = self._transcribe_step()
@@ -1384,6 +1394,8 @@ class Session:
             stage="Could not record" if failed else self.end_note,
         )
         jobs.save(self.job)
+        if not failed:
+            jobs._auto_submit_campaign_clips(self.job)
         creators.log(
             cid,
             f"Recording finished ({self.end_note.lower()}): {len(self.job['clips'])} clips, "

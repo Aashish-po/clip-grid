@@ -333,6 +333,8 @@ CAMPAIGNS = env("CLIPGRID_CAMPAIGNS", "1") != "0"
 # The largest logo a campaign may upload. The Gate allows this much (plus a little for the multipart
 # envelope) through for a campaign logo; every other request stays at its normal cap.
 MAX_LOGO_MB = max(1, min(26, int(env("CLIPGRID_MAX_LOGO_MB", "8"))))
+# Largest direct clip upload for a campaign submission.
+MAX_CLIP_MB = max(1, min(500, int(env("CLIPGRID_MAX_CLIP_MB", "100"))))
 # Read Live now and Campaigns from snapshot files in this folder instead of the internet. Used by the
 # test suite and by an offline demo. Unset (the default) means "ask the real services".
 _fixtures = env("CLIPGRID_FIXTURES")

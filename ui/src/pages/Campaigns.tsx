@@ -1,121 +1,58 @@
-/* Manage campaigns and branding.
+/* Manage campaigns, participation, clip submissions, and earnings.
 
-Creators can edit campaign details, choose logos and review usage.
+Keeps catalogue polling isolated from active drawer edits, uploads, and lazy earnings views.
 */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import {
-  Check,
-  ExternalLink,
-  Plus,
-  Search,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Plus, Search, Upload, X } from "lucide-react";
 import { PageHeader } from "../components/ui";
-import { apiFetch, usePoll } from "../lib/api";
+import PostClipsDialog from "../components/PostClipsDialog";
+import CampaignCard from "../components/campaigns/CampaignCard";
+import CampaignDrawer from "../components/campaigns/CampaignDrawer";
+import EarningsView from "../components/campaigns/EarningsView";
+import {
+  applyCampaign,
+  attachJobClipSubmission,
+  deleteCampaign,
+  deleteCampaignSubmission,
+  getCampaign,
+  getCampaignEarnings,
+  getCampaigns,
+  getCreatorProfiles,
+  getServerLimits,
+  joinCampaign,
+  leaveCampaign,
+  money,
+  saveCampaign,
+  sourceLabel,
+  updateCampaignSubmission,
+  uploadCampaignLogo,
+  uploadCampaignSubmission,
+  type Campaign,
+  type CampaignDetail,
+  type CampaignList,
+  type CampaignSubmission,
+  type CampaignTab,
+  type CreatorProfile,
+  type EarningsFilters,
+  type EarningsSummary,
+  type MembershipStatus,
+} from "../api/campaigns";
+import type { ClipItem } from "../lib/clips";
+import { usePoll } from "../lib/api";
 import "../styles/discover.css";
 import "../styles/campaigns.css";
 
-interface Campaign {
-  key: string;
-  source: "contentrewards" | "own";
-  id: string;
-  title: string;
-  brand: string;
-  category: string;
-  about: string;
-  brief: string;
-  rate: number;
-  pool: boolean;
-  budget: number;
-  spent: number;
-  left: number;
-  creators: number;
-  platforms: string[];
-  verified: boolean;
-  apply: boolean;
-  launched: number;
-  thumb: string;
-  logo: string;
-  url: string;
-  mine: boolean;
-  ready: boolean;
-  hashtags: string[];
-  color: number;
-  imported_id: string;
-  pay?: {
-    platform: string;
-    rate: number;
-    min_payout: number;
-    max_payout: number;
-  }[];
-}
-
-interface CampaignList {
-  campaigns: Campaign[];
-  source: string;
-  own: number;
-  public: boolean;
-}
-
-function getCampaigns(signal?: AbortSignal) {
-  return apiFetch<CampaignList>("/api/campaigns", { signal });
-}
-
-function getCampaign(key: string, signal?: AbortSignal) {
-  return apiFetch<Campaign>(`/api/campaigns/${encodeURIComponent(key)}`, {
-    signal,
-  });
-}
-
-function saveCampaign(
-  data: Partial<Campaign> & { name?: string; imported_id?: string },
-  key?: string,
-) {
-  return apiFetch<Campaign>(
-    key ? `/api/campaigns/${encodeURIComponent(key)}` : "/api/campaigns",
-    {
-      method: key ? "PUT" : "POST",
-      body: JSON.stringify(data),
-    },
-  );
-}
-
-function deleteCampaign(key: string) {
-  return apiFetch<{ ok: boolean }>(
-    `/api/campaigns/${encodeURIComponent(key)}`,
-    {
-      method: "DELETE",
-    },
-  );
-}
-
-function applyCampaign(key: string, creatorId: string) {
-  return apiFetch<{ campaign: Campaign; creator: { id: string } }>(
-    `/api/campaigns/${encodeURIComponent(key)}/use`,
-    {
-      method: "POST",
-      body: JSON.stringify({ creator_id: creatorId }),
-    },
-  );
-}
-
-async function uploadCampaignLogo(key: string, file: File) {
-  const form = new FormData();
-  form.set("file", file);
-  return apiFetch<Campaign>(`/api/campaigns/${encodeURIComponent(key)}/logo`, {
-    method: "POST",
-    body: form,
-  });
-}
-
-interface Creator {
-  id: string;
-  name: string;
-}
+export type {
+  Campaign,
+  CampaignDetail,
+  CampaignSubmission,
+  CampaignTab,
+  EarningsSummary,
+  MembershipStatus,
+};
 
 interface CampaignForm {
   name: string;
@@ -141,27 +78,27 @@ const EMPTY_FORM: CampaignForm = {
   ready: false,
 };
 
+const VALID_TABS: readonly CampaignTab[] = [
+  "find",
+  "mine",
+  "joined",
+  "earnings",
+];
+
 const SORTS = [
   ["popular", "Popular"],
   ["pay", "Pay"],
   ["left", "Money left"],
   ["newest", "Newest"],
 ] as const;
+
 const EMPTY_CAMPAIGNS: Campaign[] = [];
 
-function money(value: number) {
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: value < 10 ? 2 : 0,
-    notation: value >= 10_000 ? "compact" : "standard",
-  }).format(value || 0);
-}
-
-function payLabel(campaign: Campaign) {
-  return campaign.pool
-    ? `${money(campaign.budget)} prize pool`
-    : `${money(campaign.rate)} per 1K views`;
+function parseTab(raw: string | null): CampaignTab {
+  if (raw && VALID_TABS.includes(raw as CampaignTab)) {
+    return raw as CampaignTab;
+  }
+  return "find";
 }
 
 function formFrom(campaign: Campaign): CampaignForm {
@@ -178,52 +115,184 @@ function formFrom(campaign: Campaign): CampaignForm {
   };
 }
 
+function deriveMembershipStatus(
+  submissions: CampaignSubmission[],
+): MembershipStatus {
+  if (submissions.length === 0) return "joined";
+  if (submissions.some((s) => s.earnings_status === "paid")) return "paid";
+  if (
+    submissions.some(
+      (s) => s.status === "verified" || s.earnings_status === "payable",
+    )
+  ) {
+    return "approved";
+  }
+  return "submitted";
+}
+
 export default function Campaigns() {
-  const [tab, setTab] = useState<"find" | "mine">("find");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseTab(searchParams.get("tab"));
+
   const [query, setQuery] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [sort, setSort] = useState<(typeof SORTS)[number][0]>("popular");
+
   const [campaignOverrides, setCampaignOverrides] = useState<{
     source: CampaignList | null;
     rows: Campaign[];
   } | null>(null);
-  const [active, setActive] = useState<Campaign | null>(null);
+  const [joinedOverrides, setJoinedOverrides] = useState<
+    Record<string, MembershipStatus>
+  >({});
+
+  const [activeDetail, setActiveDetail] = useState<CampaignDetail | null>(null);
+  const [focusUpload, setFocusUpload] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<Record<string, number>>(
+    {},
+  );
+  const [clipPickerActive, setClipPickerActive] = useState(false);
+  const [publishTarget, setPublishTarget] = useState<ClipItem | null>(null);
+
   const [editor, setEditor] = useState<Campaign | null | false>(false);
   const [form, setForm] = useState<CampaignForm>(EMPTY_FORM);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [drawerLogoBusy, setDrawerLogoBusy] = useState(false);
-  const [creators, setCreators] = useState<Creator[]>([]);
+
+  const [creators, setCreators] = useState<CreatorProfile[]>([]);
   const [creatorId, setCreatorId] = useState("");
+  const [maxClipMb, setMaxClipMb] = useState(100);
+
+  const [earnings, setEarnings] = useState<EarningsSummary | null>(null);
+  const [earningsLoading, setEarningsLoading] = useState(false);
+  const [earningsFilters, setEarningsFilters] = useState<EarningsFilters>({});
+
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState("");
+
   const {
     data,
     loading,
     error: loadError,
     reload,
   } = usePoll(getCampaigns, 60_000);
+
+  const prevDataRef = useRef<CampaignList | null>(null);
+  useEffect(() => {
+    if (data && data !== prevDataRef.current) {
+      prevDataRef.current = data;
+      // Clear optimistic join states once a fresh catalogue poll lands.
+      setJoinedOverrides({});
+    }
+  }, [data]);
+
   const rows =
     campaignOverrides?.source === data
       ? campaignOverrides.rows
       : (data?.campaigns ?? EMPTY_CAMPAIGNS);
 
+  const setTab = useCallback(
+    (next: CampaignTab) => {
+      setSearchParams(
+        (current) => {
+          const params = new URLSearchParams(current);
+          if (next === "find") params.delete("tab");
+          else params.set("tab", next);
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
   useEffect(() => {
-    if (!active && editor === false) return;
+    const controller = new AbortController();
+    void getServerLimits(controller.signal)
+      .then((limits) => {
+        if (!controller.signal.aborted && typeof limits?.max_clip_mb === "number") {
+          setMaxClipMb(limits.max_clip_mb);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep default 100 MB cap hint.
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "earnings") return;
+    const controller = new AbortController();
+    let active = true;
+    const loadEarnings = async () => {
+      setEarningsLoading(true);
+      setError("");
+      try {
+        const summary = await getCampaignEarnings(
+          earningsFilters,
+          controller.signal,
+        );
+        if (active && !controller.signal.aborted) setEarnings(summary);
+      } catch (reason: unknown) {
+        if (active && !controller.signal.aborted) {
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Couldn't load your earnings.",
+          );
+        }
+      } finally {
+        if (active && !controller.signal.aborted) setEarningsLoading(false);
+      }
+    };
+    const timer = window.setTimeout(() => void loadEarnings(), 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [tab, earningsFilters]);
+
+  // Guardrail: never let Escape skip past higher-priority modals.
+  // Priority: Editor Modal -> Clip Picker / Upload Confirm (or OAuth Dialog) -> Campaign Drawer.
+  useEffect(() => {
+    if (!activeDetail && editor === false && !publishTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (editor !== false) setEditor(false);
-        else setActive(null);
+      if (event.key !== "Escape") return;
+      if (editor !== false) {
+        if (!busy) setEditor(false);
+      } else if (publishTarget) {
+        setPublishTarget(null);
+      } else if (clipPickerActive) {
+        setClipPickerActive(false);
+      } else {
+        setActiveDetail(null);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [active, editor]);
+  }, [activeDetail, busy, clipPickerActive, editor, publishTarget]);
+
+  const availableSources = useMemo(() => {
+    const seen = new Set<string>(["contentrewards", "own"]);
+    for (const row of rows) {
+      if (row.source) seen.add(row.source);
+    }
+    return ["all", ...Array.from(seen)];
+  }, [rows]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const visible = rows.filter((campaign) => {
+      const effectiveMembership =
+        joinedOverrides[campaign.key] ?? campaign.membership?.status;
       if (tab === "mine" && !campaign.mine) return false;
+      if (tab === "joined" && !effectiveMembership) return false;
+      if (sourceFilter !== "all" && campaign.source !== sourceFilter) {
+        return false;
+      }
       return (
         !needle ||
         [
@@ -241,24 +310,61 @@ export default function Campaigns() {
       if (sort === "newest") return b.launched - a.launched;
       return b.creators - a.creators;
     });
-  }, [query, rows, sort, tab]);
+  }, [joinedOverrides, query, rows, sort, sourceFilter, tab]);
+
+  const hasActiveUploads = Object.keys(uploadProgress).length > 0;
 
   const refresh = () => {
     setCampaignOverrides(null);
     reload();
   };
 
-  const openCampaign = async (campaign: Campaign) => {
-    setActive(campaign);
+  const loadCreators = async () => {
+    try {
+      const list = await getCreatorProfiles();
+      setCreators(list);
+      if (list.length) setCreatorId((current) => current || list[0].id);
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't load your creators.",
+      );
+    }
+  };
+
+  const openCampaign = async (
+    campaign: Campaign,
+    options?: { focusUpload?: boolean },
+  ) => {
+    setActiveDetail((current) =>
+      current?.key === campaign.key && hasActiveUploads
+        ? current
+        : {
+            ...campaign,
+            membership:
+              current?.key === campaign.key ? current.membership : undefined,
+          },
+    );
+    setFocusUpload(Boolean(options?.focusUpload));
     setError("");
     setNotice("");
     setCreatorId("");
     if (campaign.mine) {
       void loadCreators();
     }
+    if (hasActiveUploads && activeDetail?.key === campaign.key) return;
     try {
       const detail = await getCampaign(campaign.key);
-      setActive(detail);
+      // Ignore stale detail overwrites while an upload is actively in flight for this drawer.
+      setActiveDetail((current) => {
+        if (current && current.key !== campaign.key) return current;
+        if (Object.keys(uploadProgress).length > 0 && current) return current;
+        return detail;
+      });
+      if (detail.mine && !campaign.mine) {
+        void loadCreators();
+      }
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -266,6 +372,25 @@ export default function Campaigns() {
           : "Couldn't load the campaign details.",
       );
       setNotice("");
+    }
+  };
+
+  const openCampaignByKey = async (campaignKey: string) => {
+    const found = rows.find((row) => row.key === campaignKey);
+    if (found) {
+      await openCampaign(found);
+      return;
+    }
+    try {
+      const detail = await getCampaign(campaignKey);
+      setActiveDetail(detail);
+      if (detail.mine) void loadCreators();
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't load the campaign details.",
+      );
     }
   };
 
@@ -301,7 +426,11 @@ export default function Campaigns() {
         source: data,
         rows: [saved, ...rows.filter((row) => row.key !== saved.key)],
       });
-      setActive((current) => (current?.key === saved.key ? saved : current));
+      setActiveDetail((current) =>
+        current?.key === saved.key
+          ? { ...current, ...saved, membership: current.membership }
+          : current,
+      );
       setEditor(false);
       setNotice("Campaign saved.");
       setError("");
@@ -316,37 +445,249 @@ export default function Campaigns() {
     }
   };
 
-  const importCampaign = async (campaign: Campaign) => {
+  const handleJoin = async (campaign: Campaign) => {
     setPending(campaign.key);
     setError("");
     setNotice("");
+    // Optimistically reflect Joined state immediately while request runs.
+    setJoinedOverrides((prev) => ({ ...prev, [campaign.key]: "joined" }));
     try {
-      const saved = await saveCampaign({ imported_id: campaign.id });
+      const result = await joinCampaign(campaign.key, {
+        auto_import: !campaign.mine,
+      });
+      const updatedKey = result.campaign_key;
+      const mergedCampaign: CampaignDetail = result.campaign ?? {
+        ...campaign,
+        key: updatedKey,
+        id: campaign.mine ? campaign.id : updatedKey,
+        mine: true,
+        source: "own",
+        membership: result.membership,
+      };
+
+      setJoinedOverrides((prev) => {
+        const next = { ...prev };
+        delete next[campaign.key];
+        next[updatedKey] = result.membership.status;
+        return next;
+      });
       setCampaignOverrides({
         source: data,
         rows: [
-          saved,
+          {
+            ...mergedCampaign,
+            membership: {
+              status: result.membership.status,
+              joined_at: result.membership.joined_at,
+              submission_count: result.membership.submissions.length,
+            },
+          },
           ...rows.filter(
-            (row) => row.key !== saved.key && row.id !== campaign.id,
+            (row) => row.key !== campaign.key && row.key !== updatedKey,
           ),
         ],
       });
-      setNotice("Campaign added to My campaigns.");
-      setActive(saved);
+      setActiveDetail((current) =>
+        current &&
+        (current.key === campaign.key || current.key === updatedKey)
+          ? mergedCampaign
+          : current,
+      );
+      setNotice(
+        campaign.mine
+          ? "You joined this campaign."
+          : "Campaign saved and joined.",
+      );
     } catch (reason) {
+      setJoinedOverrides((prev) => {
+        const next = { ...prev };
+        delete next[campaign.key];
+        return next;
+      });
       setError(
         reason instanceof Error
           ? reason.message
-          : "Couldn't add that campaign.",
+          : "Couldn't join that campaign.",
       );
     } finally {
       setPending("");
     }
   };
 
+  const handleLeave = async (detail: CampaignDetail) => {
+    setPending(detail.key);
+    setError("");
+    setNotice("");
+    try {
+      await leaveCampaign(detail.key);
+      setJoinedOverrides((prev) => {
+        const next = { ...prev };
+        delete next[detail.key];
+        return next;
+      });
+      setCampaignOverrides({
+        source: data,
+        rows: rows.map((row) =>
+          row.key === detail.key ? { ...row, membership: undefined } : row,
+        ),
+      });
+      setActiveDetail({ ...detail, membership: undefined });
+      setNotice("You left this campaign.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't leave this campaign.",
+      );
+    } finally {
+      setPending("");
+    }
+  };
+
+  const mutateDetailSubmissions = (
+    campaignKey: string,
+    updater: (existing: CampaignSubmission[]) => CampaignSubmission[],
+  ) => {
+    setActiveDetail((current) => {
+      if (!current || current.key !== campaignKey || !current.membership) {
+        return current;
+      }
+      const nextSubs = updater(current.membership.submissions);
+      const nextStatus = deriveMembershipStatus(nextSubs);
+      setJoinedOverrides((prev) => ({ ...prev, [campaignKey]: nextStatus }));
+      return {
+        ...current,
+        membership: {
+          ...current.membership,
+          status: nextStatus,
+          submissions: nextSubs,
+        },
+      };
+    });
+  };
+
+  const handleUploadClip = async (file: File, tempId: string) => {
+    if (!activeDetail) return;
+    const key = activeDetail.key;
+    setError("");
+    setNotice("");
+    setUploadProgress((prev) => ({ ...prev, [tempId]: 0 }));
+    try {
+      const created = await uploadCampaignSubmission(
+        key,
+        file,
+        {},
+        (percent) => {
+          setUploadProgress((prev) => ({ ...prev, [tempId]: percent }));
+        },
+      );
+      mutateDetailSubmissions(key, (list) => [created, ...list]);
+      setNotice("Clip uploaded to this campaign.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Couldn't upload that clip.",
+      );
+    } finally {
+      setUploadProgress((prev) => {
+        const next = { ...prev };
+        delete next[tempId];
+        return next;
+      });
+    }
+  };
+
+  const handleAttachJobClip = async (jobId: string, clipId: string) => {
+    if (!activeDetail) return;
+    const key = activeDetail.key;
+    setError("");
+    setNotice("");
+    try {
+      const created = await attachJobClipSubmission(key, {
+        job_id: jobId,
+        clip_id: clipId,
+      });
+      mutateDetailSubmissions(key, (list) => [
+        created,
+        ...list.filter((item) => item.id !== created.id),
+      ]);
+      setNotice("Rendered clip attached.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't attach that clip.",
+      );
+    }
+  };
+
+  const handleUpdateSubmission = async (
+    subId: string,
+    patch: { platform?: string; post_url?: string; views?: number },
+  ) => {
+    if (!activeDetail) return;
+    const key = activeDetail.key;
+    setError("");
+    setNotice("");
+    try {
+      const updated = await updateCampaignSubmission(key, subId, patch);
+      mutateDetailSubmissions(key, (list) =>
+        list.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setNotice("Submission updated.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't update that submission.",
+      );
+    }
+  };
+
+  const handleDeleteSubmission = async (subId: string) => {
+    if (!activeDetail) return;
+    const key = activeDetail.key;
+    setError("");
+    setNotice("");
+    try {
+      await deleteCampaignSubmission(key, subId);
+      mutateDetailSubmissions(key, (list) =>
+        list.filter((item) => item.id !== subId),
+      );
+      setNotice("Submission removed.");
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't remove that submission.",
+      );
+    }
+  };
+
+  const handlePublishOAuth = (submission: CampaignSubmission) => {
+    if (!submission.job_id || !submission.clip_id) return;
+    setPublishTarget({
+      jobId: submission.job_id,
+      clipId: submission.clip_id,
+      clipVersion: 0,
+      clip: {
+        id: submission.clip_id,
+        start: 0,
+        end: submission.duration || 0,
+        file: submission.video_url || undefined,
+      },
+      creator: null,
+      title: activeDetail?.title || "Campaign clip",
+      score: 0,
+      duration: submission.duration || 0,
+      start: 0,
+      end: submission.duration || 0,
+    });
+  };
+
   const removeCampaign = async (campaign: Campaign) => {
-    if (!window.confirm(`Remove "${campaign.title}" from your campaigns?`))
+    if (!window.confirm(`Remove "${campaign.title}" from your campaigns?`)) {
       return;
+    }
     setPending(campaign.key);
     setError("");
     setNotice("");
@@ -356,7 +697,7 @@ export default function Campaigns() {
         source: data,
         rows: rows.filter((row) => row.key !== campaign.key),
       });
-      setActive(null);
+      setActiveDetail(null);
       setNotice("Campaign removed.");
       setError("");
     } catch (reason) {
@@ -367,21 +708,6 @@ export default function Campaigns() {
       );
     } finally {
       setPending("");
-    }
-  };
-
-  const loadCreators = async () => {
-    try {
-      const rows = await apiFetch<Creator[]>("/api/creator-profiles");
-      setCreators(rows);
-      if (rows.length) setCreatorId((current) => current || rows[0].id);
-      setError("");
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "Couldn't load your creators.",
-      );
     }
   };
 
@@ -408,13 +734,17 @@ export default function Campaigns() {
   };
 
   const uploadDrawerLogo = async (file: File) => {
-    if (!active?.mine) return;
+    if (!activeDetail?.mine) return;
     setDrawerLogoBusy(true);
     setError("");
     setNotice("");
     try {
-      const saved = await uploadCampaignLogo(active.key, file);
-      setActive(saved);
+      const saved = await uploadCampaignLogo(activeDetail.key, file);
+      setActiveDetail((current) =>
+        current?.key === saved.key
+          ? { ...current, ...saved, membership: current.membership }
+          : current,
+      );
       setCampaignOverrides({
         source: data,
         rows: [saved, ...rows.filter((row) => row.key !== saved.key)],
@@ -434,7 +764,7 @@ export default function Campaigns() {
     <div className="page campaigns-page">
       <PageHeader
         title="Campaigns"
-        subtitle="Find brand briefs or keep your own campaign details together."
+        subtitle="Find brand briefs, join campaigns, submit clips, and track estimated earnings."
         actions={
           <button
             type="button"
@@ -463,34 +793,70 @@ export default function Campaigns() {
         >
           My campaigns
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "joined"}
+          onClick={() => setTab("joined")}
+        >
+          Joined
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "earnings"}
+          onClick={() => setTab("earnings")}
+        >
+          Earnings
+        </button>
       </div>
 
-      <div className="campaign-toolbar">
-        <label className="campaign-search">
-          <Search size={16} aria-hidden="true" />
-          <span className="sr-only">Search campaigns</span>
-          <input
-            className="input"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search title, brand or brief"
-          />
-        </label>
-        <label className="campaign-sort">
-          <span>Sort by</span>
-          <select
-            className="input"
-            value={sort}
-            onChange={(event) => setSort(event.target.value as typeof sort)}
-          >
-            {SORTS.map(([value, label]) => (
-              <option value={value} key={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      {tab !== "earnings" && (
+        <div className="campaign-toolbar">
+          <label className="campaign-search">
+            <Search size={16} aria-hidden="true" />
+            <span className="sr-only">Search campaigns</span>
+            <input
+              className="input"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search title, brand or brief"
+            />
+          </label>
+          <div className="campaign-toolbar-selects">
+            <label className="campaign-sort">
+              <span>Source</span>
+              <select
+                className="input"
+                value={sourceFilter}
+                onChange={(event) => setSourceFilter(event.target.value)}
+              >
+                {availableSources.map((src) => (
+                  <option value={src} key={src}>
+                    {src === "all" ? "All sources" : sourceLabel(src)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="campaign-sort">
+              <span>Sort by</span>
+              <select
+                className="input"
+                value={sort}
+                onChange={(event) =>
+                  setSort(event.target.value as typeof sort)
+                }
+              >
+                {SORTS.map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
 
       {(error || loadError || notice) && (
         <div
@@ -521,7 +887,17 @@ export default function Campaigns() {
           Your campaign details stay on this ClipGrid account.
         </div>
       )}
-      {!data && loading ? (
+
+      {tab === "earnings" ? (
+        <EarningsView
+          earnings={earnings}
+          loading={earningsLoading}
+          campaigns={rows}
+          filters={earningsFilters}
+          onFiltersChange={setEarningsFilters}
+          onOpenCampaign={(key) => void openCampaignByKey(key)}
+        />
+      ) : !data && loading ? (
         <div className="campaign-grid" aria-label="Loading campaigns">
           {Array.from({ length: 6 }, (_, index) => (
             <div className="campaign-skeleton" key={index} />
@@ -533,22 +909,32 @@ export default function Campaigns() {
             <CampaignCard
               key={campaign.key}
               campaign={campaign}
-              onOpen={() => void openCampaign(campaign)}
+              membershipStatus={
+                joinedOverrides[campaign.key] ?? campaign.membership?.status
+              }
+              submissionCount={campaign.membership?.submission_count ?? 0}
+              joining={pending === campaign.key}
+              onOpen={(options) => void openCampaign(campaign, options)}
               onEdit={() => openEditor(campaign)}
-              onImport={() => void importCampaign(campaign)}
-              importing={pending === campaign.key}
+              onJoin={() => void handleJoin(campaign)}
             />
           ))}
         </div>
       ) : (
         <div className="campaign-empty">
           <h2>
-            {tab === "mine" ? "No campaigns saved yet" : "No campaigns found"}
+            {tab === "mine"
+              ? "No campaigns saved yet"
+              : tab === "joined"
+                ? "No joined campaigns yet"
+                : "No campaigns found"}
           </h2>
           <p>
             {tab === "mine"
               ? "Create your own campaign or save one from Find."
-              : "Try a different search, or make a campaign of your own."}
+              : tab === "joined"
+                ? "Join a campaign from Find or My campaigns to start submitting clips."
+                : "Try a different search, or make a campaign of your own."}
           </p>
           {tab === "mine" && (
             <button
@@ -562,156 +948,46 @@ export default function Campaigns() {
         </div>
       )}
 
-      {active && (
-        <div
-          className="campaign-overlay"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setActive(null);
+      {activeDetail && (
+        <CampaignDrawer
+          detail={activeDetail}
+          creators={creators}
+          creatorId={creatorId}
+          maxClipMb={maxClipMb}
+          uploadProgress={uploadProgress}
+          focusUpload={focusUpload}
+          drawerLogoBusy={drawerLogoBusy}
+          pending={pending}
+          onCreatorChange={setCreatorId}
+          onAssignCreator={() => void assignCampaign(activeDetail)}
+          onUploadLogo={(file) => void uploadDrawerLogo(file)}
+          onEdit={() => openEditor(activeDetail)}
+          onRemove={() => void removeCampaign(activeDetail)}
+          onJoin={() => void handleJoin(activeDetail)}
+          onLeave={() => void handleLeave(activeDetail)}
+          onUploadClip={handleUploadClip}
+          onAttachJobClip={handleAttachJobClip}
+          onUpdateSubmission={handleUpdateSubmission}
+          onDeleteSubmission={handleDeleteSubmission}
+          onPublishOAuth={handlePublishOAuth}
+          onSubModalChange={setClipPickerActive}
+          onClose={() => {
+            setActiveDetail(null);
+            setFocusUpload(false);
           }}
-        >
-          <section
-            className="campaign-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="campaign-detail-title"
-          >
-            <header className="campaign-drawer-head">
-              <span>
-                {active.brand ||
-                  (active.mine ? "My campaign" : "Content Rewards")}
-              </span>
-              <button
-                type="button"
-                className="campaign-dismiss"
-                aria-label="Close details"
-                onClick={() => setActive(null)}
-              >
-                <X size={18} />
-              </button>
-            </header>
-            {active.thumb && (
-              <img
-                className="campaign-detail-cover"
-                src={active.thumb}
-                alt=""
-              />
-            )}
-            <div className="campaign-detail-body">
-              <div className="campaign-pay">{payLabel(active)}</div>
-              <h2 id="campaign-detail-title">{active.title}</h2>
-              <p className="campaign-detail-summary">{active.about}</p>
-              <h3>Campaign brief</h3>
-              <p className="campaign-brief">
-                {active.brief || active.about || "No brief provided."}
-              </p>
-              {active.pay?.length ? (
-                <div className="campaign-pay-table">
-                  <h3>Pay by platform</h3>
-                  {active.pay.map((pay) => (
-                    <div key={pay.platform}>
-                      <span>{pay.platform}</span>
-                      <strong>{money(pay.rate)} per 1K views</strong>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-              {active.hashtags.length > 0 && (
-                <p className="campaign-hashtags">{active.hashtags.join(" ")}</p>
-              )}
-              <div className="campaign-platforms">
-                {active.platforms.map((platform) => (
-                  <span key={platform}>{platform}</span>
-                ))}
-              </div>
-              {active.mine ? (
-                <>
-                  <label className="campaign-field">
-                    <span>Campaign logo</span>
-                    <span className="campaign-file">
-                      <Upload size={15} />{" "}
-                      {drawerLogoBusy ? "Uploading…" : "Choose an image"}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/gif"
-                        disabled={drawerLogoBusy}
-                        onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          if (file) void uploadDrawerLogo(file);
-                          event.currentTarget.value = "";
-                        }}
-                      />
-                    </span>
-                  </label>
-                  <label className="campaign-field">
-                    <span>Use this campaign for a streamer</span>
-                    <select
-                      className="input"
-                      value={creatorId}
-                      onChange={(event) => setCreatorId(event.target.value)}
-                    >
-                      <option value="">Choose a streamer</option>
-                      {creators.map((creator) => (
-                        <option key={creator.id} value={creator.id}>
-                          {creator.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="btn-primary full"
-                    onClick={() => void assignCampaign(active)}
-                    disabled={!creatorId || Boolean(pending)}
-                  >
-                    <Check size={16} />{" "}
-                    {pending === active.key
-                      ? "Saving…"
-                      : "Use for this streamer"}
-                  </button>
-                  <div className="campaign-drawer-actions">
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => openEditor(active)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      onClick={() => void removeCampaign(active)}
-                      disabled={Boolean(pending)}
-                    >
-                      <Trash2 size={15} /> Remove
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="campaign-drawer-actions">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void importCampaign(active)}
-                    disabled={Boolean(pending)}
-                  >
-                    {pending === active.key ? "Saving…" : "Add to My campaigns"}
-                  </button>
-                  {active.url && (
-                    <a
-                      className="btn-primary"
-                      href={active.url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Open campaign <ExternalLink size={15} />
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-        </div>
+        />
+      )}
+
+      {publishTarget && (
+        <PostClipsDialog
+          clips={[publishTarget]}
+          onCancel={() => setPublishTarget(null)}
+          onComplete={(_keys, summary, failures) => {
+            setPublishTarget(null);
+            if (failures.length) setError(failures.join(" "));
+            else setNotice(summary);
+          }}
+        />
       )}
 
       {editor !== false && (
@@ -912,114 +1188,5 @@ export default function Campaigns() {
         </div>
       )}
     </div>
-  );
-}
-
-function CampaignCard({
-  campaign,
-  onOpen,
-  onEdit,
-  onImport,
-  importing,
-}: {
-  campaign: Campaign;
-  onOpen: () => void;
-  onEdit: () => void;
-  onImport: () => void;
-  importing: boolean;
-}) {
-  const spent =
-    campaign.budget > 0
-      ? Math.max(0, Math.min(100, (campaign.spent / campaign.budget) * 100))
-      : 0;
-  return (
-    <article className={`campaign-card tone-${campaign.color || 0}`}>
-      <button
-        type="button"
-        className="campaign-card-open"
-        onClick={onOpen}
-        aria-label={`Open ${campaign.title}`}
-      >
-        <span className="campaign-card-cover">
-          {campaign.thumb ? (
-            <img src={campaign.thumb} alt="" loading="lazy" />
-          ) : (
-            <span className="campaign-cover-placeholder">
-              {campaign.brand || campaign.title.slice(0, 1)}
-            </span>
-          )}
-          <span className="campaign-pay">{payLabel(campaign)}</span>
-        </span>
-        <span className="campaign-card-meta">
-          <strong>
-            {campaign.brand ||
-              (campaign.mine ? "My campaign" : "Brand campaign")}
-          </strong>
-          {campaign.verified && (
-            <span className="campaign-verified" aria-label="Verified">
-              Verified
-            </span>
-          )}
-          {campaign.category && (
-            <span className="campaign-category">{campaign.category}</span>
-          )}
-        </span>
-        <span className="campaign-card-title">{campaign.title}</span>
-        <span className="campaign-card-about">
-          {campaign.about || "Open for campaign details."}
-        </span>
-        {campaign.budget > 0 && (
-          <span className="campaign-budget">
-            <span className="campaign-progress">
-              <span style={{ width: `${spent}%` }} />
-            </span>
-            <span>
-              {money(campaign.left)} left of {money(campaign.budget)}
-            </span>
-          </span>
-        )}
-        <span className="campaign-platforms">
-          {campaign.platforms.slice(0, 4).map((platform) => (
-            <span key={platform}>{platform}</span>
-          ))}
-        </span>
-      </button>
-      <div className="campaign-card-actions">
-        {campaign.mine ? (
-          <>
-            <button type="button" className="btn-secondary" onClick={onEdit}>
-              {campaign.ready ? "Edit" : "Set it up"}
-            </button>
-            <button type="button" className="btn-secondary" onClick={onOpen}>
-              Details
-            </button>
-          </>
-        ) : (
-          <>
-            <button type="button" className="btn-secondary" onClick={onOpen}>
-              Details
-            </button>
-            {campaign.url && (
-              <a
-                className="btn-secondary"
-                href={campaign.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open <ExternalLink size={14} />
-              </a>
-            )}
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={onImport}
-              disabled={importing}
-            >
-              {importing ? "Saving…" : "Save"}
-            </button>
-          </>
-        )}
-      </div>
-    </article>
   );
 }

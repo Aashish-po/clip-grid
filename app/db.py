@@ -312,9 +312,67 @@ campaigns = sa.Table(
     sa.Column("ready", sa.Boolean, server_default=sa.false()),
     sa.Column("logo", sa.String(200), server_default=""),
     sa.Column("imported_id", sa.String(64), server_default=""),
+    sa.Column("suggested_sources", sa.Text, server_default="[]"),
     sa.Column("created_at", sa.Float, nullable=False),
     sa.Column("updated_at", sa.Float, nullable=False),
     sa.UniqueConstraint("user_id", "key", name="campaign_key_per_user"),
+)
+
+
+campaign_memberships = sa.Table(
+    "campaign_memberships",
+    meta,
+    sa.Column("id", sa.String(32), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("campaign_key", sa.String(64), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False, server_default="joined"),
+    sa.Column("joined_at", sa.Float, nullable=False),
+    sa.Column("updated_at", sa.Float, nullable=False),
+    sa.UniqueConstraint("user_id", "campaign_key", name="campaign_membership_per_user"),
+)
+
+
+campaign_submissions = sa.Table(
+    "campaign_submissions",
+    meta,
+    sa.Column("id", sa.String(32), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("campaign_key", sa.String(16), nullable=False, index=True),
+    sa.Column("source_kind", sa.String(20), nullable=False, server_default="upload"),
+    sa.Column("job_id", sa.String(40), nullable=True),
+    sa.Column("clip_id", sa.String(40), nullable=True),
+    sa.Column("file_name", sa.String(200), nullable=True),
+    sa.Column("source_url", sa.String(500), nullable=True),
+    sa.Column("platform", sa.String(20), nullable=True),
+    sa.Column("post_url", sa.String(500), nullable=True),
+    sa.Column("status", sa.String(20), nullable=False, server_default="draft"),
+    sa.Column(
+        "earnings_status", sa.String(20), nullable=False, server_default="estimated"
+    ),
+    sa.Column(
+        "earnings_source", sa.String(20), nullable=False, server_default="manual"
+    ),
+    sa.Column("render_vertical", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("width", sa.Integer, nullable=True),
+    sa.Column("height", sa.Integer, nullable=True),
+    sa.Column("duration", sa.Float, nullable=True),
+    sa.Column("views", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("estimated_cents", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("created_at", sa.Float, nullable=False),
+    sa.Column("updated_at", sa.Float, nullable=False),
+    sa.Index("campaign_submissions_user_key", "user_id", "campaign_key"),
 )
 
 
@@ -426,6 +484,32 @@ def init() -> None:
                     " WHERE user_id IS NULL"
                 )
             )
+
+        if insp.has_table("campaigns"):
+            camp_cols = {str(c["name"]) for c in insp.get_columns("campaigns")}
+            if "suggested_sources" not in camp_cols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE campaigns ADD COLUMN suggested_sources TEXT DEFAULT '[]'"
+                    )
+                )
+
+        if insp.has_table("campaign_submissions"):
+            sub_cols = {
+                str(c["name"]) for c in insp.get_columns("campaign_submissions")
+            }
+            if "earnings_status" not in sub_cols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE campaign_submissions ADD COLUMN earnings_status VARCHAR(20) NOT NULL DEFAULT 'estimated'"
+                    )
+                )
+            if "earnings_source" not in sub_cols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE campaign_submissions ADD COLUMN earnings_source VARCHAR(20) NOT NULL DEFAULT 'manual'"
+                    )
+                )
 
         if insp.has_table("live_streams"):
             lcols = {str(c["name"]) for c in insp.get_columns("live_streams")}
