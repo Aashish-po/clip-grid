@@ -798,7 +798,17 @@ def _clean_sub_id(sub_id: Any) -> str:
 
 def _safe_child_path(base_dir: Path, name: str, *, allow_symlink: bool = False) -> Path:
     base_resolved = base_dir.resolve()
-    candidate = (base_resolved / name).resolve(strict=False)
+    part = str(name or "").strip()
+    if not part:
+        raise ValueError("Invalid path.")
+    name_path = Path(part)
+    if name_path.is_absolute():
+        raise ValueError("Invalid path.")
+    if any(p == ".." for p in name_path.parts):
+        raise ValueError("Invalid path.")
+    if len(name_path.parts) != 1:
+        raise ValueError("Invalid path.")
+    candidate = (base_resolved / name_path).resolve(strict=False)
     try:
         candidate.relative_to(base_resolved)
     except ValueError as exc:
