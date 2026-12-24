@@ -44,7 +44,9 @@ function probeLocalVideo(file: File): Promise<SelectedClipMetadata> {
     video.preload = "metadata";
 
     const cleanup = () => {
+      video.pause();
       video.removeAttribute("src");
+      video.load();
       URL.revokeObjectURL(objectUrl);
     };
 
@@ -143,11 +145,15 @@ export default function ClipSubmissionDropzone({
           (clip.start !== undefined && clip.end !== undefined
             ? Math.max(0, clip.end - clip.start)
             : undefined);
-        const thumb = clip.cover
-          ? `/media/${job.id}/${clip.cover}`
-          : clip.thumb
-            ? `/media/${job.id}/${clip.thumb}`
-            : `/media/${job.id}/clip.jpg`;
+        const rawMedia = clip.cover || clip.thumb || "clip.jpg";
+        const safeJobId = /^[A-Za-z0-9_-]+$/.test(job.id) ? job.id : "";
+        const safeMedia =
+          typeof rawMedia === "string" &&
+          /^[A-Za-z0-9_./-]+$/.test(rawMedia) &&
+          !rawMedia.includes("..")
+            ? rawMedia.replace(/^\/+/, "")
+            : "clip.jpg";
+        const thumb = safeJobId ? `/media/${safeJobId}/${safeMedia}` : "";
         out.push({
           jobId: job.id,
           jobTitle: job.title || job.source?.name || "ClipGrid video",
@@ -321,7 +327,8 @@ export default function ClipSubmissionDropzone({
                     <div className="campaign-render-copy">
                       <strong>{option.title}</strong>
                       <span>
-                        {option.jobTitle} · {formatClipDuration(option.duration)}
+                        {option.jobTitle} ·{" "}
+                        {formatClipDuration(option.duration)}
                       </span>
                     </div>
                     <button
@@ -343,14 +350,20 @@ export default function ClipSubmissionDropzone({
 
       {activeUploads.length > 0 && (
         <div className="campaign-upload-progress-list" aria-live="polite">
-          {activeUploads.map(([tempId, pct]) => (
-            <div className="campaign-upload-progress" key={tempId}>
-              <span>Uploading… {pct}%</span>
-              <div className="campaign-progress">
-                <span style={{ width: `${pct}%` }} />
+          {activeUploads.map(([tempId, pct]) => {
+            const safePct = Math.max(
+              0,
+              Math.min(100, Math.round(Number(pct) || 0)),
+            );
+            return (
+              <div className="campaign-upload-progress" key={tempId}>
+                <span>Uploading… {safePct}%</span>
+                <div className="campaign-progress">
+                  <span style={{ width: `${safePct}%` }} />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

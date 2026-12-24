@@ -376,7 +376,8 @@ def test_campaign_join_leave_patch_and_earnings(page_client, monkeypatch):
     assert left.status_code == 204
 
     # Re-join and upload a clip.
-    assert page_client.post(f"/api/campaigns/{key}/join", json={}).status_code == 200
+    rejoined = page_client.post(f"/api/campaigns/{key}/join", json={})
+    assert rejoined.status_code == 200
     up = page_client.post(
         f"/api/campaigns/{key}/submissions",
         files={"file": ("demo.mp4", b"fake-mp4-bytes", "video/mp4")},

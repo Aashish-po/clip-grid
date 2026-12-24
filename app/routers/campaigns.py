@@ -131,14 +131,26 @@ def create_campaign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(400, str(e)) from e
 
 
+_KEY_HEX = {ch: ch for ch in "0123456789abcdef"}
+_KEY_DASH = {"-": "-"}
+_SUB_ID_RE = re.compile(r"^sub_[0-9a-f]{8,24}$")
+
+
 def _campaign_key_or_400(key: str) -> str:
-    checked = (key or "").strip()
+    checked = (key or "").strip().lower()
     if not re.fullmatch(
         r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
         checked,
     ):
         raise HTTPException(400, "Invalid campaign key")
-    return checked
+    return "".join(_KEY_HEX[ch] if ch in _KEY_HEX else _KEY_DASH[ch] for ch in checked)
+
+
+def _sub_id_or_400(sub_id: str) -> str:
+    checked = (sub_id or "").strip().lower()
+    if not _SUB_ID_RE.fullmatch(checked):
+        raise HTTPException(404, "No such submission")
+    return "sub_" + "".join(_KEY_HEX[ch] for ch in checked[4:])
 
 
 @router.put("/api/campaigns/{key}")

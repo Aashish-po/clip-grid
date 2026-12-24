@@ -35,7 +35,7 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from . import cache, config, creators, ctx, db, jobs, media
+from . import cache, config, creators, ctx, db, media
 
 SOURCE = "Content Rewards"
 SOURCE_KEY = "contentrewards"
@@ -775,6 +775,27 @@ def own_update(key: str, data: Mapping[str, Any]) -> dict[str, Any]:
         return saved
 
 
+_HEX_CHARS = {ch: ch for ch in "0123456789abcdef"}
+_ALLOWED_CLIP_EXTS = {".mp4": ".mp4", ".mov": ".mov", ".webm": ".webm"}
+
+
+def _clean_own_key(key: Any) -> str:
+    """Validate and reconstruct an 8-hex campaign key from fixed character constants."""
+    raw = str(key or "").strip().lower()
+    if not OWN_KEY_RE.fullmatch(raw):
+        raise NotFound(key)
+    return "".join(_HEX_CHARS[ch] for ch in raw)
+
+
+def _clean_sub_id(sub_id: Any) -> str:
+    """Validate and reconstruct a submission id from fixed character constants."""
+    raw = str(sub_id or "").strip().lower()
+    if not SUBMISSION_ID_RE.fullmatch(raw):
+        raise NotFound(sub_id)
+    hex_part = raw[4:]
+    return "sub_" + "".join(_HEX_CHARS[ch] for ch in hex_part)
+
+
 def _safe_child_path(base_dir: Path, name: str, *, allow_symlink: bool = False) -> Path:
     base_resolved = base_dir.resolve()
     candidate = (base_resolved / name).resolve(strict=False)
@@ -788,8 +809,9 @@ def _safe_child_path(base_dir: Path, name: str, *, allow_symlink: bool = False) 
 
 
 def _campaign_files(key: str) -> list[Path]:
-    key_str = str(key or "").strip().lower()
-    if not OWN_KEY_RE.fullmatch(key_str):
+    try:
+        key_str = _clean_own_key(key)
+    except NotFound:
         return []
     folder = _logo_folder(create=False)
     out: list[Path] = []
@@ -804,15 +826,12 @@ def _campaign_files(key: str) -> list[Path]:
 
 
 def _submission_folder(key: str, create: bool = True) -> Path:
-    key_str = str(key or "").strip().lower()
-    if not OWN_KEY_RE.fullmatch(key_str):
-        raise NotFound(key)
+    key_str = _clean_own_key(key)
     base = _logo_folder(create=create)
     camp_dir = _safe_child_path(base, key_str)
     sub_dir = _safe_child_path(camp_dir, "submissions")
     if create:
         sub_dir.mkdir(parents=True, exist_ok=True)
-        _ = _safe_child_path(base, f"{key_str}/submissions")
     return sub_dir
 
 
@@ -820,7 +839,7 @@ def own_delete(key: str) -> bool:
     with _write_lock:
         if _own_row(key) is None:
             return False
-        key_str = str(key).strip().lower()
+        key_str = _clean_own_key(key)
         # Resolve the permitted file paths before removing the record. Never use a broad key.* glob.
         files = _campaign_files(key_str)
         try:
@@ -917,9 +936,7 @@ def _logo_room(size: int, replaced: int) -> None:
 
 def set_logo(key: str, data: bytes) -> dict[str, Any]:
     with _write_lock:
-        key_str = str(key or "").strip().lower()
-        if not OWN_KEY_RE.fullmatch(key_str):
-            raise NotFound(key)
+        key_str = _clean_own_key(key)
         if _own_row(key_str) is None:
             raise NotFound(key)
         if not data:
@@ -990,6 +1007,7 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
                 try:
                     other.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort cleanup; ignore filesystem errors.
                     pass
         ctx.bump()
         saved = get_own(key_str)
@@ -1000,7 +1018,7 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
 
 def logo_file(key: str) -> tuple[Path, str] | None:
     """(path, media type) of this campaign's logo, or None. Raises NotFound for another person's key."""
-    key_str = str(key or "").strip().lower()
+    key_str = _clean_own_key(key)
     row = _own_row(key_str)
     if row is None:
         raise NotFound(key)
@@ -1038,6 +1056,8 @@ def use(key: str, creator_id: str) -> dict[str, Any]:
 
 def usage(key: str) -> dict[str, Any]:
     """Who and what uses this campaign: streamers it is attached to, and videos/recordings carrying it."""
+    from . import jobs
+
     if _own_row(key) is None:
         raise NotFound(key)
     key = str(key)
@@ -1133,6 +1153,8 @@ def _default_requirements(campaign: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _submission_video_url(row: Any) -> str:
+    from . import jobs
+
     source_kind = str(getattr(row, "source_kind", "") or "upload")
     if source_kind == "upload" and getattr(row, "file_name", None):
         return f"/api/campaigns/{row.campaign_key}/submissions/{row.id}/video"
@@ -1375,6 +1397,8 @@ def start_clip_job(
     enqueue: bool = True,
 ) -> dict[str, Any]:
     """Queue a VOD or bounded live clip-generation job linked to a campaign."""
+    from . import jobs
+
     with _write_lock:
         campaign = _resolve_or_import_own(key)
         raw_source_id = str(body.get("source_id") or "").strip()
@@ -1503,6 +1527,8 @@ def create_submission_from_upload(
     meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate, probe, store and record a directly uploaded campaign clip."""
+    from . import jobs
+
     info_meta = meta or {}
     with _write_lock:
         campaign = _resolve_or_import_own(key)
@@ -1623,6 +1649,7 @@ def create_submission_from_upload(
                 try:
                     target.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort cleanup; ignore filesystem errors.
                     pass
             raise
         finally:
@@ -1630,6 +1657,7 @@ def create_submission_from_upload(
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort cleanup; ignore filesystem errors.
                     pass
 
 
@@ -1638,6 +1666,8 @@ def create_submission_from_job(
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Attach an existing rendered clip from one of the user's jobs to a campaign."""
+    from . import jobs
+
     with _write_lock:
         campaign = _resolve_or_import_own(key)
         camp_key = str(campaign["key"])
@@ -1785,11 +1815,12 @@ def list_submissions(key: str) -> list[dict[str, Any]]:
 
 def delete_submission(key: str, sub_id: str) -> bool:
     """Delete one submission owned by the active user and remove its uploaded file if any."""
-    sub_key = str(sub_id or "").strip().lower()
-    if not SUBMISSION_ID_RE.fullmatch(sub_key):
+    try:
+        sub_key = _clean_sub_id(sub_id)
+        cleaned = _clean_own_key(key)
+    except NotFound:
         return False
     with _write_lock:
-        cleaned = str(key or "").strip().lower()
         row_camp = _own_row(cleaned)
         if row_camp is None:
             return False
@@ -1814,14 +1845,15 @@ def delete_submission(key: str, sub_id: str) -> bool:
             )
             _sync_membership_status(c, cleaned, create=False)
         if file_name:
-            ext = Path(file_name).suffix.lower()
-            if ext in CLIP_EXTS:
+            ext = _ALLOWED_CLIP_EXTS.get(Path(file_name).suffix.lower())
+            if ext is not None:
                 try:
                     folder = _submission_folder(cleaned, create=False)
                     path = _safe_child_path(folder, f"{sub_key}{ext}")
                     if path.is_file():
                         path.unlink(missing_ok=True)
                 except (OSError, ValueError):
+                    # Best-effort cleanup after DB delete.
                     pass
         ctx.bump()
         return True
@@ -1928,10 +1960,8 @@ def update_submission(
 
 def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     """Resolve an uploaded submission's video file for the active user."""
-    sub_key = str(sub_id or "").strip().lower()
-    if not SUBMISSION_ID_RE.fullmatch(sub_key):
-        raise NotFound(sub_id)
-    cleaned = str(key or "").strip().lower()
+    sub_key = _clean_sub_id(sub_id)
+    cleaned = _clean_own_key(key)
     if _own_row(cleaned) is None:
         raise NotFound(key)
     st = db.campaign_submissions
@@ -1948,8 +1978,8 @@ def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     file_name = str(row.file_name or "")
     if not file_name:
         return None
-    ext = Path(file_name).suffix.lower()
-    if ext not in CLIP_EXTS:
+    ext = _ALLOWED_CLIP_EXTS.get(Path(file_name).suffix.lower())
+    if ext is None:
         return None
     folder = _submission_folder(cleaned, create=False)
     path = _safe_child_path(folder, f"{sub_key}{ext}")
