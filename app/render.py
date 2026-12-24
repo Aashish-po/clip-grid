@@ -12,7 +12,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
-from . import config, roman, templates
+from app import templates
+
+from . import config, roman
 from .media import NO_WINDOW, run
 from .presentation import aspects
 
@@ -230,7 +232,11 @@ def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str,
 
 
 def geometry(
-    src_w: int, src_h: int, layout: str, W: int = config.OUT_W, H: int = config.OUT_H
+    src_w: int,
+    src_h: int,
+    layout: str,
+    out_w: int = config.OUT_W,
+    out_h: int = config.OUT_H,
 ) -> tuple[str, int, int, int]:
     """Where the video sits in the frame, and where hook and captions go."""
     chosen = layout
@@ -241,26 +247,26 @@ def geometry(
     if chosen not in LAYOUTS:
         chosen = "blur"
     if chosen in ("blur", "fit"):
-        fg_h = min(H, round(W * src_h / max(1, src_w) / 2.0) * 2)
+        fg_h = min(out_h, round(out_w * src_h / max(1, src_w) / 2.0) * 2)
     elif chosen == "zoom":
-        fg_h = H if H <= W else min(H, round(H * 0.52 / 2.0) * 2)
+        fg_h = out_h if out_h <= out_w else min(out_h, round(out_h * 0.52 / 2.0) * 2)
     else:
-        fg_h = H
-    top = (H - fg_h) // 2
+        fg_h = out_h
+    top = (out_h - fg_h) // 2
     if chosen in _FILLS:
-        return chosen, fg_h, int(300 * H / 1920), int(1380 * H / 1920)
+        return chosen, fg_h, int(300 * out_h / 1920), int(1380 * out_h / 1920)
     if chosen == "split":
         return (
             chosen,
             fg_h,
-            int(230 * H / 1920),
-            H // 2,
+            int(230 * out_h / 1920),
+            out_h // 2,
         )  # captions sit on the line between the two people
     return (
         chosen,
         fg_h,
-        max(int(230 * H / 1920), top - int(190 * H / 1920)),
-        min(int(1640 * H / 1920), top + fg_h + int(180 * H / 1920)),
+        max(int(230 * out_h / 1920), top - int(190 * out_h / 1920)),
+        min(int(1640 * out_h / 1920), top + fg_h + int(180 * out_h / 1920)),
     )
 
 
@@ -269,10 +275,11 @@ def _hook_events(
     dur: float,
     y: float,
     look: Mapping[str, Any] | None = None,
-    W: int = config.OUT_W,
-    H: int = config.OUT_H,
+    out_w: int = config.OUT_W,
+    out_h: int = config.OUT_H,
 ) -> list[str]:
     """The heading: dark text in a white rounded box that fits it, on one line or two balanced ones."""
+    del out_h
     if isinstance(look, Mapping) and not bool(look.get("show", True)):
         return []
     hk = look if isinstance(look, Mapping) else {}
@@ -304,7 +311,7 @@ def _hook_events(
     pad_x = float(HOOK["pad_x"])
     pad_y = float(HOOK["pad_y"])
     bw, bh = widest + 2.0 * pad_x, line_h * len(lines) + 2.0 * pad_y
-    x0, y0 = (W - bw) / 2.0, y - bh / 2.0
+    x0, y0 = (out_w - bw) / 2.0, y - bh / 2.0
     r = min(float(HOOK["radius"]), bh / 2.0)
     x1, y1 = x0 + bw, y0 + bh
 
@@ -331,7 +338,7 @@ def _hook_events(
             line = line.upper()
         cy = y - line_h * (len(lines) - 1) / 2.0 + i * line_h - f.cap_shift(size)
         ev.append(
-            f"Dialogue: 4,{span},Hook,,0,0,0,,{{\\an5\\pos({W // 2},{cy:.0f})\\fad(160,0)\\fs{size}\\c&H{hk.get('color', HOOK['ink'])!s}&}}{line}"
+            f"Dialogue: 4,{span},Hook,,0,0,0,,{{\\an5\\pos({out_w // 2},{cy:.0f})\\fad(160,0)\\fs{size}\\c&H{hk.get('color', HOOK['ink'])!s}&}}{line}"
         )
     return ev
 
@@ -346,8 +353,8 @@ def build_ass(
     hook_y: float,
     cap_y: float,
     hook_look: Mapping[str, Any] | None = None,
-    W: int = config.OUT_W,
-    H: int = config.OUT_H,
+    out_w: int = config.OUT_W,
+    out_h: int = config.OUT_H,
 ) -> str:
     if isinstance(style_name, Mapping):
         cap = templates.clean_look({"cap": style_name}).get("cap", {})
@@ -378,8 +385,8 @@ def build_ass(
     strong = {_key(h) for h in highlight if _key(h)}
     head = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {W}
-PlayResY: {H}
+PlayResX: {out_w}
+PlayResY: {out_h}
 WrapStyle: 2
 ScaledBorderAndShadow: yes
 
@@ -392,7 +399,7 @@ Style: Hook,{HOOK["font"]},{HOOK["size"]},&H00{HOOK["ink"]},&H00{HOOK["ink"]},&H
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     dur = end - start
-    ev = _hook_events(_clean(hook), dur, hook_y, hook_look, W, H)
+    ev = _hook_events(_clean(hook), dur, hook_y, hook_look, out_w, out_h)
     f = _Font.get(str(st["font"]))
     inside = [
         {**w, "w": _clean(w["w"])}
@@ -423,7 +430,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             line = " ".join(texts)
             fs = max(44, min(int(base_size * 0.7), int(1500 / max(1, len(line)) * 1.6)))
             ev.append(
-                f"Dialogue: 1,{_ts(g_start)},{_ts(g_end)},Cap,,60,60,0,,{{\\an5\\pos({W // 2},{cap_y:.0f})\\q0\\fs{fs}}}{line}"
+                f"Dialogue: 1,{_ts(g_start)},{_ts(g_end)},Cap,,60,60,0,,{{\\an5\\pos({out_w // 2},{cap_y:.0f})\\q0\\fs{fs}}}{line}"
             )
             continue
         size = base_size
@@ -444,7 +451,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )  # a space, plus room for both outlines
             total = sum(f.width(t, size) for t in texts) + gap * (len(texts) - 1)
         cy: float = cap_y - f.cap_shift(size)
-        cursor_x: float = (W - total) / 2.0
+        cursor_x: float = (out_w - total) / 2.0
         for i, (w, t) in enumerate(zip(g, texts)):
             wd = f.width(t, size)
             p = max(
@@ -515,14 +522,14 @@ def _filter(
     layout: str,
     fg_h: int,
     facecam: Sequence[int | float] | None = None,
-    W: int = config.OUT_W,
-    H: int = config.OUT_H,
+    out_w: int = config.OUT_W,
+    out_h: int = config.OUT_H,
     speaker: float | None = None,
 ) -> str:
     if speaker is not None:
         return (
-            f"[0:v]fps={config.OUT_FPS},scale={W}:{H}:force_original_aspect_ratio=increase,"
-            f"crop={W}:{H}:'clip(iw*{speaker:.6f}-ow/2,0,iw-ow)':(ih-oh)/2,setsar=1[v0];"
+            f"[0:v]fps={config.OUT_FPS},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h}:'clip(iw*{speaker:.6f}-ow/2,0,iw-ow)':(ih-oh)/2,setsar=1[v0];"
         )
     if layout == "gameplay" and facecam:
         # The game fills the screen, and the webcam sits in the top corner of it, so a viewer sees
@@ -532,11 +539,11 @@ def _filter(
             pip_h = max(2, round(PIP_W * fh / fw))
             return (
                 f"[0:v]fps={config.OUT_FPS},split=2[base][fc];"
-                f"[base]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[b];"
+                f"[base]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1[b];"
                 f"[fc]crop={fw}:{fh}:{fx}:{fy},scale={PIP_W}:{pip_h},setsar=1[p];"
-                f"[b][p]overlay={W - PIP_W - PIP_MARGIN}:{PIP_MARGIN}[v0];"
+                f"[b][p]overlay={out_w - PIP_W - PIP_MARGIN}:{PIP_MARGIN}[v0];"
             )
-    fill = f"[0:v]fps={config.OUT_FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+    fill = f"[0:v]fps={config.OUT_FPS},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}"
     if layout == "crop" or (layout == "gameplay" and not facecam):
         return fill + ",setsar=1[v0];"
     if layout == "left":
@@ -544,22 +551,20 @@ def _filter(
     if layout == "right":
         return fill + ":in_w-out_w:0,setsar=1[v0];"
     if layout == "fit":
-        return f"[0:v]fps={config.OUT_FPS},scale={W}:{fg_h},pad={W}:{H}:0:(oh-ih)/2:black,setsar=1[v0];"
+        return f"[0:v]fps={config.OUT_FPS},scale={out_w}:{fg_h},pad={out_w}:{out_h}:0:(oh-ih)/2:black,setsar=1[v0];"
     if layout == "split":
-        half = (
-            f"scale={W}:{H // 2}:force_original_aspect_ratio=increase,crop={W}:{H // 2}"
-        )
+        half = f"scale={out_w}:{out_h // 2}:force_original_aspect_ratio=increase,crop={out_w}:{out_h // 2}"
         return (
             f"[0:v]fps={config.OUT_FPS},split=2[l][r];[l]crop=iw/2:ih:0:0,{half}[t];"
             f"[r]crop=iw/2:ih:iw/2:0,{half}[u];[t][u]vstack,setsar=1[v0];"
         )
-    bg_w = max(16, round(W / 4.0))
-    bg_h = max(16, round(H / 4.0))
+    bg_w = max(16, round(out_w / 4.0))
+    bg_h = max(16, round(out_h / 4.0))
     return (
         f"[0:v]fps={config.OUT_FPS},split=2[a][b];"
         f"[a]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase,crop={bg_w}:{bg_h},boxblur=6:2,"
-        f"scale={W}:{H},eq=brightness=-0.14:saturation=1.15[bg];"
-        f"[b]scale={W}:{fg_h}:force_original_aspect_ratio=increase,crop={W}:{fg_h}[fg];"
+        f"scale={out_w}:{out_h},eq=brightness=-0.14:saturation=1.15[bg];"
+        f"[b]scale={out_w}:{fg_h}:force_original_aspect_ratio=increase,crop={out_w}:{fg_h}[fg];"
         f"[bg][fg]overlay=0:(H-h)/2,setsar=1[v0];"
     )
 
@@ -624,8 +629,8 @@ def _render_in(
     ass: str,
     face: Sequence[int | float] | None = None,
     meta: Mapping[str, str] | None = None,
-    W: int = config.OUT_W,
-    H: int = config.OUT_H,
+    out_w: int = config.OUT_W,
+    out_h: int = config.OUT_H,
     speaker: float | None = None,
     variants: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -639,13 +644,13 @@ def _render_in(
         shutil.copyfile(font_file, work / "f" / font_file.name)
     names = list(asses)
     if variants:
-        fc = _filter(layout, fg_h, face, W, H, speaker).rstrip(";")
+        fc = _filter(layout, fg_h, face, out_w, out_h, speaker).rstrip(";")
         fc += f";[v0]split={len(names)}" + "".join(f"[s{i}]" for i in range(len(names)))
         for i, suffix in enumerate(names):
             fc += f";[s{i}]ass={suffix}.ass:fontsdir=f[o{i}]"
     else:
         fc = (
-            _filter(layout, fg_h, face, W, H, speaker)
+            _filter(layout, fg_h, face, out_w, out_h, speaker)
             + f"[v0]ass={name}.ass:fontsdir=f[v]"
         )
     base = [
@@ -788,6 +793,7 @@ def _render_in(
             _encoder_failed(label)
     else:
         raise RuntimeError(f"Render failed: {err}")
+    primary_mp4 = f"{names[0]}.mp4"
     cover_t = min(1.2, (end - start) / 2.0)
     run(
         [
@@ -798,7 +804,7 @@ def _render_in(
             "-ss",
             f"{cover_t:.2f}",
             "-i",
-            f"{name}.mp4",
+            primary_mp4,
             "-frames:v",
             "1",
             "-q:v",
@@ -807,20 +813,32 @@ def _render_in(
         ],
         cwd=work,
     )
-    for ext in ("mp4", "jpg", "ass"):
-        shutil.move(str(work / f"{name}.{ext}"), str(out_dir / f"{name}.{ext}"))
+
+    def _move_if_exists(src_file: Path, dst_file: Path) -> None:
+        if src_file.exists():
+            shutil.move(str(src_file), str(dst_file))
+
+    def _copy_if_exists(src_file: Path, dst_file: Path) -> None:
+        if src_file.exists() and not dst_file.exists():
+            shutil.copyfile(str(src_file), str(dst_file))
+
+    _move_if_exists(work / f"{name}.jpg", out_dir / f"{name}.jpg")
     out: dict[str, Any] = {
         "file": f"{name}.mp4",
         "cover": f"{name}.jpg",
         "layout": layout,
     }
     if variants:
-        # The bundle's cuts, each kept per platform next to the primary file.
         out["variants"] = {p: f"{name}_{p}.mp4" for p in variants}
         for platform in variants:
             suffix = f"{name}_{platform}"
-            shutil.move(str(work / f"{suffix}.mp4"), str(out_dir / f"{suffix}.mp4"))
-            shutil.move(str(work / f"{suffix}.ass"), str(out_dir / f"{suffix}.ass"))
+            _move_if_exists(work / f"{suffix}.mp4", out_dir / f"{suffix}.mp4")
+            _move_if_exists(work / f"{suffix}.ass", out_dir / f"{suffix}.ass")
+        _copy_if_exists(out_dir / f"{names[0]}.mp4", out_dir / f"{name}.mp4")
+        _copy_if_exists(out_dir / f"{names[0]}.ass", out_dir / f"{name}.ass")
+    else:
+        for ext in ("mp4", "ass"):
+            _move_if_exists(work / f"{name}.{ext}", out_dir / f"{name}.{ext}")
     return out
 
 
@@ -841,22 +859,19 @@ def render_clip(
     # Handle aspect ratio - default to 9:16 (1080x1920)
     aspect_ratio = str(clip.get("aspectRatio", "9:16"))
     profile = aspects.profile_for(aspect_ratio)
-    W, H = profile["w"], profile["h"]
+    out_w, out_h = int(profile["w"]), int(profile["h"])
 
     if isinstance(look, Mapping):
         look = templates.clean_look(look)
         layout_override = str(look["layout"])
-        if layout_override:
-            clip_layout = layout_override
-        else:
-            clip_layout = str(clip.get("layout", "blur"))
+        clip_layout = layout_override or str(clip.get("layout", "blur"))
     else:
         look = None
         clip_layout = str(clip.get("layout", "blur"))
-    layout, fg_h, hook_y, cap_y = geometry(src_w, src_h, clip_layout, W, H)
+    layout, fg_h, hook_y, cap_y = geometry(src_w, src_h, clip_layout, out_w, out_h)
     if isinstance(look, Mapping):
-        hook_y = round(H * float(look["hook"]["y"]) / 100.0)
-        cap_y = round(H * float(look["cap"]["y"]) / 100.0)
+        hook_y = round(out_h * float(look["hook"]["y"]) / 100.0)
+        cap_y = round(out_h * float(look["cap"]["y"]) / 100.0)
     raw_face = clip.get("facecam")
     face: Sequence[int | float] | None = (
         raw_face
@@ -872,14 +887,13 @@ def render_clip(
     caption_began = time.monotonic()
 
     def ass_for(cap: float) -> str:
+        show_caps = (
+            bool(look["cap"]["show"])
+            if isinstance(look, Mapping)
+            else bool(clip.get("captions", True))
+        )
         return build_ass(
-            words
-            if (
-                look["cap"]["show"]
-                if isinstance(look, Mapping)
-                else clip.get("captions", True)
-            )
-            else [],
+            words if show_caps else [],
             start,
             end,
             str(clip.get("hook", "")),
@@ -890,51 +904,38 @@ def render_clip(
             resolved_hook_y,
             cap,
             look["hook"] if isinstance(look, Mapping) else None,
-            W,
-            H,
+            out_w,
+            out_h,
         )
 
     def with_brand(text: str) -> str:
-        if not (look and (brand := _clean(look["brand_overlay"]))):
+        if not isinstance(look, Mapping):
             return text
-        size = min(48, int(W * 0.85 / len(brand)))
+        brand = _clean(look.get("brand_overlay", ""))
+        if not brand:
+            return text
+        size = max(16, min(48, int(out_w * 0.85 / len(brand))))
         return (
             text
             + f"\nDialogue: 5,{_ts(0)},{_ts(end - start)},Hook,,0,0,0,,"
-            + f"{{\\an8\\pos({W // 2},{H // 24})\\fs{size}\\bord3\\c&HFFFFFF&}}{brand}\n"
+            + f"{{\\an9\\pos({out_w - 24},24)\\fs{size}\\c&HFFFFFF&}}{brand}\n"
         )
 
     ass = with_brand(ass_for(cap_y))
-    # A bundle wants the same clip once per platform, each with its captions higher or lower
-    # so they clear that platform's bottom UI. The picture is still made once.
-    overrides = look["cap"].get("platform_y") or {} if isinstance(look, Mapping) else {}
-    variants = (
-        {
-            p: with_brand(ass_for(round(H * float(overrides.get(p, pct)) / 100.0)))
-            for p, pct in PLATFORM_CAP_Y.items()
+    logger.debug("Built ASS in %.3fs", time.monotonic() - caption_began)
+    meta = {
+        "title": _clean(clip.get("title", "")),
+        "artist": _clean(clip.get("artist", "")),
+    }
+    variants: dict[str, str] | None = None
+    if isinstance(look, Mapping) and look.get("bundle"):
+        variants = {
+            platform: with_brand(ass_for(round(out_h * pct / 100.0)))
+            for platform, pct in PLATFORM_CAP_Y.items()
         }
-        if clip.get("export_mode") == "bundle"
-        else None
-    )
-    logger.info(
-        "Caption events built: clip=%s elapsed=%.3fs",
-        name,
-        time.monotonic() - caption_began,
-    )
-    # The clip is made in a short work folder and moved into place afterwards. The caption step of ffmpeg cannot
-    # open files whose full path is longer than 260 characters on Windows, which a data folder deep inside other
-    # folders easily reaches. Inside the work folder every name is short and relative (a drive colon would also
-    # break the filter syntax).
-    work = Path(tempfile.mkdtemp(prefix="pk", dir=config.TMP_DIR))
-    try:
-        # The title and description are also written into the file itself, for any place that reads them from it.
-        meta: dict[str, str] = {
-            "title": str(clip.get("title") or ""),
-            "description": str(clip.get("description") or ""),
-            "comment": str(clip.get("description") or ""),
-        }
+    with tempfile.TemporaryDirectory(prefix="clipgrid_") as tmp:
         return _render_in(
-            work,
+            Path(tmp),
             src,
             out_dir,
             name,
@@ -945,10 +946,8 @@ def render_clip(
             ass,
             face=face,
             meta=meta,
+            out_w=out_w,
+            out_h=out_h,
             speaker=speaker,
-            W=W,
-            H=H,
             variants=variants,
         )
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
