@@ -423,5 +423,6 @@ def test_campaign_join_leave_patch_and_earnings(page_client, monkeypatch):
     assert "12.00" in csv_resp.text
 
     # Deleting the campaign also removes membership.
-    assert page_client.delete(f"/api/campaigns/{key}").status_code == 200
+    deleted = page_client.delete(f"/api/campaigns/{key}")
+    assert deleted.status_code == 200
     assert page_client.get("/api/campaigns/earnings").json()["entries"] == []
