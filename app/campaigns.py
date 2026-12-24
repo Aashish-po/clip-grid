@@ -1063,10 +1063,21 @@ def use(key: str, creator_id: str) -> dict[str, Any]:
         return {"campaign": _row_to_campaign(row), "creator": updated}
 
 
+def _list_jobs_for_usage() -> list[Mapping[str, Any]]:
+    """Return jobs as mapping objects for campaign usage reporting.
+
+    Import is intentionally local to avoid module-level circular imports.
+    """
+    from . import jobs as jobs_module
+
+    return [
+        j if isinstance(j, Mapping) else {}
+        for j in (jobs_module.list_jobs() or [])
+    ]
+
+
 def usage(key: str) -> dict[str, Any]:
     """Who and what uses this campaign: streamers it is attached to, and videos/recordings carrying it."""
-    from . import jobs
-
     if _own_row(key) is None:
         raise NotFound(key)
     key = str(key)
@@ -1081,7 +1092,7 @@ def usage(key: str) -> dict[str, Any]:
     ]
     videos: list[dict[str, Any]] = []
     recordings: list[dict[str, Any]] = []
-    for job in jobs.list_jobs():
+    for job in _list_jobs_for_usage():
         options_value = job.get("options")
         options: Mapping[str, Any] = (
             options_value if isinstance(options_value, Mapping) else {}
