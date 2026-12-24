@@ -205,7 +205,7 @@ def _detail_data(html: str, cid: str | None = None) -> Mapping[str, Any] | None:
     for text in _texts(html):
         offset = 0
         while offset < len(text):
-            opening = re.search(r"[\[{]", text[offset:])
+            opening = re.search(r"[\[\{]", text[offset:])
             if opening is None:
                 break
             start = offset + opening.start()
@@ -310,6 +310,10 @@ def _money(value: Any) -> float:
     return _num(match.group(0)) if match else 0.0
 
 
+def _host_matches(host: str, domains: tuple[str, ...]) -> bool:
+    return any(host == d or host.endswith(f".{d}") for d in domains)
+
+
 def _infer_source_platform(platform: Any, url: str) -> str:
     raw = str(platform or "").strip().lower()
     if raw in (
@@ -326,24 +330,24 @@ def _infer_source_platform(platform: Any, url: str) -> str:
         "vod",
     ):
         return "x" if raw == "twitter" else raw
-    host = (urlsplit(url).hostname or "").lower()
-    if "youtube.com" in host or "youtu.be" in host:
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    if _host_matches(host, ("youtube.com", "youtu.be")):
         return "youtube"
-    if "twitch.tv" in host:
+    if _host_matches(host, ("twitch.tv",)):
         return "twitch"
-    if "kick.com" in host:
+    if _host_matches(host, ("kick.com",)):
         return "kick"
-    if "tiktok.com" in host:
+    if _host_matches(host, ("tiktok.com",)):
         return "tiktok"
-    if "instagram.com" in host:
+    if _host_matches(host, ("instagram.com",)):
         return "instagram"
-    if "x.com" in host or "twitter.com" in host:
+    if _host_matches(host, ("x.com", "twitter.com")):
         return "x"
-    if "facebook.com" in host or "fb.watch" in host:
+    if _host_matches(host, ("facebook.com", "fb.watch")):
         return "facebook"
-    if "rumble.com" in host:
+    if _host_matches(host, ("rumble.com",)):
         return "rumble"
-    if "vimeo.com" in host:
+    if _host_matches(host, ("vimeo.com",)):
         return "vimeo"
     return "vod"
 
@@ -769,30 +773,44 @@ def own_update(key: str, data: Mapping[str, Any]) -> dict[str, Any]:
         return saved
 
 
+def _safe_child_path(base_dir: Path, name: str, *, allow_symlink: bool = False) -> Path:
+    base_resolved = base_dir.resolve()
+    candidate = (base_resolved / name).resolve(strict=False)
+    try:
+        candidate.relative_to(base_resolved)
+    except ValueError as exc:
+        raise ValueError("Invalid path.") from exc
+    if not allow_symlink and candidate.is_symlink():
+        raise ValueError("Symlinks are not allowed.")
+    return candidate
+
+
 def _campaign_files(key: str) -> list[Path]:
-    if not OWN_KEY_RE.fullmatch(str(key or "")):
+    key_str = str(key or "").strip().lower()
+    if not OWN_KEY_RE.fullmatch(key_str):
         return []
     folder = _logo_folder(create=False)
-    return [
-        folder / f"{key}.{ext}" for ext in LOGOS if (folder / f"{key}.{ext}").is_file()
-    ]
+    out: list[Path] = []
+    for ext in LOGOS:
+        try:
+            candidate = _safe_child_path(folder, f"{key_str}.{ext}")
+        except ValueError:
+            continue
+        if candidate.is_file():
+            out.append(candidate)
+    return out
 
 
 def _submission_folder(key: str, create: bool = True) -> Path:
-    if not OWN_KEY_RE.fullmatch(str(key or "")):
+    key_str = str(key or "").strip().lower()
+    if not OWN_KEY_RE.fullmatch(key_str):
         raise NotFound(key)
     base = _logo_folder(create=create)
-    camp_dir = base / str(key)
-    sub_dir = camp_dir / "submissions"
-    base_resolved = base.resolve()
-    if camp_dir.is_symlink() or sub_dir.is_symlink():
-        raise ValueError("Invalid campaign submissions folder.")
+    camp_dir = _safe_child_path(base, key_str)
+    sub_dir = _safe_child_path(camp_dir, "submissions")
     if create:
         sub_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            sub_dir.resolve().relative_to(base_resolved)
-        except ValueError as e:
-            raise ValueError("Invalid campaign submissions folder.") from e
+        _ = _safe_child_path(base, f"{key_str}/submissions")
     return sub_dir
 
 
@@ -800,18 +818,22 @@ def own_delete(key: str) -> bool:
     with _write_lock:
         if _own_row(key) is None:
             return False
+        key_str = str(key).strip().lower()
         # Resolve the permitted file paths before removing the record. Never use a broad key.* glob.
-        files = _campaign_files(str(key))
-        camp_dir = _logo_folder(create=False) / str(key)
+        files = _campaign_files(key_str)
+        try:
+            camp_dir = _safe_child_path(_logo_folder(create=False), key_str)
+        except ValueError:
+            camp_dir = None
         for creator in creators.all_creators():
             keys = [str(item) for item in creator.get("campaign_keys", [])]
             current = str(creator.get("campaign_use") or "")
-            if str(key) in keys or current == str(key):
+            if key_str in keys or current == key_str:
                 creators.update(
                     str(creator["id"]),
                     {
-                        "campaign_keys": [item for item in keys if item != str(key)],
-                        "campaign_use": "" if current == str(key) else current,
+                        "campaign_keys": [item for item in keys if item != key_str],
+                        "campaign_use": "" if current == key_str else current,
                     },
                 )
         t = db.campaigns
@@ -820,22 +842,22 @@ def own_delete(key: str) -> bool:
         with db.engine.begin() as c:
             c.execute(
                 st.delete().where(
-                    st.c.user_id == ctx.uid(), st.c.campaign_key == str(key)
+                    st.c.user_id == ctx.uid(), st.c.campaign_key == key_str
                 )
             )
             c.execute(
                 mt.delete().where(
-                    mt.c.user_id == ctx.uid(), mt.c.campaign_key == str(key)
+                    mt.c.user_id == ctx.uid(), mt.c.campaign_key == key_str
                 )
             )
-            c.execute(t.delete().where(t.c.user_id == ctx.uid(), t.c.key == str(key)))
+            c.execute(t.delete().where(t.c.user_id == ctx.uid(), t.c.key == key_str))
         # A busy/locked file must not turn a committed deletion into an apparent failure.
         for path in files:
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-        if camp_dir.is_dir() and not camp_dir.is_symlink():
+        if camp_dir is not None and camp_dir.is_dir() and not camp_dir.is_symlink():
             shutil.rmtree(camp_dir, ignore_errors=True)
         ctx.bump()
         return True
@@ -893,9 +915,10 @@ def _logo_room(size: int, replaced: int) -> None:
 
 def set_logo(key: str, data: bytes) -> dict[str, Any]:
     with _write_lock:
-        if not re.fullmatch(r"[0-9a-f]{8}", key):
+        key_str = str(key or "").strip().lower()
+        if not OWN_KEY_RE.fullmatch(key_str):
             raise NotFound(key)
-        if _own_row(key) is None:
+        if _own_row(key_str) is None:
             raise NotFound(key)
         if not data:
             raise ValueError("That file is empty.")
@@ -905,17 +928,8 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
             )
         ext, _mime = sniff_logo(data)
         folder = _logo_folder()
-        target = folder / f"{key}.{ext}"
-        folder_resolved = folder.resolve()
-        target_resolved = target.resolve(strict=False)
-        try:
-            target_resolved.relative_to(folder_resolved)
-        except ValueError as e:
-            raise ValueError("Invalid campaign logo file.") from e
-        target = target_resolved
-        old_files = _campaign_files(key)
-        if any(path.is_symlink() for path in old_files) or target.is_symlink():
-            raise ValueError("Invalid campaign logo file.")
+        target = _safe_child_path(folder, f"{key_str}.{ext}")
+        old_files = _campaign_files(key_str)
         replaced = sum(path.stat().st_size for path in old_files if path.is_file())
         _logo_room(len(data), replaced)
         temporary: list[Path] = []
@@ -949,7 +963,7 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
             with db.engine.begin() as c:
                 result = c.execute(
                     t.update()
-                    .where(t.c.user_id == ctx.uid(), t.c.key == str(key))
+                    .where(t.c.user_id == ctx.uid(), t.c.key == key_str)
                     .values(logo=target.name, updated_at=time.time())
                 )
                 if result.rowcount == 0:
@@ -966,6 +980,7 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort temp cleanup; do not mask an earlier exception.
                     pass
         # Only discard the old extension after the database points to the installed file.
         for other in old_files:
@@ -975,7 +990,7 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
                 except OSError:
                     pass
         ctx.bump()
-        saved = get_own(key)
+        saved = get_own(key_str)
         if saved is None:
             raise NotFound(key)
         return saved
@@ -983,14 +998,15 @@ def set_logo(key: str, data: bytes) -> dict[str, Any]:
 
 def logo_file(key: str) -> tuple[Path, str] | None:
     """(path, media type) of this campaign's logo, or None. Raises NotFound for another person's key."""
-    row = _own_row(key)
+    key_str = str(key or "").strip().lower()
+    row = _own_row(key_str)
     if row is None:
         raise NotFound(key)
     name = str(row.logo or "")
-    if name not in {f"{key}.{ext}" for ext in LOGOS}:
+    if name not in {f"{key_str}.{ext}" for ext in LOGOS}:
         return None
-    path = _logo_folder(create=False) / name
-    if path.is_symlink() or not path.is_file():
+    path = _safe_child_path(_logo_folder(create=False), name)
+    if not path.is_file():
         return None
     return path, LOGOS[path.suffix.lstrip(".")]
 
@@ -1508,11 +1524,7 @@ def create_submission_from_upload(
         _logo_room(len(data), 0)
         folder = _submission_folder(camp_key, create=True)
         sub_id = f"sub_{secrets.token_hex(6)}"
-        target = (folder / f"{sub_id}{ext}").resolve(strict=False)
-        try:
-            target.relative_to(folder.resolve())
-        except ValueError as e:
-            raise ValueError("Invalid campaign submission file.") from e
+        target = _safe_child_path(folder, f"{sub_id}{ext}")
 
         temporary: list[Path] = []
         installed = False
@@ -1771,7 +1783,8 @@ def list_submissions(key: str) -> list[dict[str, Any]]:
 
 def delete_submission(key: str, sub_id: str) -> bool:
     """Delete one submission owned by the active user and remove its uploaded file if any."""
-    if not SUBMISSION_ID_RE.fullmatch(str(sub_id or "")):
+    sub_key = str(sub_id or "").strip().lower()
+    if not SUBMISSION_ID_RE.fullmatch(sub_key):
         return False
     with _write_lock:
         cleaned = str(key or "").strip().lower()
@@ -1782,7 +1795,7 @@ def delete_submission(key: str, sub_id: str) -> bool:
         with db.engine.begin() as c:
             row = c.execute(
                 sa.select(st).where(
-                    st.c.id == str(sub_id),
+                    st.c.id == sub_key,
                     st.c.user_id == ctx.uid(),
                     st.c.campaign_key == cleaned,
                 )
@@ -1792,20 +1805,22 @@ def delete_submission(key: str, sub_id: str) -> bool:
             file_name = str(row.file_name or "")
             c.execute(
                 st.delete().where(
-                    st.c.id == str(sub_id),
+                    st.c.id == sub_key,
                     st.c.user_id == ctx.uid(),
                     st.c.campaign_key == cleaned,
                 )
             )
             _sync_membership_status(c, cleaned, create=False)
         if file_name:
-            try:
-                folder = _submission_folder(cleaned, create=False)
-                path = folder / Path(file_name).name
-                if not path.is_symlink() and path.is_file():
-                    path.unlink(missing_ok=True)
-            except (OSError, ValueError):
-                pass
+            ext = Path(file_name).suffix.lower()
+            if ext in CLIP_EXTS:
+                try:
+                    folder = _submission_folder(cleaned, create=False)
+                    path = _safe_child_path(folder, f"{sub_key}{ext}")
+                    if path.is_file():
+                        path.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
         ctx.bump()
         return True
 
@@ -1835,7 +1850,8 @@ def update_submission(
     body: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Update posted URL, platform, views or creator status and recalculate earnings."""
-    if not SUBMISSION_ID_RE.fullmatch(str(sub_id or "")):
+    sub_key = str(sub_id or "").strip().lower()
+    if not SUBMISSION_ID_RE.fullmatch(sub_key):
         raise NotFound(sub_id)
     with _write_lock:
         cleaned = str(key or "").strip().lower()
@@ -1847,7 +1863,7 @@ def update_submission(
         with db.engine.begin() as c:
             existing = c.execute(
                 sa.select(st).where(
-                    st.c.id == str(sub_id),
+                    st.c.id == sub_key,
                     st.c.user_id == ctx.uid(),
                     st.c.campaign_key == camp_key,
                 )
@@ -1894,14 +1910,14 @@ def update_submission(
                 c.execute(
                     st.update()
                     .where(
-                        st.c.id == str(sub_id),
+                        st.c.id == sub_key,
                         st.c.user_id == ctx.uid(),
                         st.c.campaign_key == camp_key,
                     )
                     .values(**updates)
                 )
                 _sync_membership_status(c, camp_key, create=True)
-            row = c.execute(sa.select(st).where(st.c.id == str(sub_id))).first()
+            row = c.execute(sa.select(st).where(st.c.id == sub_key)).first()
         ctx.bump()
         if row is None:
             raise NotFound(sub_id)
@@ -1910,7 +1926,8 @@ def update_submission(
 
 def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     """Resolve an uploaded submission's video file for the active user."""
-    if not SUBMISSION_ID_RE.fullmatch(str(sub_id or "")):
+    sub_key = str(sub_id or "").strip().lower()
+    if not SUBMISSION_ID_RE.fullmatch(sub_key):
         raise NotFound(sub_id)
     cleaned = str(key or "").strip().lower()
     if _own_row(cleaned) is None:
@@ -1919,7 +1936,7 @@ def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     with db.engine.connect() as c:
         row = c.execute(
             sa.select(st.c.file_name).where(
-                st.c.id == str(sub_id),
+                st.c.id == sub_key,
                 st.c.user_id == ctx.uid(),
                 st.c.campaign_key == cleaned,
             )
@@ -1929,15 +1946,14 @@ def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     file_name = str(row.file_name or "")
     if not file_name:
         return None
-    folder = _submission_folder(cleaned, create=False)
-    path = (folder / Path(file_name).name).resolve(strict=False)
-    try:
-        path.relative_to(folder.resolve())
-    except ValueError as e:
-        raise NotFound(sub_id) from e
-    if path.is_symlink() or not path.is_file():
+    ext = Path(file_name).suffix.lower()
+    if ext not in CLIP_EXTS:
         return None
-    mime = CLIP_MIME.get(path.suffix.lower(), "video/mp4")
+    folder = _submission_folder(cleaned, create=False)
+    path = _safe_child_path(folder, f"{sub_key}{ext}")
+    if not path.is_file():
+        return None
+    mime = CLIP_MIME.get(ext, "video/mp4")
     return path, mime
 
 
