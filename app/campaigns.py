@@ -1556,7 +1556,6 @@ def create_submission_from_upload(
     meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate, probe, store and record a directly uploaded campaign clip."""
-    from . import jobs
 
     info_meta = meta or {}
     with _write_lock:
