@@ -12,9 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
-from app import templates
-
-from . import config, roman
+from . import config, roman, templates
 from .media import NO_WINDOW, run
 from .presentation import aspects
 
