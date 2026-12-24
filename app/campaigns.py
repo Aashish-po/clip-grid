@@ -828,8 +828,7 @@ def _campaign_files(key: str) -> list[Path]:
 def _submission_folder(key: str, create: bool = True) -> Path:
     key_str = _clean_own_key(key)
     base = _logo_folder(create=create)
-    camp_dir = _safe_child_path(base, key_str)
-    sub_dir = _safe_child_path(camp_dir, "submissions")
+    sub_dir = _safe_child_path(base, f"{key_str}/submissions")
     if create:
         sub_dir.mkdir(parents=True, exist_ok=True)
     return sub_dir
