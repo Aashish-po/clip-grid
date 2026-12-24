@@ -85,20 +85,16 @@ def test_generate_clips_vod_and_live_guardrails(page_client, monkeypatch):
     key = camp["key"]
 
     # Reject credentialed URL and unsupported host.
-    assert (
-        page_client.post(
-            f"/api/campaigns/{key}/generate-clips",
-            json={"source_url": "https://user:pw@www.youtube.com/watch?v=1"},
-        ).status_code
-        == 400
+    bad_cred = page_client.post(
+        f"/api/campaigns/{key}/generate-clips",
+        json={"source_url": "https://user:pw@www.youtube.com/watch?v=1"},
     )
-    assert (
-        page_client.post(
-            f"/api/campaigns/{key}/generate-clips",
-            json={"source_url": "https://evil.example.com/stream"},
-        ).status_code
-        == 400
+    assert bad_cred.status_code == 400
+    bad_host = page_client.post(
+        f"/api/campaigns/{key}/generate-clips",
+        json={"source_url": "https://evil.example.com/stream"},
     )
+    assert bad_host.status_code == 400
 
     # VOD generation by suggested source_id.
     vod_resp = page_client.post(

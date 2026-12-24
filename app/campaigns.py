@@ -35,7 +35,7 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from . import cache, config, creators, ctx, db, jobs, media, profiles
+from . import cache, config, creators, ctx, db, jobs, media
 
 SOURCE = "Content Rewards"
 SOURCE_KEY = "contentrewards"
@@ -135,6 +135,8 @@ def _page(url: str, fixture_name: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Only http and https URLs are permitted.")
     try:
+        from . import profiles
+
         r = httpx.get(
             url,
             headers={**profiles.UA, "Accept": "text/html"},
