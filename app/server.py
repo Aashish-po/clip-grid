@@ -329,6 +329,12 @@ class Gate:
                 and method == "POST"
             ):
                 cap = (config.MAX_LOGO_MB + 8) * 1024 * 1024
+            elif (
+                path.startswith("/api/campaigns/")
+                and path.endswith("/submissions")
+                and method == "POST"
+            ):
+                cap = (config.MAX_CLIP_MB + 8) * 1024 * 1024
             else:
                 cap = 256 * 1024
             try:
@@ -713,6 +719,7 @@ def status(request: Request) -> JSONResponse:
         "connect": {p: accounts.can_connect(p) for p in accounts.PLATFORM_NAMES},
         "max_upload_mb": config.MAX_UPLOAD_MB,
         "max_logo_mb": config.MAX_LOGO_MB,
+        "max_clip_mb": config.MAX_CLIP_MB,
         "features": {
             "discover": config.DISCOVER,
             "campaigns": config.CAMPAIGNS,

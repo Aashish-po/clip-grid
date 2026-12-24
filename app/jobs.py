@@ -405,6 +405,119 @@ DEFAULTS = {
 }  # lang: the language spoken
 
 
+_CAMPAIGN_PLATFORMS = frozenset(
+    {
+        "youtube",
+        "twitch",
+        "kick",
+        "vod",
+        "tiktok",
+        "instagram",
+        "x",
+        "twitter",
+        "facebook",
+        "rumble",
+        "vimeo",
+    }
+)
+
+
+def validate_source_url(value: Any) -> str:
+    """Validate an http/https media URL without credentials or control characters."""
+    from urllib.parse import urlsplit
+
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    try:
+        parsed = urlsplit(url)
+        valid = (
+            len(url) <= 500
+            and parsed.scheme.lower() in ("http", "https")
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and not any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in url)
+        )
+        _ = parsed.port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            "Give a valid http:// or https:// source link without login details."
+        )
+    return url
+
+
+def clean_campaign_options(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize opts['campaign'] while preserving attribution keys and validating guardrails."""
+    key = str(raw.get("key") or "").strip()
+    if not key:
+        raise ValueError("Campaign key is required.")
+    mode = str(raw.get("mode") or "vod").strip().lower()
+    if mode not in ("vod", "live"):
+        raise ValueError("Campaign generation mode must be 'vod' or 'live'.")
+    raw_url = raw.get("source_url")
+    source_url = validate_source_url(raw_url) if raw_url else ""
+    raw_platform = str(raw.get("source_platform") or "").strip().lower()
+    source_platform = raw_platform if raw_platform in _CAMPAIGN_PLATFORMS else None
+    raw_creator = str(raw.get("creator_id") or "").strip()
+    creator_id = raw_creator[:80] if raw_creator else None
+    auto_raw = raw.get("auto_submit")
+    if isinstance(auto_raw, dict):
+        auto_enabled = bool(auto_raw.get("enabled"))
+        try:
+            top_n_val = int(auto_raw.get("top_n") or 3)
+        except (TypeError, ValueError):
+            top_n_val = 3
+    else:
+        auto_enabled = bool(auto_raw)
+        top_n_val = 3
+    out: dict[str, Any] = {
+        "key": key,
+        "title": str(raw.get("title") or "")[:160],
+        "brand": str(raw.get("brand") or "")[:120],
+        "hashtags": list(raw.get("hashtags") or [])[:10],
+        "source_url": source_url or None,
+        "source_platform": source_platform,
+        "mode": mode,
+        "creator_id": creator_id,
+        "auto_submit": {
+            "enabled": auto_enabled,
+            "top_n": max(1, min(top_n_val, 10)),
+            "min_status": "done",
+        },
+    }
+    if mode == "live":
+        try:
+            cap_val = int(raw.get("max_live_seconds") or 300)
+        except (TypeError, ValueError) as e:
+            raise ValueError("max_live_seconds must be a whole number.") from e
+        out["max_live_seconds"] = max(30, min(cap_val, 14400))
+    return out
+
+
+def _auto_submit_campaign_clips(job: dict[str, Any]) -> None:
+    """Attach finished top clips to the job's campaign without ever failing the render job."""
+    options = job.get("options")
+    campaign = options.get("campaign") if isinstance(options, dict) else None
+    if not isinstance(campaign, dict) or not campaign.get("key"):
+        return
+    auto = campaign.get("auto_submit")
+    if not isinstance(auto, dict) or not auto.get("enabled"):
+        return
+    try:
+        from . import campaigns
+
+        campaigns.auto_submit_job_clips(job)
+    except Exception as exc:  # noqa: BLE001 - submission/quota errors must not fail a finished render
+        logger.warning(
+            "Campaign auto-submit failed for job %s: %s",
+            job.get("id"),
+            exc,
+        )
+
+
 LIMITS = {
     "max_clips": (1, 20),
     "min_len": (5, 120),
@@ -814,7 +927,10 @@ def create(
         if not options.get("look")
         else templates.clean_look(options["look"])
     )
-    if c and str(c.get("campaign_use") or "") in c.get("campaign_keys", []):
+    raw_campaign = options.get("campaign") if isinstance(options, dict) else None
+    if isinstance(raw_campaign, dict) and raw_campaign.get("key"):
+        opts["campaign"] = clean_campaign_options(raw_campaign)
+    elif c and str(c.get("campaign_use") or "") in c.get("campaign_keys", []):
         from . import campaigns
 
         campaign = campaigns.get_own(str(c["campaign_use"]))
@@ -825,6 +941,18 @@ def create(
                 "brand": campaign["brand"],
                 "hashtags": campaign["hashtags"],
             }
+    camp_opt = opts.get("campaign")
+    if isinstance(camp_opt, dict):
+        if camp_opt.get("mode") == "live":
+            kind = "live"
+            cap_sec = int(camp_opt.get("max_live_seconds") or 300)
+            source = {
+                **source,
+                "is_live": True,
+                "live_window_sec": max(30, min(cap_sec, 14400)),
+            }
+        elif camp_opt.get("source_url") and source.get("type") == "url":
+            validate_source_url(source.get("url"))
     if opts["min_len"] >= opts["max_len"]:
         opts["min_len"] = max(5, opts["max_len"] - 5)
     job = {
@@ -2276,6 +2404,7 @@ def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
     stage = "Done" if clips else "Done, but nothing clip-worthy was found"
     _set(job, status="done", stage=stage, progress=1.0, took=round(time.time() - t0))
     tidy_source(job)
+    _auto_submit_campaign_clips(job)
     try:
         from . import notices
 

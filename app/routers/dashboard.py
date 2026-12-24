@@ -126,8 +126,18 @@ def _quota() -> None:
 
 
 @router.get("/api/jobs")
-def list_jobs() -> list[Any]:
-    return [jobs.public(j) for j in jobs.list_jobs()]
+def list_jobs(
+    status: str | None = None,
+    limit: int | None = None,
+) -> list[Any]:
+    rows = jobs.list_jobs()
+    if status:
+        wanted = status.strip().lower()
+        rows = [j for j in rows if str(j.get("status") or "").lower() == wanted]
+    if limit is not None:
+        capped = max(1, min(limit, 200))
+        rows = rows[:capped]
+    return [jobs.public(j) for j in rows]
 
 
 @router.post("/api/jobs")
