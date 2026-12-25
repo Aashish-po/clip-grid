@@ -876,8 +876,9 @@ def own_delete(key: str) -> bool:
         for path in files:
             try:
                 path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                # Best-effort cleanup: keep deletion successful, but do not hide filesystem failures.
+                print(f"campaign cleanup warning: failed to remove {path}: {exc}")
         if camp_dir is not None and camp_dir.is_dir() and not camp_dir.is_symlink():
             shutil.rmtree(camp_dir, ignore_errors=True)
         ctx.bump()
