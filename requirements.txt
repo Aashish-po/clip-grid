@@ -10,7 +10,7 @@ psycopg==3.3.10
 psycopg-binary==3.3.10
 pydantic==2.14.3
 pyjwt==2.15.1
-python-multipart==0.0.32
+python-multipart==0.0.37
 sherpa-onnx==2.0.1
 soundfile==0.14.0
 SQLAlchemy==2.1.9
