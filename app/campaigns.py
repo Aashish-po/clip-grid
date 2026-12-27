@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlparse, urlsplit
 
 import httpx
@@ -88,6 +88,20 @@ SUBMISSION_PLATFORMS = frozenset(
 )
 SUBMISSION_ID_RE = re.compile(r"^sub_[0-9a-f]{8,24}$")
 SOURCE_ID_RE = re.compile(r"[^A-Za-z0-9_\-]")
+CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9_\-@.]{2,80}$")
+LEDGER_STATUSES = frozenset({"pending", "approved", "paid"})
+STREAMS_TTL = 300  # 5 minutes, deduplicated globally by (platform, channel_id)
+_YT_CHANNEL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?youtube\.com/(?:channel/(UC[A-Za-z0-9_\-]{10,40})|@([A-Za-z0-9_.\-]{2,40}))",
+    re.IGNORECASE,
+)
+_TWITCH_LOGIN_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?twitch\.tv/([A-Za-z0-9_]{2,30})(?=[/?#\s.,;:!?)]|$)",
+    re.IGNORECASE,
+)
+_TWITCH_RESERVED = frozenset(
+    {"videos", "directory", "settings", "subscriptions", "downloads", "turbo", "p"}
+)
 _BIDI = dict.fromkeys(
     map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"),
     None,
@@ -400,6 +414,91 @@ def _suggested_sources(value: Any, *, strict: bool = False) -> list[dict[str, An
     return out
 
 
+def _allowed_channels(
+    value: Any, *, brief: str = "", suggested: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """Normalize allowed creator channels (YouTube channel IDs / handles and Twitch logins)."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value) if value.strip() else []
+        except ValueError:
+            parsed = [
+                part.strip() for part in re.split(r"[\n,;]+", value) if part.strip()
+            ]
+        value = parsed
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(platform: str, channel_id: str, label: str = "") -> None:
+        plat = str(platform or "").strip().lower()
+        if plat not in ("youtube", "twitch"):
+            return
+        cid = str(channel_id or "").strip()
+        if plat == "twitch":
+            cid = cid.lstrip("@").lower()
+            if cid in _TWITCH_RESERVED or not CHANNEL_ID_RE.fullmatch(cid):
+                return
+        else:
+            if not CHANNEL_ID_RE.fullmatch(cid):
+                return
+        key = (plat, cid.lower())
+        if key in seen or len(out) >= 24:
+            return
+        seen.add(key)
+        out.append(
+            {
+                "platform": plat,
+                "id": cid,
+                "label": _text(label or cid, 80),
+            }
+        )
+
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, Mapping):
+                plat = str(item.get("platform") or "").strip().lower()
+                cid = str(
+                    item.get("id") or item.get("channel_id") or item.get("login") or ""
+                ).strip()
+                if not plat and cid:
+                    if cid.startswith(("UC", "@")):
+                        plat = "youtube"
+                    else:
+                        plat = "twitch"
+                _add(plat, cid, str(item.get("label") or item.get("name") or ""))
+            elif isinstance(item, str):
+                text = item.strip()
+                if not text:
+                    continue
+                if ":" in text and not text.startswith(("http://", "https://")):
+                    plat, _, rest = text.partition(":")
+                    _add(plat, rest)
+                    continue
+                yt_m = _YT_CHANNEL_RE.search(text)
+                if yt_m:
+                    _add("youtube", yt_m.group(1) or f"@{yt_m.group(2)}")
+                    continue
+                tw_m = _TWITCH_LOGIN_RE.search(text)
+                if tw_m:
+                    _add("twitch", tw_m.group(1))
+                    continue
+                if text.startswith(("UC", "@")):
+                    _add("youtube", text)
+                else:
+                    _add("twitch", text)
+
+    # Also extract channels referenced in brief text or suggested_sources when not explicitly provided.
+    if not out and (brief or suggested):
+        corpus = brief or ""
+        if suggested:
+            corpus += "\n" + "\n".join(str(s.get("url") or "") for s in suggested)
+        for m in _YT_CHANNEL_RE.finditer(corpus):
+            _add("youtube", m.group(1) or f"@{m.group(2)}")
+        for m in _TWITCH_LOGIN_RE.finditer(corpus):
+            _add("twitch", m.group(1))
+    return out
+
+
 def _platforms(names: Any) -> list[str]:
     out: list[str] = []
     for name in names if isinstance(names, (list, tuple)) else []:
@@ -422,16 +521,36 @@ def _epoch(value: Any) -> int:
         return 0
 
 
-def public_key(value: Any) -> str:
+EXT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{3,63}$")
+
+
+def _ext_id(value: Any, slug: str) -> str:
+    """A provider's own campaign id. Content Rewards ids stay hex-shaped for compatibility."""
     text = str(value or "").strip().lower()
+    if slug == SOURCE_KEY:
+        return text if PUBLIC_KEY_RE.fullmatch(text) else ""
+    return text if EXT_ID_RE.fullmatch(text) else ""
+
+
+def public_key(value: Any) -> str:
+    """A public campaign key: a Content Rewards id, or `<provider>:<ext_id>` for later networks."""
+    text = str(value or "").strip().lower()
+    if ":" in text:
+        slug, _, rest = text.partition(":")
+        return text if slug in PROVIDERS and _ext_id(rest, slug) else ""
     return text if PUBLIC_KEY_RE.fullmatch(text) else ""
 
 
-def normalise_public(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    """One campaign from the public page, in the shared shape."""
-    cid = public_key(raw.get("id"))
-    if not cid:
+def normalise_public(
+    raw: Mapping[str, Any], slug: str = SOURCE_KEY
+) -> dict[str, Any] | None:
+    """One campaign from a public provider, in the shared shape."""
+    ext = _ext_id(raw.get("id"), slug)
+    if not ext:
         return None
+    # Content Rewards keys stay bare ids so existing saved campaigns keep matching; later
+    # networks namespace as `<provider>:<ext_id>` so two feeds can never collide.
+    cid = ext if slug == SOURCE_KEY else f"{slug}:{ext}"
     group_value = raw.get("group")
     group: Mapping[str, Any] = group_value if isinstance(group_value, Mapping) else {}
     kind = str(raw.get("type") or "").lower()
@@ -445,7 +564,7 @@ def normalise_public(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     logo = str(raw.get("avatar") or "")
     return {
         "key": cid,
-        "source": SOURCE_KEY,
+        "source": slug,
         "id": cid,
         "title": _text(raw.get("title") or group.get("name"), 160)
         or "Untitled campaign",
@@ -456,6 +575,7 @@ def normalise_public(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         "about": _text(raw.get("description"), 600),
         "brief": "",
         "rate": round(rate, 2),
+        "cpm_cents": round(rate * 100),
         "pool": pool,
         "budget": round(budget, 2),
         "spent": round(spent, 2),
@@ -467,12 +587,20 @@ def normalise_public(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         "launched": _epoch(raw.get("launchedAtMs")),
         "thumb": _image(thumb, 640),
         "logo": _image(logo, 160),
-        "url": f"https://contentrewards.com/c/campaigns/{cid}",
+        "url": _url(PROVIDER_URLS.get(slug, "").format(ext=ext))
+        or f"https://contentrewards.com/c/campaigns/{ext}",
         "mine": False,
         "ready": True,
         "hashtags": [],
         "suggested_sources": _suggested_sources(
             raw.get("suggested_sources") or raw.get("suggestedSources")
+        ),
+        "allowed_channels": _allowed_channels(
+            raw.get("allowed_channels") or raw.get("allowedChannels"),
+            brief=str(raw.get("description") or ""),
+            suggested=_suggested_sources(
+                raw.get("suggested_sources") or raw.get("suggestedSources")
+            ),
         ),
         "color": 0,
         "imported_id": "",
@@ -485,23 +613,245 @@ def _image(url: str, width: int) -> str:
     return discover.image_url(url, width)
 
 
-def _public_list() -> list[dict[str, Any]]:
-    rows = [
-        row
-        for row in (
-            normalise_public(raw)
-            for raw in _campaign_array(_page(PAGE, "campaigns.html"))
+class CampaignProvider(Protocol):
+    """A public campaign network normalized into the shared `Campaign` shape (see `normalise_public`)."""
+
+    slug: str
+
+    def fetch_discover(self) -> list[dict[str, Any]]: ...
+
+    def fetch_detail(self, ext_id: str) -> dict[str, Any]: ...
+
+
+class ContentRewardsProvider:
+    """Content Rewards' public Next.js campaign pages, parsed as they render today."""
+
+    slug = SOURCE_KEY
+
+    def fetch_discover(self) -> list[dict[str, Any]]:
+        rows = [
+            row
+            for row in (
+                normalise_public(raw)
+                for raw in _campaign_array(_page(PAGE, "campaigns.html"))
+            )
+            if row is not None
+        ]
+        if not rows:
+            raise Unavailable(CAMPAIGNS_DOWN)
+        return rows
+
+    def fetch_detail(self, ext_id: str) -> dict[str, Any]:
+        return _public_detail(ext_id)
+
+
+class WhopProvider:
+    """Whop's public discover and campaign detail JSON endpoints. Reuses `normalise_public` so
+    only the transport and detail field mapping differ from Content Rewards."""
+
+    slug = "whop"
+    url = "https://whop.com/api/discover/campaigns"
+    detail_url = "https://whop.com/api/discover/campaigns/{ext}"
+    max_bytes = 2_000_000
+
+    def _get_json(self, url: str) -> Any:
+        try:
+            from . import profiles
+
+            response = httpx.get(
+                url,
+                headers={**profiles.UA, "Accept": "application/json"},
+                timeout=20,
+                follow_redirects=True,
+            )
+            if response.status_code == 404:
+                raise NotFound(url)
+            if response.status_code >= 400:
+                raise Unavailable(CAMPAIGNS_DOWN)
+            raw = response.content[: self.max_bytes + 1]
+            if not isinstance(raw, bytes) or len(raw) > self.max_bytes:
+                raise ValueError("Invalid Whop response size")
+            return json.loads(raw.decode("utf-8", "replace"))
+        except NotFound:
+            raise
+        except (httpx.HTTPError, OSError, ValueError) as e:
+            raise Unavailable(CAMPAIGNS_DOWN) from e
+
+    def fetch_discover(self) -> list[dict[str, Any]]:
+        fixture = _fixture_text("whop.json")
+        if fixture is not None:
+            try:
+                payload = json.loads(fixture)
+            except ValueError as e:
+                raise Unavailable(CAMPAIGNS_DOWN) from e
+        else:
+            payload = self._get_json(self.url)
+        raw_rows = payload.get("campaigns") if isinstance(payload, dict) else payload
+        rows = [
+            row
+            for row in (normalise_public(raw, self.slug) for raw in (raw_rows or []))
+            if row is not None
+        ]
+        if not rows:
+            raise Unavailable(CAMPAIGNS_DOWN)
+        return rows
+
+    def fetch_detail(self, ext_id: str) -> dict[str, Any]:
+        ext = _ext_id(ext_id, self.slug)
+        if not ext:
+            raise NotFound(ext_id)
+        fixture = _fixture_text("whop_detail.json")
+        data: Mapping[str, Any] | None = None
+        if fixture is not None:
+            try:
+                payload = json.loads(fixture)
+            except ValueError as e:
+                raise Unavailable(CAMPAIGNS_DOWN) from e
+            if isinstance(payload, Mapping):
+                if isinstance(payload.get("campaigns"), Mapping):
+                    cand = payload["campaigns"].get(ext)
+                    data = cand if isinstance(cand, Mapping) else None
+                elif isinstance(payload.get("campaign"), Mapping):
+                    cand = payload["campaign"]
+                    data = cand if _ext_id(cand.get("id"), self.slug) == ext else None
+                elif _ext_id(payload.get("id"), self.slug) == ext:
+                    data = payload
+            elif isinstance(payload, list):
+                for item in payload:
+                    if (
+                        isinstance(item, Mapping)
+                        and _ext_id(item.get("id"), self.slug) == ext
+                    ):
+                        data = item
+                        break
+        else:
+            try:
+                payload = self._get_json(self.detail_url.format(ext=ext))
+            except NotFound as e:
+                raise NotFound(ext_id) from e
+            if isinstance(payload, Mapping):
+                nested = payload.get("campaign") or payload.get("data")
+                cand = nested if isinstance(nested, Mapping) else payload
+                data = cand if _ext_id(cand.get("id"), self.slug) == ext else None
+
+        if data is None:
+            raise NotFound(ext_id)
+        base = normalise_public(data, self.slug)
+        if base is None:
+            raise NotFound(ext_id)
+
+        raw_pay = data.get("pay") or data.get("payoutModel")
+        pay: list[dict[str, Any]] = []
+        for item in raw_pay if isinstance(raw_pay, list) else []:
+            if not isinstance(item, Mapping):
+                continue
+            platform = _platforms([item.get("platform")])
+            # Support both dollar amounts (`rate`) and cents (`rateCents`).
+            item_rate = (
+                _num(item.get("rate"))
+                if item.get("rate") is not None
+                else round(_num(item.get("rateCents")) / 100, 2)
+            )
+            min_pay = (
+                _num(item.get("min_payout"))
+                if item.get("min_payout") is not None
+                else round(_num(item.get("minPayout")) / 100, 2)
+            )
+            max_pay = (
+                _num(item.get("max_payout"))
+                if item.get("max_payout") is not None
+                else round(_num(item.get("maxPayout")) / 100, 2)
+            )
+            pay.append(
+                {
+                    "platform": platform[0] if platform else "Any",
+                    "rate": round(item_rate, 2),
+                    "min_payout": round(min_pay, 2),
+                    "max_payout": round(max_pay, 2),
+                }
+            )
+
+        raw_tags = data.get("hashtags")
+        tags = (
+            [f"#{tag}" for tag in _hashtags(raw_tags).split()][:10]
+            if raw_tags
+            else base["hashtags"]
         )
-        if row is not None
-    ]
-    if not rows:
+        brief_src = data.get("brief") or data.get("description") or ""
+        try:
+            detail_link = _url(data.get("url"))
+        except ValueError:
+            detail_link = ""
+
+        rate = round(max([p["rate"] for p in pay], default=base["rate"]), 2)
+        base.update(
+            rate=rate,
+            cpm_cents=round(rate * 100),
+            brief=_multiline(brief_src, 5000),
+            about=_text(data.get("description") or brief_src, 600),
+            pay=pay,
+            hashtags=tags,
+            allowed_channels=base["allowed_channels"]
+            or _allowed_channels(
+                data.get("allowed_channels") or data.get("allowedChannels"),
+                brief=str(brief_src),
+                suggested=base["suggested_sources"],
+            ),
+            platforms=base["platforms"] or [p["platform"] for p in pay],
+            url=detail_link or PROVIDER_URLS[self.slug].format(ext=ext),
+        )
+        return base
+
+
+# Registration order is display order. A new network drops in here without touching caching, the
+# listing merge, or the routes: only a `fetch_discover`/`fetch_detail` pair against the shared shape.
+PROVIDERS: dict[str, CampaignProvider] = {
+    SOURCE_KEY: ContentRewardsProvider(),
+    "whop": WhopProvider(),
+}
+SOURCE_LABELS = {SOURCE_KEY: SOURCE, "whop": "Whop"}
+PROVIDER_URLS = {
+    SOURCE_KEY: "https://contentrewards.com/c/campaigns/{ext}",
+    "whop": "https://whop.com/discover/campaigns/{ext}",
+}
+
+
+def provider_label(slug: str) -> str:
+    return SOURCE_LABELS.get(slug, slug)
+
+
+def _source_list(slug: str) -> list[dict[str, Any]]:
+    return cache.shared(
+        f"campaigns:pub:{slug}", KEEP_FOR, PROVIDERS[slug].fetch_discover
+    )
+
+
+def _listing_with_sources() -> tuple[list[dict[str, Any]], dict[str, bool]]:
+    out: list[dict[str, Any]] = []
+    sources: dict[str, bool] = {}
+    for slug in PROVIDERS:
+        try:
+            out.extend(_source_list(slug))
+            sources[slug] = True
+        except Unavailable:
+            sources[slug] = False
+    return out, sources
+
+
+def listing() -> list[dict[str, Any]]:
+    """Every provider's catalogue, each cached independently so one outage degrades only that source.
+
+    Raises `Unavailable` only when nothing could be loaded; a partial success returns what it has.
+    """
+    rows, sources = _listing_with_sources()
+    if not any(sources.values()):
         raise Unavailable(CAMPAIGNS_DOWN)
     return rows
 
 
-def listing() -> list[dict[str, Any]]:
-    """The public catalogue, cached half an hour for the whole server (stale served through an outage)."""
-    return cache.shared("campaigns:v1", KEEP_FOR, _public_list)
+def sources_status() -> dict[str, bool]:
+    """Which providers answered on the last listing pass (for the `"sources"` field on the payload)."""
+    return _listing_with_sources()[1]
 
 
 def _public_detail(cid: str) -> dict[str, Any]:
@@ -568,12 +918,19 @@ def _public_detail(cid: str) -> dict[str, Any]:
     return base
 
 
-def detail(cid: str) -> dict[str, Any]:
-    """One public campaign with its full brief and per-platform pay."""
+def detail(cid: str, slug: str = SOURCE_KEY) -> dict[str, Any]:
+    """One public campaign with its full brief and per-platform pay, routed by `<slug>:<id>` key."""
     key = public_key(cid)
     if not key:
         raise NotFound(cid)
-    return cache.shared(f"campaign:{key}", KEEP_FOR, lambda: _public_detail(key))
+    if ":" in key:
+        slug, _, key = key.partition(":")
+    provider = PROVIDERS.get(slug)
+    if provider is None:
+        raise NotFound(cid)
+    return cache.shared(
+        f"campaign:{slug}:{key}", KEEP_FOR, lambda: provider.fetch_detail(key)
+    )
 
 
 # ------------------------------------------------------------------ own campaigns
@@ -605,6 +962,7 @@ def _row_to_campaign(row: Any) -> dict[str, Any]:
         "about": _text(row.brief, 600),
         "brief": _multiline(row.brief, 5000),
         "rate": rate,
+        "cpm_cents": round(rate * 100),
         "pool": False,
         "budget": budget,
         "spent": 0.0,
@@ -622,6 +980,11 @@ def _row_to_campaign(row: Any) -> dict[str, Any]:
         "hashtags": hashtags,
         "suggested_sources": _suggested_sources(
             getattr(row, "suggested_sources", "[]")
+        ),
+        "allowed_channels": _allowed_channels(
+            getattr(row, "allowed_channels", "[]"),
+            brief=str(row.brief or ""),
+            suggested=_suggested_sources(getattr(row, "suggested_sources", "[]")),
         ),
         "color": max(0, min(5, int(_num(row.color)))),
         "imported_id": str(row.imported_id or ""),
@@ -701,6 +1064,10 @@ def _fields(
         values["suggested_sources"] = json.dumps(
             _suggested_sources(data.get("suggested_sources"), strict=True)
         )
+    if "allowed_channels" in data:
+        values["allowed_channels"] = json.dumps(
+            _allowed_channels(data.get("allowed_channels"))
+        )
     if "color" in data:
         values["color"] = int(_input_number(data.get("color"), "Color", 5.0))
     if "ready" in data:
@@ -715,6 +1082,7 @@ def _fields(
         values.setdefault("brief", "")
         values.setdefault("hashtags", "")
         values.setdefault("suggested_sources", "[]")
+        values.setdefault("allowed_channels", "[]")
         values.setdefault("color", 0)
         values.setdefault("ready", False)
         values.setdefault("logo", "")
@@ -860,6 +1228,7 @@ def own_delete(key: str) -> bool:
         t = db.campaigns
         st = db.campaign_submissions
         mt = db.campaign_memberships
+        lt = db.campaign_ledger
         with db.engine.begin() as c:
             c.execute(
                 st.delete().where(
@@ -869,6 +1238,11 @@ def own_delete(key: str) -> bool:
             c.execute(
                 mt.delete().where(
                     mt.c.user_id == ctx.uid(), mt.c.campaign_key == key_str
+                )
+            )
+            c.execute(
+                lt.delete().where(
+                    lt.c.user_id == ctx.uid(), lt.c.campaign_key == key_str
                 )
             )
             c.execute(t.delete().where(t.c.user_id == ctx.uid(), t.c.key == key_str))
@@ -1747,40 +2121,353 @@ def create_submission_from_job(
         return _submission_to_dict(row)
 
 
+def _parse_twitch_duration(raw: str) -> int:
+    total = 0
+    for amount, unit in re.findall(r"(\d+)([hms])", raw.lower()):
+        n = int(amount)
+        if unit == "h":
+            total += n * 3600
+        elif unit == "m":
+            total += n * 60
+        else:
+            total += n
+    return total
+
+
+def _fetch_channel_streams(platform: str, channel_id: str) -> list[dict[str, Any]]:
+    """Fetch live streams and recent VODs for a single approved channel.
+
+    Uses offline fixtures when `config.FIXTURES` is set, otherwise YouTube Data API /
+    Twitch Helix when credentials are configured. Safe to cache globally via `cache.shared()`.
+    """
+    plat = platform.lower().strip()
+    cid = channel_id.strip()
+
+    fixture = _fixture_text("campaign_streams.json")
+    if fixture is not None:
+        try:
+            payload = json.loads(fixture)
+        except ValueError:
+            return []
+        channels = payload.get("channels") if isinstance(payload, Mapping) else {}
+        if isinstance(channels, Mapping):
+            rows = (
+                channels.get(f"{plat}:{cid.lower()}")
+                or channels.get(f"{plat}:{cid}")
+                or channels.get(cid)
+            )
+            if isinstance(rows, list):
+                return [dict(r) for r in rows if isinstance(r, Mapping)]
+        items = payload.get("streams") if isinstance(payload, Mapping) else None
+        if isinstance(items, list):
+            return [
+                dict(r)
+                for r in items
+                if isinstance(r, Mapping)
+                and str(r.get("platform") or "").lower() == plat
+                and str(r.get("channel_id") or "").lower() == cid.lower()
+            ]
+        return []
+
+    if plat == "youtube" and config.YOUTUBE_API_KEY:
+        try:
+            params: dict[str, str] = {
+                "part": "snippet",
+                "type": "video",
+                "maxResults": "6",
+                "order": "date",
+                "key": config.YOUTUBE_API_KEY,
+            }
+            if cid.startswith("UC"):
+                params["channelId"] = cid
+            else:
+                params["q"] = cid.lstrip("@")
+            resp = httpx.get(
+                "https://www.googleapis.com/youtube/v3/search",
+                params=params,
+                timeout=12,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                out: list[dict[str, Any]] = []
+                for item in data.get("items") or []:
+                    vid = str(((item.get("id") or {}).get("videoId")) or "").strip()
+                    snip = item.get("snippet") or {}
+                    if not vid:
+                        continue
+                    live = str(snip.get("liveBroadcastContent") or "") == "live"
+                    thumb = str(
+                        (
+                            ((snip.get("thumbnails") or {}).get("medium") or {}).get(
+                                "url"
+                            )
+                        )
+                        or ""
+                    )
+                    out.append(
+                        {
+                            "id": f"yt:{vid}",
+                            "platform": "youtube",
+                            "channel_id": cid,
+                            "channel_name": _text(snip.get("channelTitle") or cid, 80),
+                            "title": _text(snip.get("title") or vid, 160),
+                            "url": f"https://www.youtube.com/watch?v={vid}",
+                            "thumb": _image(thumb, 320),
+                            "is_live": live,
+                            "viewers": 0,
+                            "duration_sec": 0,
+                            "published_at": str(snip.get("publishedAt") or ""),
+                        }
+                    )
+                return out
+        except (httpx.HTTPError, OSError, ValueError):
+            return []
+
+    if plat == "twitch" and config.TWITCH_CLIENT_ID and config.TWITCH_CLIENT_SECRET:
+        try:
+            token = cache.shared(
+                "twitch:app_token",
+                3600,
+                lambda: (
+                    httpx.post(
+                        "https://id.twitch.tv/oauth2/token",
+                        data={
+                            "client_id": config.TWITCH_CLIENT_ID,
+                            "client_secret": config.TWITCH_CLIENT_SECRET,
+                            "grant_type": "client_credentials",
+                        },
+                        timeout=10,
+                    )
+                    .json()
+                    .get("access_token", "")
+                ),
+                stale_ok=False,
+            )
+            if token:
+                headers = {
+                    "Client-Id": config.TWITCH_CLIENT_ID,
+                    "Authorization": f"Bearer {token}",
+                }
+                out = []
+                s_resp = httpx.get(
+                    "https://api.twitch.tv/helix/streams",
+                    params={"user_login": cid.lower()},
+                    headers=headers,
+                    timeout=10,
+                )
+                if s_resp.status_code == 200:
+                    for item in s_resp.json().get("data") or []:
+                        thumb = (
+                            str(item.get("thumbnail_url") or "")
+                            .replace("{width}", "440")
+                            .replace("{height}", "248")
+                        )
+                        out.append(
+                            {
+                                "id": f"tw_live:{item.get('id') or cid}",
+                                "platform": "twitch",
+                                "channel_id": cid.lower(),
+                                "channel_name": _text(item.get("user_name") or cid, 80),
+                                "title": _text(item.get("title") or cid, 160),
+                                "url": f"https://www.twitch.tv/{cid.lower()}",
+                                "thumb": _image(thumb, 320),
+                                "is_live": True,
+                                "viewers": int(_num(item.get("viewer_count"))),
+                                "duration_sec": 0,
+                                "published_at": str(item.get("started_at") or ""),
+                            }
+                        )
+                u_resp = httpx.get(
+                    "https://api.twitch.tv/helix/users",
+                    params={"login": cid.lower()},
+                    headers=headers,
+                    timeout=10,
+                )
+                users = (
+                    (u_resp.json().get("data") or [])
+                    if u_resp.status_code == 200
+                    else []
+                )
+                if users:
+                    uid = str(users[0].get("id") or "")
+                    v_resp = httpx.get(
+                        "https://api.twitch.tv/helix/videos",
+                        params={"user_id": uid, "type": "archive", "first": "4"},
+                        headers=headers,
+                        timeout=10,
+                    )
+                    if v_resp.status_code == 200:
+                        for item in v_resp.json().get("data") or []:
+                            thumb = (
+                                str(item.get("thumbnail_url") or "")
+                                .replace("%{width}", "440")
+                                .replace("%{height}", "248")
+                            )
+                            out.append(
+                                {
+                                    "id": f"tw_vod:{item.get('id')}",
+                                    "platform": "twitch",
+                                    "channel_id": cid.lower(),
+                                    "channel_name": _text(
+                                        item.get("user_name") or cid, 80
+                                    ),
+                                    "title": _text(item.get("title") or cid, 160),
+                                    "url": str(
+                                        item.get("url")
+                                        or f"https://www.twitch.tv/videos/{item.get('id')}"
+                                    ),
+                                    "thumb": _image(thumb, 320),
+                                    "is_live": False,
+                                    "viewers": int(_num(item.get("view_count"))),
+                                    "duration_sec": _parse_twitch_duration(
+                                        str(item.get("duration") or "")
+                                    ),
+                                    "published_at": str(item.get("published_at") or ""),
+                                }
+                            )
+                return out
+        except (httpx.HTTPError, OSError, ValueError):
+            return []
+
+    return []
+
+
+def get_campaign_streams(key: str) -> dict[str, Any]:
+    """Fetch curated active live streams and recent VODs for a campaign's allowed channels.
+
+    Deduplicates channel lookups globally in `cache.shared()` by `(platform, channel_id)`
+    with a 5-minute TTL so concurrent users and overlapping campaigns share one upstream fetch.
+    """
+    camp = detail_for_user(key)
+    channels: list[dict[str, Any]] = list(camp.get("allowed_channels") or [])
+    streams: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    notes: list[str] = []
+
+    for ch in channels:
+        plat = str(ch.get("platform") or "").lower()
+        cid = str(ch.get("id") or "").strip()
+        if plat not in ("youtube", "twitch") or not cid:
+            continue
+        cache_key = f"channel_streams:{plat}:{cid.lower()}"
+
+        def _load(p: str = plat, c: str = cid) -> list[dict[str, Any]]:
+            return _fetch_channel_streams(p, c)
+
+        try:
+            items = cache.shared(cache_key, STREAMS_TTL, _load)
+        except (Unavailable, httpx.HTTPError, OSError, ValueError):
+            items = []
+            notes.append(f"Could not refresh {plat} channel {cid}.")
+        for item in items:
+            sid = str(item.get("id") or item.get("url") or "")
+            if not sid or sid in seen_ids:
+                continue
+            seen_ids.add(sid)
+            streams.append(item)
+
+    for src in camp.get("suggested_sources") or []:
+        url = str(src.get("url") or "")
+        if not url or url in seen_ids or any(s.get("url") == url for s in streams):
+            continue
+        seen_ids.add(url)
+        streams.append(
+            {
+                "id": str(src.get("id") or url),
+                "platform": str(src.get("platform") or "vod"),
+                "channel_id": "",
+                "channel_name": str(camp.get("brand") or ""),
+                "title": _text(src.get("label") or url, 160),
+                "url": url,
+                "thumb": "",
+                "is_live": str(src.get("kind") or "") == "live",
+                "viewers": 0,
+                "duration_sec": 0,
+                "published_at": "",
+            }
+        )
+
+    streams.sort(
+        key=lambda s: (0 if s.get("is_live") else 1, -int(_num(s.get("viewers"))))
+    )
+    return {
+        "campaign_key": str(camp.get("key") or key),
+        "channels": channels,
+        "streams": streams[:30],
+        "notes": notes,
+    }
+
+
 def auto_submit_job_clips(job: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Attach the top finished clips from a completed job to its configured campaign."""
+    """Attach the top finished clips from a completed job to its configured campaign.
+
+    Validates minimum duration, audio presence (when known), and respects
+    `review_before_submit` (default True), placing clips in `"ready"` ("Ready to Post").
+    """
     options = job.get("options")
     camp = options.get("campaign") if isinstance(options, Mapping) else None
     if not isinstance(camp, Mapping):
         return []
     camp_key = str(camp.get("key") or "").strip()
     auto = camp.get("auto_submit")
-    if not camp_key or not isinstance(auto, Mapping) or not auto.get("enabled"):
+    if isinstance(auto, bool):
+        auto_enabled = auto
+        auto_cfg: Mapping[str, Any] = {}
+    elif isinstance(auto, Mapping):
+        auto_enabled = bool(auto.get("enabled"))
+        auto_cfg = auto
+    else:
         return []
-    top_n = max(1, min(int(auto.get("top_n") or 3), 10))
-    eligible = [
-        c
-        for c in (job.get("clips") or [])
-        if isinstance(c, Mapping)
-        and str(c.get("status") or "") == "done"
-        and not c.get("rejected")
-        and c.get("id")
+    if not camp_key or not auto_enabled:
+        return []
+
+    top_n = max(1, min(int(auto_cfg.get("top_n") or 3), 10))
+    min_duration = max(0.0, _num(auto_cfg.get("min_duration_sec"), 0.0))
+    require_audio = bool(auto_cfg.get("require_audio", True))
+    review_before = bool(auto_cfg.get("review_before_submit", True))
+    raw_targets = camp.get("target_platforms") or auto_cfg.get("target_platforms") or []
+    target_platforms = [
+        str(p).strip().lower()
+        for p in (raw_targets if isinstance(raw_targets, (list, tuple)) else [])
+        if str(p).strip().lower() in SUBMISSION_PLATFORMS
     ]
+    default_platform = target_platforms[0] if target_platforms else None
+
+    eligible: list[Mapping[str, Any]] = []
+    for c in job.get("clips") or []:
+        if not isinstance(c, Mapping):
+            continue
+        if str(c.get("status") or "") != "done" or c.get("rejected") or not c.get("id"):
+            continue
+        dur = c.get("duration")
+        if dur is None and c.get("start") is not None and c.get("end") is not None:
+            dur = max(0.0, _num(c.get("end")) - _num(c.get("start")))
+        if min_duration > 0 and dur is not None and _num(dur) < min_duration:
+            continue
+        if require_audio and c.get("has_audio") is False:
+            continue
+        eligible.append(c)
+
     eligible.sort(key=lambda c: _num(c.get("score")), reverse=True)
     created: list[dict[str, Any]] = []
     uid = str(job.get("user") or "") or ctx.uid()
     with ctx.as_user(uid):
         for clip in eligible[:top_n]:
-            created.append(
-                create_submission_from_job(
+            payload: dict[str, Any] = {
+                "source_kind": "auto",
+                "job_id": str(job["id"]),
+                "clip_id": str(clip["id"]),
+            }
+            if default_platform:
+                payload["platform"] = default_platform
+            sub = create_submission_from_job(camp_key, payload)
+            if review_before and sub.get("status") == "draft":
+                sub = update_submission(
                     camp_key,
-                    {
-                        "source_kind": "auto",
-                        "job_id": str(job["id"]),
-                        "clip_id": str(clip["id"]),
-                    },
+                    str(sub["id"]),
+                    {"status": "ready"},
                 )
-            )
+            created.append(sub)
     return created
 
 
@@ -1990,6 +2677,106 @@ def submission_video_file(key: str, sub_id: str) -> tuple[Path, str] | None:
     return path, mime
 
 
+def record_ledger_event(
+    *,
+    campaign_key: str,
+    amount_cents: int,
+    source_provider: str = "manual",
+    currency: str = "USD",
+    status: str = "pending",
+    submission_id: str | None = None,
+    external_event_id: str | None = None,
+    views: int = 0,
+    recorded_at: float | None = None,
+) -> dict[str, Any]:
+    """Insert a `campaign_ledger` entry, deduplicating webhook events by `external_event_id`."""
+    prov = str(source_provider or "manual").strip().lower()[:32]
+    if not prov:
+        prov = "manual"
+    norm_status = str(status or "pending").strip().lower()
+    if norm_status not in LEDGER_STATUSES:
+        if norm_status in ("payable", "verified"):
+            norm_status = "approved"
+        else:
+            norm_status = "pending"
+    curr = str(currency or "USD").strip().upper()[:8] or "USD"
+    ext_id = str(external_event_id or "").strip()[:128] or None
+    camp_key = str(campaign_key or "").strip().lower()[:64]
+    if not camp_key:
+        raise ValueError("campaign_key is required.")
+    sub_id = str(submission_id or "").strip().lower()[:32] or None
+    now = time.time()
+    rec_ts = float(recorded_at) if recorded_at is not None else now
+    cents = int(amount_cents)
+    view_count = max(0, int(views))
+    lt = db.campaign_ledger
+
+    with db.engine.begin() as c:
+        if ext_id is not None:
+            existing = c.execute(
+                sa.select(lt).where(
+                    lt.c.user_id == ctx.uid(),
+                    lt.c.source_provider == prov,
+                    lt.c.external_event_id == ext_id,
+                )
+            ).first()
+            if existing is not None:
+                return {
+                    "id": str(existing.id),
+                    "deduplicated": True,
+                    "campaign_key": str(existing.campaign_key),
+                    "submission_id": existing.submission_id,
+                    "source_provider": str(existing.source_provider),
+                    "external_event_id": existing.external_event_id,
+                    "amount_cents": int(existing.amount_cents),
+                    "currency": str(existing.currency),
+                    "status": str(existing.status),
+                    "views": int(existing.views or 0),
+                    "recorded_at": _iso_utc(float(existing.recorded_at)),
+                }
+
+        row_id = f"led_{secrets.token_hex(8)}"
+        c.execute(
+            lt.insert().values(
+                id=row_id,
+                user_id=ctx.uid(),
+                campaign_key=camp_key,
+                submission_id=sub_id,
+                source_provider=prov,
+                external_event_id=ext_id,
+                amount_cents=cents,
+                currency=curr,
+                status=norm_status,
+                views=view_count,
+                recorded_at=rec_ts,
+                created_at=now,
+            )
+        )
+    ctx.bump()
+    return {
+        "id": row_id,
+        "deduplicated": False,
+        "campaign_key": camp_key,
+        "submission_id": sub_id,
+        "source_provider": prov,
+        "external_event_id": ext_id,
+        "amount_cents": cents,
+        "currency": curr,
+        "status": norm_status,
+        "views": view_count,
+        "recorded_at": _iso_utc(rec_ts),
+    }
+
+
+def _ledger_to_earnings_status(raw: str) -> str:
+    val = str(raw or "pending").lower()
+    if val == "paid":
+        return "paid"
+    if val == "approved":
+        return "payable"
+    return "pending_review"
+
+
 def earnings_summary(
     *,
     status: str = "",
@@ -1997,18 +2784,27 @@ def earnings_summary(
     date_to: str = "",
     campaign_key: str = "",
 ) -> dict[str, Any]:
-    """Aggregate the active user's campaign earnings directly from the database."""
+    """Aggregate the active user's campaign earnings from submissions and `campaign_ledger`."""
     status_filter = str(status or "").strip().lower()
-    if status_filter and status_filter not in ("all", *EARNINGS_STATUSES):
+    if status_filter and status_filter not in (
+        "all",
+        *EARNINGS_STATUSES,
+        *LEDGER_STATUSES,
+    ):
         raise ValueError("Invalid earnings status filter.")
     if status_filter == "all":
         status_filter = ""
+    elif status_filter == "pending":
+        status_filter = "pending_review"
+    elif status_filter == "approved":
+        status_filter = "payable"
     key_filter = str(campaign_key or "").strip().lower()
     from_ts = _parse_date_bound(date_from, end_of_day=False)
     to_ts = _parse_date_bound(date_to, end_of_day=True)
 
     st = db.campaign_submissions
     ct = db.campaigns
+    lt = db.campaign_ledger
     query = (
         sa.select(
             st.c.id,
@@ -2035,23 +2831,152 @@ def earnings_summary(
         .where(st.c.user_id == ctx.uid())
         .order_by(st.c.updated_at.desc())
     )
+    lquery = (
+        sa.select(
+            lt.c.id,
+            lt.c.campaign_key,
+            lt.c.submission_id,
+            lt.c.source_provider,
+            lt.c.amount_cents,
+            lt.c.currency,
+            lt.c.status,
+            lt.c.views,
+            lt.c.recorded_at,
+            ct.c.name.label("campaign_title"),
+            ct.c.brand.label("brand"),
+            ct.c.rate.label("rate"),
+        )
+        .select_from(
+            lt.outerjoin(
+                ct,
+                sa.and_(ct.c.user_id == lt.c.user_id, ct.c.key == lt.c.campaign_key),
+            )
+        )
+        .where(lt.c.user_id == ctx.uid())
+        .order_by(lt.c.recorded_at.desc())
+    )
     if key_filter:
         query = query.where(st.c.campaign_key == key_filter)
+        lquery = lquery.where(lt.c.campaign_key == key_filter)
     if from_ts is not None:
         query = query.where(st.c.updated_at >= from_ts)
+        lquery = lquery.where(lt.c.recorded_at >= from_ts)
     if to_ts is not None:
         query = query.where(st.c.updated_at <= to_ts)
+        lquery = lquery.where(lt.c.recorded_at <= to_ts)
 
     with db.engine.connect() as c:
         rows = c.execute(query).all()
+        ledger_rows = c.execute(lquery).all()
 
     total_estimated = 0
+    total_earned = 0
     pending_cents = 0
     payable_cents = 0
     paid_cents = 0
+    total_views = 0
     entries: list[dict[str, Any]] = []
+    daily_buckets: dict[str, dict[str, Any]] = {}
+    campaign_buckets: dict[str, dict[str, Any]] = {}
+    covered_submissions: set[str] = set()
+
+    def _add_bucket(
+        ts: float,
+        camp_key: str,
+        title: str,
+        brand: str,
+        cents: int,
+        views_n: int,
+        estimated: bool,
+    ) -> None:
+        day = datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d")
+        d = daily_buckets.setdefault(
+            day, {"date": day, "amount_cents": 0, "estimated_cents": 0}
+        )
+        if estimated:
+            d["estimated_cents"] += cents
+        else:
+            d["amount_cents"] += cents
+        cb = campaign_buckets.setdefault(
+            camp_key,
+            {
+                "campaign_key": camp_key,
+                "campaign_title": title,
+                "brand": brand,
+                "amount_cents": 0,
+                "estimated_cents": 0,
+                "views": 0,
+                "clips": 0,
+            },
+        )
+        if estimated:
+            cb["estimated_cents"] += cents
+        else:
+            cb["amount_cents"] += cents
+        cb["views"] += views_n
+        cb["clips"] += 1
+
+    # Webhook / ledger rows are authoritative when present for a submission.
+    for lrow in ledger_rows:
+        if lrow.submission_id:
+            covered_submissions.add(str(lrow.submission_id))
+        mapped_status = _ledger_to_earnings_status(str(lrow.status))
+        cents = int(lrow.amount_cents or 0)
+        views = int(lrow.views or 0)
+        rate = _num(lrow.rate)
+        ts = float(lrow.recorded_at or 0)
+        title = str(lrow.campaign_title or "Untitled campaign")
+        brand = str(lrow.brand or "")
+
+        total_views += views
+        total_estimated += cents
+        if mapped_status == "pending_review":
+            pending_cents += cents
+        elif mapped_status == "payable":
+            payable_cents += cents
+            total_earned += cents
+        elif mapped_status == "paid":
+            paid_cents += cents
+            total_earned += cents
+
+        _add_bucket(
+            ts,
+            str(lrow.campaign_key),
+            title,
+            brand,
+            cents,
+            views,
+            mapped_status == "pending_review",
+        )
+
+        if status_filter and mapped_status != status_filter:
+            continue
+
+        entries.append(
+            {
+                "id": str(lrow.id),
+                "campaign_key": str(lrow.campaign_key),
+                "campaign_title": title,
+                "brand": brand,
+                "submission_id": str(lrow.submission_id or ""),
+                "platform": str(lrow.source_provider or ""),
+                "post_url": "",
+                "views": views,
+                "rpm_cents": round(rate * 100.0)
+                if rate > 0
+                else (round((cents / views) * 1000.0) if views > 0 else 0),
+                "amount_cents": cents,
+                "currency": str(lrow.currency or "USD"),
+                "status": mapped_status,
+                "source": "webhook" if lrow.source_provider != "manual" else "manual",
+                "estimated": mapped_status not in ("payable", "paid"),
+                "updated_at": _iso_utc(ts),
+            }
+        )
 
     for row in rows:
+        if str(row.id) in covered_submissions:
+            continue
         entry_status = str(row.earnings_status or "estimated").lower()
         if entry_status not in EARNINGS_STATUSES:
             entry_status = "estimated"
@@ -2063,14 +2988,30 @@ def earnings_summary(
         amount_cents = int(row.estimated_cents or 0)
         if amount_cents == 0 and views > 0 and rate > 0:
             amount_cents = round((views / 1000.0) * rate * 100.0)
+        ts = float(row.updated_at or row.created_at or 0)
+        title = str(row.campaign_title or "Untitled campaign")
+        brand = str(row.brand or "")
 
+        total_views += views
         total_estimated += amount_cents
         if entry_status == "pending_review":
             pending_cents += amount_cents
         elif entry_status == "payable":
             payable_cents += amount_cents
+            total_earned += amount_cents
         elif entry_status == "paid":
             paid_cents += amount_cents
+            total_earned += amount_cents
+
+        _add_bucket(
+            ts,
+            str(row.campaign_key),
+            title,
+            brand,
+            amount_cents,
+            views,
+            entry_status not in ("payable", "paid"),
+        )
 
         if status_filter and entry_status != status_filter:
             continue
@@ -2079,26 +3020,42 @@ def earnings_summary(
             {
                 "id": f"earn_{row.id}",
                 "campaign_key": str(row.campaign_key),
-                "campaign_title": str(row.campaign_title or "Untitled campaign"),
-                "brand": str(row.brand or ""),
+                "campaign_title": title,
+                "brand": brand,
                 "submission_id": str(row.id),
                 "platform": str(row.platform or ""),
                 "post_url": str(row.post_url or ""),
                 "views": views,
                 "rpm_cents": round(rate * 100.0),
                 "amount_cents": amount_cents,
+                "currency": "USD",
                 "status": entry_status,
                 "source": entry_source,
-                "updated_at": _iso_utc(float(row.updated_at or row.created_at or 0)),
+                "estimated": entry_status not in ("payable", "paid"),
+                "updated_at": _iso_utc(ts),
             }
         )
 
+    effective_rpm_cents = (
+        round((total_estimated / total_views) * 1000.0) if total_views > 0 else 0
+    )
+    daily_series = [daily_buckets[k] for k in sorted(daily_buckets)]
+    by_campaign = sorted(
+        campaign_buckets.values(),
+        key=lambda b: -(b["amount_cents"] + b["estimated_cents"]),
+    )
+
     return {
         "total_estimated_cents": total_estimated,
+        "total_earned_cents": total_earned,
         "pending_cents": pending_cents,
         "payable_cents": payable_cents,
+        "available_cents": payable_cents,
         "paid_cents": paid_cents,
+        "effective_rpm_cents": effective_rpm_cents,
         "currency": "USD",
+        "daily_series": daily_series,
+        "by_campaign": by_campaign,
         "entries": entries,
     }
 
@@ -2178,9 +3135,12 @@ def merged() -> dict[str, Any]:
         if mem is not None:
             row["membership"] = mem
     public: list[dict[str, Any]] = []
+    sources: dict[str, bool] = {}
     public_ok = True
     try:
-        public = listing()
+        public, sources = _listing_with_sources()
+        if not any(sources.values()):
+            raise Unavailable(CAMPAIGNS_DOWN)
     except Unavailable:
         if not own:
             raise
@@ -2202,12 +3162,210 @@ def merged() -> dict[str, Any]:
             continue
         rows.append(row)
         seen.add(str(row["id"]))
+    rows = _dedupe_public_campaigns(rows)
     return {
         "campaigns": rows,
         "source": SOURCE if public_ok else "",
+        "sources": sources,
         "own": len(own),
         "public": public_ok,
+        "revision": ctx.version(),
     }
+
+
+def _norm_match_text(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def _dedupe_public_campaigns(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group cross-posted public campaigns by fuzzy title + brand similarity.
+
+    Own campaigns are never merged or hidden. Duplicate public listings from another
+    network attach their slug onto the primary card's `alt_sources` / `sources_list`.
+    """
+    from difflib import SequenceMatcher
+
+    out: list[dict[str, Any]] = []
+    public_index: list[tuple[dict[str, Any], str, str]] = []
+    for row in rows:
+        if row.get("mine"):
+            out.append(row)
+            continue
+        norm_title = _norm_match_text(row.get("title"))
+        norm_brand = _norm_match_text(row.get("brand"))
+        src = str(row.get("source") or "")
+        matched_target: dict[str, Any] | None = None
+        for existing, ex_title, ex_brand in public_index:
+            ex_src = str(existing.get("source") or "")
+            if ex_src == src or not norm_title or not ex_title:
+                continue
+            title_ratio = SequenceMatcher(None, norm_title, ex_title).ratio()
+            same_brand = bool(norm_brand and ex_brand and norm_brand == ex_brand)
+            if (same_brand and title_ratio >= 0.85) or title_ratio >= 0.94:
+                matched_target = existing
+                break
+        if matched_target is not None:
+            alts: list[str] = list(matched_target.get("alt_sources") or [])
+            if src and src not in alts and src != matched_target.get("source"):
+                alts.append(src)
+            matched_target["alt_sources"] = alts
+            matched_target["sources_list"] = [
+                str(matched_target.get("source") or ""),
+                *alts,
+            ]
+            # Prefer higher CPM rate if duplicate network pays more.
+            if int(_num(row.get("cpm_cents"))) > int(
+                _num(matched_target.get("cpm_cents"))
+            ):
+                matched_target["rate"] = row["rate"]
+                matched_target["cpm_cents"] = row["cpm_cents"]
+            continue
+        copied = dict(row)
+        copied["alt_sources"] = list(copied.get("alt_sources") or [])
+        copied["sources_list"] = [src, *copied["alt_sources"]] if src else []
+        out.append(copied)
+        public_index.append((copied, norm_title, norm_brand))
+    return out
+
+
+# ------------------------------------------------------------------ connected accounts
+
+CONNECTED_PROVIDERS = frozenset(
+    {"contentrewards", "whop", "youtube", "twitch", "tiktok", "instagram", "x"}
+)
+
+
+def _hash_secret(raw: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
+
+
+def _connected_account_to_dict(row: Any) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "provider": str(row.provider),
+        "external_user_id": str(row.external_user_id),
+        "handle": str(row.handle or ""),
+        "has_token": bool(row.access_token_enc),
+        "has_webhook_secret": bool(row.webhook_secret),
+        "verification_code": str(row.verification_code or ""),
+        "status": str(row.status or "pending"),
+        "created_at": _iso_utc(float(row.created_at or 0)),
+        "updated_at": _iso_utc(float(row.updated_at or 0)),
+    }
+
+
+def list_connected_accounts() -> list[dict[str, Any]]:
+    t = db.connected_accounts
+    with db.engine.connect() as c:
+        rows = c.execute(
+            sa.select(t).where(t.c.user_id == ctx.uid()).order_by(t.c.updated_at.desc())
+        ).all()
+    return [_connected_account_to_dict(r) for r in rows]
+
+
+def link_connected_account(body: Mapping[str, Any]) -> dict[str, Any]:
+    provider = str(body.get("provider") or "").strip().lower()
+    if provider not in CONNECTED_PROVIDERS:
+        raise ValueError(
+            "Choose a supported provider (contentrewards, whop, youtube, twitch, tiktok, instagram, x)."
+        )
+    ext_id = _text(body.get("external_user_id") or body.get("handle") or "", 120)
+    if not ext_id:
+        raise ValueError("Enter a handle or account ID.")
+    handle = _text(body.get("handle") or ext_id, 120)
+    raw_token = str(body.get("access_token") or "").strip()
+    raw_secret = str(body.get("webhook_secret") or "").strip()
+    token_store = _hash_secret(raw_token) if raw_token else ""
+    secret_store = _hash_secret(raw_secret) if raw_secret else ""
+    status = "connected" if (raw_token or raw_secret) else "pending"
+    verification_code = f"cg-verify-{secrets.token_hex(6)}"
+    now = time.time()
+    t = db.connected_accounts
+
+    with db.engine.begin() as c:
+        existing = c.execute(
+            sa.select(t).where(
+                t.c.user_id == ctx.uid(),
+                t.c.provider == provider,
+                t.c.external_user_id == ext_id,
+            )
+        ).first()
+        if existing is not None:
+            updates: dict[str, Any] = {"handle": handle, "updated_at": now}
+            if token_store:
+                updates["access_token_enc"] = token_store
+                updates["status"] = "connected"
+            if secret_store:
+                updates["webhook_secret"] = secret_store
+                updates["status"] = "connected"
+            c.execute(t.update().where(t.c.id == existing.id).values(**updates))
+            row = c.execute(sa.select(t).where(t.c.id == existing.id)).first()
+        else:
+            acc_id = f"acc_{secrets.token_hex(6)}"
+            c.execute(
+                t.insert().values(
+                    id=acc_id,
+                    user_id=ctx.uid(),
+                    provider=provider,
+                    external_user_id=ext_id,
+                    handle=handle,
+                    access_token_enc=token_store,
+                    webhook_secret=secret_store,
+                    verification_code=verification_code,
+                    status=status,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            row = c.execute(sa.select(t).where(t.c.id == acc_id)).first()
+    ctx.bump()
+    if row is None:
+        raise ValueError("Couldn't save connected account.")
+    return _connected_account_to_dict(row)
+
+
+def verify_connected_account(
+    account_id: str, body: Mapping[str, Any]
+) -> dict[str, Any]:
+    acc_id = str(account_id or "").strip()
+    t = db.connected_accounts
+    with db.engine.begin() as c:
+        row = c.execute(
+            sa.select(t).where(t.c.id == acc_id, t.c.user_id == ctx.uid())
+        ).first()
+        if row is None:
+            raise NotFound(acc_id)
+        expected = str(row.verification_code or "")
+        provided = str(body.get("code") or "").strip()
+        if expected and provided and provided != expected:
+            raise ValueError("Verification code does not match.")
+        if not provided and not body.get("confirmed"):
+            raise ValueError(
+                "Paste the verification code or confirm it is in your bio."
+            )
+        c.execute(
+            t.update()
+            .where(t.c.id == acc_id, t.c.user_id == ctx.uid())
+            .values(status="connected", updated_at=time.time())
+        )
+        updated = c.execute(sa.select(t).where(t.c.id == acc_id)).first()
+    ctx.bump()
+    if updated is None:
+        raise NotFound(acc_id)
+    return _connected_account_to_dict(updated)
+
+
+def delete_connected_account(account_id: str) -> bool:
+    acc_id = str(account_id or "").strip()
+    t = db.connected_accounts
+    with db.engine.begin() as c:
+        res = c.execute(t.delete().where(t.c.id == acc_id, t.c.user_id == ctx.uid()))
+    if res.rowcount:
+        ctx.bump()
+        return True
+    return False
 
 
 def detail_for_user(cid: str) -> dict[str, Any]:

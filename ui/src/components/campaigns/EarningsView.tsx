@@ -1,5 +1,6 @@
-/* Campaign earnings dashboard with KPI summary cards, filters, CSV export, and interactive ledger table. */
+/* Campaign earnings dashboard with KPI summary cards, 30/90-day chart, filters, CSV export, and interactive ledger table. */
 
+import { useMemo, useState } from "react";
 import { Download, ExternalLink } from "lucide-react";
 import {
   getCampaignEarningsCsvUrl,
@@ -42,22 +43,50 @@ export default function EarningsView({
   onFiltersChange,
   onOpenCampaign,
 }: EarningsViewProps) {
+  const [rangeDays, setRangeDays] = useState<30 | 90>(30);
   const currency = earnings?.currency || "USD";
   const csvUrl = getCampaignEarningsCsvUrl(filters);
   const campaignOptions = campaigns.filter((c) => c.mine);
+
+  const chartPoints = useMemo(() => {
+    const series = earnings?.daily_series ?? [];
+    if (series.length === 0) return [];
+    return series.slice(-rangeDays);
+  }, [earnings?.daily_series, rangeDays]);
+
+  const maxChartCents = useMemo(
+    () =>
+      Math.max(
+        100,
+        ...chartPoints.map((pt) => pt.amount_cents + pt.estimated_cents),
+      ),
+    [chartPoints],
+  );
 
   return (
     <div className="campaign-earnings">
       <div className="campaign-kpi-grid" aria-label="Earnings summary">
         <article className="campaign-kpi-card">
           <div className="campaign-kpi-head">
-            <span>Estimated Total</span>
-            <span className="campaign-source-pill">Estimated</span>
+            <span>Total Earned</span>
+            {(earnings?.total_earned_cents ?? 0) === 0 &&
+              (earnings?.total_estimated_cents ?? 0) > 0 && (
+                <span className="campaign-source-pill">Estimated</span>
+              )}
           </div>
           <strong>
-            {moneyFromCents(earnings?.total_estimated_cents || 0, currency)}
+            {moneyFromCents(
+              (earnings?.total_earned_cents ?? 0) > 0
+                ? earnings?.total_earned_cents || 0
+                : earnings?.total_estimated_cents || 0,
+              currency,
+            )}
           </strong>
-          <small>Based on self-reported views × campaign RPM</small>
+          <small>
+            {(earnings?.total_earned_cents ?? 0) > 0
+              ? `Confirmed earnings · ${moneyFromCents(earnings?.total_estimated_cents || 0, currency)} total accrued`
+              : "Based on self-reported views × campaign RPM"}
+          </small>
         </article>
         <article className="campaign-kpi-card">
           <div className="campaign-kpi-head">
@@ -70,21 +99,72 @@ export default function EarningsView({
         </article>
         <article className="campaign-kpi-card">
           <div className="campaign-kpi-head">
-            <span>Ready / Payable</span>
+            <span>Available to Withdraw</span>
           </div>
           <strong>
-            {moneyFromCents(earnings?.payable_cents || 0, currency)}
+            {moneyFromCents(
+              earnings?.available_cents ?? earnings?.payable_cents ?? 0,
+              currency,
+            )}
           </strong>
           <small>Approved amounts ready for payout</small>
         </article>
         <article className="campaign-kpi-card">
           <div className="campaign-kpi-head">
-            <span>Paid Out</span>
+            <span>Effective RPM</span>
           </div>
-          <strong>{moneyFromCents(earnings?.paid_cents || 0, currency)}</strong>
-          <small>Completed campaign payouts</small>
+          <strong>
+            {moneyFromCents(earnings?.effective_rpm_cents || 0, currency)}
+          </strong>
+          <small>
+            Paid out: {moneyFromCents(earnings?.paid_cents || 0, currency)}
+          </small>
         </article>
       </div>
+
+      {chartPoints.length > 0 && (
+        <section className="campaign-chart-card" aria-label="Earnings over time">
+          <div className="campaign-chart-head">
+            <strong>Earnings trend</strong>
+            <div className="campaign-subtabs">
+              <button
+                type="button"
+                aria-selected={rangeDays === 30}
+                onClick={() => setRangeDays(30)}
+              >
+                30 days
+              </button>
+              <button
+                type="button"
+                aria-selected={rangeDays === 90}
+                onClick={() => setRangeDays(90)}
+              >
+                90 days
+              </button>
+            </div>
+          </div>
+          <div className="campaign-chart-bars" role="img" aria-label={`Earnings for last ${rangeDays} days`}>
+            {chartPoints.map((pt) => {
+              const total = pt.amount_cents + pt.estimated_cents;
+              const pct = Math.max(4, Math.round((total / maxChartCents) * 100));
+              const isEstimated = pt.amount_cents === 0 && pt.estimated_cents > 0;
+              return (
+                <div
+                  key={pt.date}
+                  className="campaign-chart-col"
+                  title={`${pt.date}: ${moneyFromCents(total, currency)}${isEstimated ? " (Estimated)" : ""}`}
+                >
+                  <div
+                    className={`campaign-chart-bar${isEstimated ? " estimated" : ""}`}
+                    style={{ height: `${pct}%` }}
+                  />
+                  <span>{pt.date.slice(5)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="campaign-earnings-toolbar">
         <div className="campaign-earnings-filters">
@@ -210,8 +290,16 @@ export default function EarningsView({
                   </td>
                   <td>
                     <strong>
-                      {moneyFromCents(entry.amount_cents, currency)}
+                      {moneyFromCents(entry.amount_cents, entry.currency || currency)}
                     </strong>
+                    {entry.estimated && (
+                      <span
+                        className="campaign-source-pill"
+                        style={{ marginLeft: 6 }}
+                      >
+                        Estimated
+                      </span>
+                    )}
                   </td>
                   <td>
                     <span className={`campaign-status-pill status-${entry.status}`}>
