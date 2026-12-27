@@ -470,9 +470,45 @@ def clean_campaign_options(raw: dict[str, Any]) -> dict[str, Any]:
             top_n_val = int(auto_raw.get("top_n") or 3)
         except (TypeError, ValueError):
             top_n_val = 3
+        has_review = "review_before_submit" in auto_raw
+        review_before = bool(auto_raw.get("review_before_submit", True))
+        has_min_dur = "min_duration_sec" in auto_raw
+        try:
+            min_dur_val = max(0.0, float(auto_raw.get("min_duration_sec") or 0.0))
+        except (TypeError, ValueError):
+            min_dur_val = 0.0
+        has_req_audio = "require_audio" in auto_raw
+        require_audio = bool(auto_raw.get("require_audio", True))
     else:
         auto_enabled = bool(auto_raw)
         top_n_val = 3
+        has_review = "review_before_submit" in raw
+        review_before = bool(raw.get("review_before_submit", True))
+        has_min_dur = False
+        min_dur_val = 0.0
+        has_req_audio = False
+        require_audio = True
+    raw_targets = raw.get("target_platforms")
+    if not isinstance(raw_targets, (list, tuple)) and isinstance(auto_raw, dict):
+        raw_targets = auto_raw.get("target_platforms")
+    target_platforms = [
+        str(p).strip().lower()
+        for p in (raw_targets or [])
+        if str(p).strip().lower() in _CAMPAIGN_PLATFORMS
+    ][:6]
+    auto_out: dict[str, Any] = {
+        "enabled": auto_enabled,
+        "top_n": max(1, min(top_n_val, 10)),
+        "min_status": "done",
+    }
+    if has_review:
+        auto_out["review_before_submit"] = review_before
+    if has_min_dur:
+        auto_out["min_duration_sec"] = min_dur_val
+    if has_req_audio:
+        auto_out["require_audio"] = require_audio
+    if target_platforms:
+        auto_out["target_platforms"] = target_platforms
     out: dict[str, Any] = {
         "key": key,
         "title": str(raw.get("title") or "")[:160],
@@ -482,12 +518,10 @@ def clean_campaign_options(raw: dict[str, Any]) -> dict[str, Any]:
         "source_platform": source_platform,
         "mode": mode,
         "creator_id": creator_id,
-        "auto_submit": {
-            "enabled": auto_enabled,
-            "top_n": max(1, min(top_n_val, 10)),
-            "min_status": "done",
-        },
+        "auto_submit": auto_out,
     }
+    if target_platforms:
+        out["target_platforms"] = target_platforms
     if mode == "live":
         try:
             cap_val = int(raw.get("max_live_seconds") or 300)
@@ -2632,8 +2666,38 @@ def shutdown() -> None:
     _shutdown.clear()
 
 
+def _purge_orphans() -> None:
+    """Rows left behind by accounts deleted before SQLite enforced foreign keys. Best-effort, never blocks boot."""
+    try:
+        with _db.engine.begin() as conn:
+            user_exists = sa.select(_db.users.c.id)
+            for table in (
+                _db.sessions,
+                _db.usage,
+                _db.email_ok,
+                _db.email_tokens,
+                _db.notices,
+                _db.posts,
+                _db.campaigns,
+                _db.campaign_submissions,
+                _db.campaign_ledger,
+            ):
+                if "user_id" in table.c:
+                    conn.execute(
+                        table.delete().where(
+                            sa.and_(
+                                table.c.user_id.isnot(None),
+                                table.c.user_id.notin_(user_exists),
+                            )
+                        )
+                    )
+    except Exception as exc:  # noqa: BLE001 - cleanup is best-effort
+        logger.debug("Ignored exception purging orphan rows: %r", exc)
+
+
 def start() -> None:
     load.start()
+    _purge_orphans()
     load_all()
     # 1. Reclaim expired cross-process leases first
     for jid in reclaim_stale_leases():
