@@ -37,6 +37,7 @@ if _SQLITE:
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA busy_timeout=30000")
+        cur.execute("PRAGMA foreign_keys=ON")
         cur.close()
 
 
@@ -313,6 +314,7 @@ campaigns = sa.Table(
     sa.Column("logo", sa.String(200), server_default=""),
     sa.Column("imported_id", sa.String(64), server_default=""),
     sa.Column("suggested_sources", sa.Text, server_default="[]"),
+    sa.Column("allowed_channels", sa.Text, server_default="[]"),
     sa.Column("created_at", sa.Float, nullable=False),
     sa.Column("updated_at", sa.Float, nullable=False),
     sa.UniqueConstraint("user_id", "key", name="campaign_key_per_user"),
@@ -373,6 +375,68 @@ campaign_submissions = sa.Table(
     sa.Column("created_at", sa.Float, nullable=False),
     sa.Column("updated_at", sa.Float, nullable=False),
     sa.Index("campaign_submissions_user_key", "user_id", "campaign_key"),
+)
+
+
+campaign_ledger = sa.Table(
+    "campaign_ledger",
+    meta,
+    sa.Column("id", sa.String(40), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("campaign_key", sa.String(64), nullable=False, index=True),
+    sa.Column("submission_id", sa.String(32), nullable=True, index=True),
+    sa.Column(
+        "source_provider", sa.String(32), nullable=False, server_default="manual"
+    ),
+    sa.Column("external_event_id", sa.String(128), nullable=True),
+    sa.Column("amount_cents", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("currency", sa.String(8), nullable=False, server_default="USD"),
+    sa.Column("status", sa.String(20), nullable=False, server_default="pending"),
+    sa.Column("views", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("recorded_at", sa.Float, nullable=False),
+    sa.Column("created_at", sa.Float, nullable=False),
+    sa.Index("campaign_ledger_user_recorded", "user_id", "recorded_at"),
+    sa.UniqueConstraint(
+        "user_id",
+        "source_provider",
+        "external_event_id",
+        name="campaign_ledger_dedup_event",
+    ),
+)
+
+
+connected_accounts = sa.Table(
+    "connected_accounts",
+    meta,
+    sa.Column("id", sa.String(40), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("provider", sa.String(32), nullable=False),
+    sa.Column("external_user_id", sa.String(128), nullable=False),
+    sa.Column("handle", sa.String(120), server_default=""),
+    sa.Column("access_token_enc", sa.Text, server_default=""),
+    sa.Column("webhook_secret", sa.String(128), server_default=""),
+    sa.Column("verification_code", sa.String(64), server_default=""),
+    sa.Column("status", sa.String(20), nullable=False, server_default="pending"),
+    sa.Column("created_at", sa.Float, nullable=False),
+    sa.Column("updated_at", sa.Float, nullable=False),
+    sa.UniqueConstraint(
+        "user_id",
+        "provider",
+        "external_user_id",
+        name="connected_accounts_user_provider_ext",
+    ),
 )
 
 
@@ -491,6 +555,12 @@ def init() -> None:
                 conn.execute(
                     sa.text(
                         "ALTER TABLE campaigns ADD COLUMN suggested_sources TEXT DEFAULT '[]'"
+                    )
+                )
+            if "allowed_channels" not in camp_cols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE campaigns ADD COLUMN allowed_channels TEXT DEFAULT '[]'"
                     )
                 )
 
