@@ -1,7 +1,8 @@
 """Multi-provider campaign ingestion: registry, namespaced keys, and per-source degradation."""
 
+import httpx
+
 from app import cache, campaigns
-from app.accounts import settings
 
 
 def test_public_key_namespacing():
@@ -131,7 +132,7 @@ def test_whop_fetch_detail_uses_dedicated_endpoint(monkeypatch):
             content=json.dumps(body).encode("utf-8"),
         )
 
-    monkeypatch.setattr(settings, "get", fake_get)
+    monkeypatch.setattr(httpx, "get", fake_get)
     row = provider.fetch_detail("camp-detail-1")
     assert seen_urls == ["https://whop.com/api/discover/campaigns/camp-detail-1"]
     assert row["key"] == "whop:camp-detail-1"
@@ -161,7 +162,7 @@ def test_whop_fetch_detail_errors_and_bad_id(monkeypatch):
         pass
 
     monkeypatch.setattr(
-        settings,
+        httpx,
         "get",
         lambda *_a, **_kw: SimpleNamespace(status_code=404, content=b"{}"),
     )
@@ -172,7 +173,7 @@ def test_whop_fetch_detail_errors_and_bad_id(monkeypatch):
         pass
 
     monkeypatch.setattr(
-        settings,
+        httpx,
         "get",
         lambda *_a, **_kw: SimpleNamespace(status_code=503, content=b"{}"),
     )
