@@ -38,7 +38,6 @@ if sys.stderr is None:
 import sqlalchemy as sa
 import uvicorn
 from fastapi import (
-    Depends,
     FastAPI,
     HTTPException,
     Request,
@@ -77,8 +76,6 @@ if __name__ == "__main__":
 
 from . import (
     accounts,
-    ai,
-    ai_telemetry,
     auth,
     config,
     creators,
@@ -263,7 +260,7 @@ ASSET_MEDIA_TYPES = {
     ".json": "application/json",
 }
 CSP = (
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; "
     "frame-src https://player.twitch.tv https://www.youtube-nocookie.com https://player.kick.com; "
     "frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com https://github.com https://appleid.apple.com"
@@ -723,6 +720,7 @@ def status(request: Request) -> JSONResponse:
         "features": {
             "discover": config.DISCOVER,
             "campaigns": config.CAMPAIGNS,
+            "campaigns_v2": config.CAMPAIGNS_V2,
         },
         "upload_part_mb": config.UPLOAD_PART_MB,
         "max_batch": config.MAX_ACTIVE_JOBS_PER_USER,
@@ -780,48 +778,6 @@ def sync(v: str = "") -> dict[str, Any]:
         "ai": usage.brief(),
         "unread": notices.unread(),
     }
-
-
-async def enforce_daily_token_quota(
-    user_id: str = Depends(ctx.uid),
-) -> None:
-    """FastAPI dependency that enforces per-user daily token ceiling."""
-    if _has_user_byok_key(user_id):
-        return
-
-    with db.engine.connect() as conn:
-        used_tokens = await ai_telemetry.get_user_tokens_last_24h(conn, user_id)
-
-    if used_tokens >= DAILY_TOKEN_CEILING:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Daily AI token quota exceeded ({used_tokens:,} / "
-                f"{DAILY_TOKEN_CEILING:,} tokens in the last 24h)."
-            ),
-            headers={"Retry-After": "3600"},
-        )
-
-
-# ---- Daily token quota enforcement -----------------------------------------
-
-DAILY_TOKEN_CEILING = int(os.environ.get("CLIPGRID_DAILY_TOKEN_CEILING", "2000000"))
-
-
-def _has_user_byok_key(user_id: str) -> bool:
-    """Return True if the user has their own AI key configured (BYOK)."""
-    try:
-        current_ai = ai.current()
-        if not current_ai:
-            return False
-        # If provider is in NO_KEY, it's a local provider, no quota needed
-        if current_ai.get("provider") in ai.NO_KEY:
-            return True
-        # Check if user has a key saved
-        key_str = ai.key()
-        return bool(key_str)
-    except Exception:  # noqa: BLE001
-        return False
 
 
 # ================================================================ media / clips

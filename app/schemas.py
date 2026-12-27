@@ -144,9 +144,6 @@ class SettingsUpdate(BaseModel):
     quiet_hours_end: str | None = None
     # UI settings
     tour_done: bool | None = None
-    # Storage settings
-    path: str | None = None
-    move: bool | None = None
 
 
 class AICreate(BaseModel):
