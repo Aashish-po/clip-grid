@@ -61,12 +61,35 @@ def list_campaigns(request: Request) -> Response:
         raise HTTPException(503, "Campaigns are temporarily unavailable.") from e
 
 
+# ================================================================ connected accounts
+
+
+@router.get("/api/campaigns/accounts")
+def list_connected_accounts() -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    _throttle("campaigns:" + ctx.uid(), 60, 60)
+    return {"accounts": connected_accounts.list_accounts()}
+
+
+@router.post("/api/campaigns/accounts")
+def create_connected_account(body: dict[str, Any] = Body(...)) -> JSONResponse:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        saved = connected_accounts.connect_account(body)
+        return JSONResponse(saved, status_code=201)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @router.post("/api/campaigns/accounts/{account_id}/verify")
 def verify_connected_account(
     account_id: str,
     body: dict[str, Any] = Body(default={}),
 ) -> dict[str, Any]:
     _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
     _throttle("campaigns:" + ctx.uid(), 30, 60)
     try:
         return campaigns.verify_connected_account(account_id, body)
@@ -74,6 +97,35 @@ def verify_connected_account(
         raise HTTPException(404, "No such connected account") from e
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/campaigns/accounts/{account_id}/confirm")
+def confirm_connected_account(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        return connected_accounts.confirm_account(account_id)
+    except KeyError as e:
+        raise HTTPException(404, "No such connected account") from e
+
+
+@router.post("/api/campaigns/accounts/{account_id}/rotate-secret")
+def rotate_connected_account_secret(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        return connected_accounts.rotate_webhook_secret(account_id)
+    except KeyError as e:
+        raise HTTPException(404, "No such connected account") from e
+
+
+@router.delete("/api/campaigns/accounts/{account_id}")
+def delete_connected_account(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    if not connected_accounts.disconnect_account(account_id):
+        raise HTTPException(404, "No such connected account")
+    return {"ok": True}
 
 
 @router.get("/api/campaigns/earnings")
@@ -478,55 +530,4 @@ def delete_campaign_submission(key: str, sub_id: str) -> dict[str, Any]:
     if not campaigns.delete_submission(key, sub_id):
         raise HTTPException(404, "No such submission")
     disk_usage_cache.pop(ctx.uid(), None)
-    return {"ok": True}
-
-
-# ================================================================ connected accounts
-
-
-@router.get("/api/campaigns/accounts")
-def list_connected_accounts() -> dict[str, Any]:
-    _feature_off(config.CAMPAIGNS)
-    _feature_off(config.CAMPAIGNS_V2)
-    _throttle("campaigns:" + ctx.uid(), 60, 60)
-    return {"accounts": connected_accounts.list_accounts()}
-
-
-@router.post("/api/campaigns/accounts")
-def create_connected_account(body: dict[str, Any] = Body(...)) -> JSONResponse:
-    _feature_off(config.CAMPAIGNS)
-    _feature_off(config.CAMPAIGNS_V2)
-    try:
-        saved = connected_accounts.connect_account(body)
-        return JSONResponse(saved, status_code=201)
-    except (ValueError, TypeError) as e:
-        raise HTTPException(400, str(e)) from e
-
-
-@router.post("/api/campaigns/accounts/{account_id}/confirm")
-def confirm_connected_account(account_id: str) -> dict[str, Any]:
-    _feature_off(config.CAMPAIGNS)
-    _feature_off(config.CAMPAIGNS_V2)
-    try:
-        return connected_accounts.confirm_account(account_id)
-    except KeyError as e:
-        raise HTTPException(404, "No such connected account") from e
-
-
-@router.post("/api/campaigns/accounts/{account_id}/rotate-secret")
-def rotate_connected_account_secret(account_id: str) -> dict[str, Any]:
-    _feature_off(config.CAMPAIGNS)
-    _feature_off(config.CAMPAIGNS_V2)
-    try:
-        return connected_accounts.rotate_webhook_secret(account_id)
-    except KeyError as e:
-        raise HTTPException(404, "No such connected account") from e
-
-
-@router.delete("/api/campaigns/accounts/{account_id}")
-def delete_connected_account(account_id: str) -> dict[str, Any]:
-    _feature_off(config.CAMPAIGNS)
-    _feature_off(config.CAMPAIGNS_V2)
-    if not connected_accounts.disconnect_account(account_id):
-        raise HTTPException(404, "No such connected account")
     return {"ok": True}

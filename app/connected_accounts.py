@@ -139,19 +139,36 @@ def _own_row(account_id: str) -> Any:
         ).first()
 
 
+def _hash_webhook_secret(secret: str) -> str:
+    digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
+
+
 def connect_account(body: Mapping[str, Any]) -> dict[str, Any]:
     """Link a campaign platform account; minting a bio code when no OAuth token is provided."""
     provider = _clean_provider(body.get("provider"))
-    external_user_id = str(body.get("external_user_id") or "").strip()[:128]
-    if not external_user_id:
-        raise ValueError("Give the account id or handle on that platform.")
     handle = str(body.get("handle") or "").strip()[:120]
     if handle and not _HANDLE_RE.fullmatch(handle):
         raise ValueError("That handle has characters a platform handle cannot contain.")
+
+    raw_ext = str(body.get("external_user_id") or "").strip()[:128]
+    external_user_id = raw_ext or handle.lstrip("@")
+    if not external_user_id:
+        raise ValueError("Give the account id or handle on that platform.")
+
     token = str(body.get("access_token") or "").strip()
-    mode = "oauth" if token else "bio_code"
-    code = "" if token else secrets.token_urlsafe(9)[:12]
-    status = "active" if token else "pending"
+    webhook_secret = str(body.get("webhook_secret") or "").strip()
+    secret_hash = _hash_webhook_secret(webhook_secret) if webhook_secret else ""
+
+    if token or secret_hash:
+        mode = "oauth" if token else "webhook_secret"
+        code = ""
+        status = "connected"
+    else:
+        mode = "bio_code"
+        code = f"cg-verify-{secrets.token_urlsafe(9)[:12]}"
+        status = "pending"
+
     now = time.time()
     t = db.connected_accounts
     with _write_lock:
@@ -164,6 +181,8 @@ def connect_account(body: Mapping[str, Any]) -> dict[str, Any]:
                 )
             ).first()
             if existing is not None:
+                existing_secret = getattr(existing, "webhook_secret", "") or ""
+                next_secret = secret_hash or existing_secret
                 c.execute(
                     t.update()
                     .where(t.c.id == existing.id)
@@ -171,6 +190,7 @@ def connect_account(body: Mapping[str, Any]) -> dict[str, Any]:
                         handle=handle or existing.handle,
                         access_token_enc=encrypt_token(token)
                         or existing.access_token_enc,
+                        webhook_secret=next_secret,
                         verification_code=code or "",
                         status=status,
                         updated_at=now,
@@ -187,7 +207,7 @@ def connect_account(body: Mapping[str, Any]) -> dict[str, Any]:
                         external_user_id=external_user_id,
                         handle=handle,
                         access_token_enc=encrypt_token(token),
-                        webhook_secret=secrets.token_hex(16),
+                        webhook_secret=secret_hash,
                         verification_code=code,
                         status=status,
                         created_at=now,
@@ -199,7 +219,9 @@ def connect_account(body: Mapping[str, Any]) -> dict[str, Any]:
         if row is None:
             raise ValueError("Couldn't connect that account. Try again.")
         account = _row_to_account(row)
+
     account["mode"] = mode
+    account.setdefault("has_webhook_secret", bool(getattr(row, "webhook_secret", "")))
     return account
 
 
@@ -243,12 +265,12 @@ def rotate_webhook_secret(account_id: str) -> dict[str, Any]:
         if row is None:
             raise KeyError(account_id)
         t = db.connected_accounts
-        secret = secrets.token_hex(16)
+        secret_hash = _hash_webhook_secret(secrets.token_hex(16))
         with db.engine.begin() as c:
             c.execute(
                 t.update()
                 .where(t.c.id == row.id)
-                .values(webhook_secret=secret, updated_at=time.time())
+                .values(webhook_secret=secret_hash, updated_at=time.time())
             )
             row = c.execute(sa.select(t).where(t.c.id == row.id)).first()
         ctx.bump()

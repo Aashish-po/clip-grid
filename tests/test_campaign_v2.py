@@ -264,7 +264,8 @@ def test_cross_network_deduplication_and_etag(page_client, monkeypatch):
     cache.forget()
 
 
-def test_connected_accounts_bio_verification_lifecycle(page_client):
+def test_connected_accounts_bio_verification_lifecycle(page_client, monkeypatch):
+    monkeypatch.setattr(config, "CAMPAIGNS_V2", True)
     # Link without token/secret -> starts pending with bio verification code.
     linked = page_client.post(
         "/api/campaigns/accounts",
