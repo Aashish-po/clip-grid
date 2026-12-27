@@ -358,6 +358,65 @@ def test_dispatch_serializes_each_account() -> None:
         assert uploads == [1, 3, 2]
 
 
+def test_reconcile_unavailable_check_preserves_confirmed_posts() -> None:
+    engine = sa.create_engine("sqlite://")
+    db.posts.create(engine)
+    account = {
+        "id": "youtube-account",
+        "platform": "youtube",
+        "access_token": "fake",
+        "expires": time.time() + 3600,
+    }
+    timestamp = time.time() - 60
+    with engine.begin() as conn:
+        for post_id, video_id, saved_id in (
+            (1, "confirmed-video", "confirmed-video"),
+            (2, "uncertain-video", None),
+        ):
+            conn.execute(
+                db.posts.insert().values(
+                    id=post_id,
+                    user_id="owner",
+                    job_id="job",
+                    clip_id=str(post_id),
+                    creator_id="",
+                    account_id=account["id"],
+                    account_name="YouTube",
+                    platform="youtube",
+                    idempotency_key=f"post-{post_id}",
+                    state=posting.UPLOADING,
+                    remote_handle=video_id,
+                    platform_post_id=saved_id,
+                    posted_at=timestamp if saved_id else None,
+                    created_at=timestamp,
+                    updated_at=timestamp,
+                )
+            )
+
+    response = httpx.Response(
+        503,
+        request=httpx.Request("GET", "https://www.googleapis.com/youtube/v3/videos"),
+    )
+    with (
+        ctx.as_user("owner"),
+        patch.object(db, "engine", engine),
+        patch.object(accounts, "get", return_value=account),
+        patch("app.accounts.httpx.get", return_value=response),
+    ):
+        assert posting.reconcile() == 2
+
+    with engine.connect() as conn:
+        confirmed, uncertain = conn.execute(
+            db.posts.select().order_by(db.posts.c.id)
+        ).all()
+    assert confirmed.state == posting.PUBLISHED
+    assert confirmed.platform_post_id == "confirmed-video"
+    assert confirmed.posted_at == timestamp
+    assert uncertain.state == posting.PROCESSING
+    assert uncertain.platform_post_id is None
+    engine.dispose()
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: test_posting_transitions.py <base url>", file=sys.stderr)
@@ -372,6 +431,7 @@ def main() -> int:
     test_manual_batch()
     test_manual_destinations()
     test_dispatch_serializes_each_account()
+    test_reconcile_unavailable_check_preserves_confirmed_posts()
     checks.append(("Manual batches keep 15 destinations independent", True))
     checks.append(("Standalone clips post once and keep their titles", True))
 

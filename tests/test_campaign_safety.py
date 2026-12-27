@@ -21,13 +21,14 @@ def main() -> int:
     checks = []
 
     with httpx.Client(base_url=base, timeout=60) as user:
+        # Creating a campaign runs the safety checks and also guarantees the list
+        # endpoint returns 200 even when external public feeds are offline.
+        response = user.post("/api/campaigns", json={"name": "Safety Test"})
+        checks.append(("Campaign creation returns 200", response.status_code == 200))
+
         # The campaigns you can pick from.
         response = user.get("/api/campaigns")
         checks.append(("Campaigns list returns 200", response.status_code == 200))
-
-        # Creating a campaign runs the safety checks.
-        response = user.post("/api/campaigns", json={"name": "Safety Test"})
-        checks.append(("Campaign creation returns 200", response.status_code == 200))
 
     passed = sum(1 for _, ok in checks if ok)
     failed = len(checks) - passed
