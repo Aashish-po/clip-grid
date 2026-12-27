@@ -161,16 +161,7 @@ _photos: dict[
 def is_verified(uid: str) -> bool:
     if not config.VERIFY_EMAIL or uid in _verified:
         return True
-    from . import mailer
 
-    if config.VERIFY_EMAIL and not mailer.ready():
-        # Test mode: no SMTP configured. Check if user email matches test pattern.
-        with db.engine.connect() as c:
-            row = c.execute(
-                sa.select(db.users.c.email).where(db.users.c.id == uid)
-            ).first()
-            if row and str(row.email).startswith("pieces-"):
-                return True
     with db.engine.connect() as c:
         ok = bool(
             c.execute(
@@ -480,7 +471,7 @@ def start_session(uid: str, ip: str = "", agent: str = "") -> str:
 _sess: dict[
     str, tuple[float, Any]
 ] = {}  # session -> (looked up at, user): saves a database round trip on almost every request
-SESS_FOR = 20  # seconds; anything about permissions (the admin area) always asks the database instead
+SESS_FOR = 3  # seconds; anything about permissions (the admin area) always asks the database instead
 
 
 def user_for(token: str, fresh: bool = False) -> Any:

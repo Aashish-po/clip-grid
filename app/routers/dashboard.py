@@ -410,7 +410,6 @@ def upload_finish(upid: str) -> Any:
     _need_verified()
     _quota()
     try:
-        _create_lock.acquire()
         meta_file = (d / "meta.json").resolve()
         if not meta_file.is_relative_to(d) or not meta_file.is_file():
             raise HTTPException(404, "This upload is gone.")
@@ -426,6 +425,7 @@ def upload_finish(upid: str) -> Any:
         if not tmp.is_relative_to(updir):
             raise HTTPException(400, "Invalid upload path.")
         try:
+            # The merge can copy gigabytes; hold _create_lock only for the quick job-create + move.
             with tmp.open("wb") as out:
                 for p in parts:
                     with p.open("rb") as part_in:
@@ -434,18 +434,19 @@ def upload_finish(upid: str) -> Any:
             shutil.rmtree(d, ignore_errors=True)
             name, _ = _safe_video_name_and_ext(str(meta.get("name") or "video.mp4"))
             opts = meta.get("options") or {}
-            job = jobs.create(
-                {"type": "file", "path": str(tmp), "name": name},
-                opts,
-                enqueue=False,
-                creator=meta.get("creator") or None,
-            )
-            disk_usage_cache.pop(ctx.uid(), None)
-            job_root = Path(jobs.job_dir(job["id"])).resolve()
-            dest = (job_root / f"source{safe_ext}").resolve()
-            if not dest.is_relative_to(job_root):
-                raise HTTPException(400, "Invalid destination path.")
-            shutil.move(str(tmp), str(dest))
+            with _create_lock:
+                job = jobs.create(
+                    {"type": "file", "path": str(tmp), "name": name},
+                    opts,
+                    enqueue=False,
+                    creator=meta.get("creator") or None,
+                )
+                disk_usage_cache.pop(ctx.uid(), None)
+                job_root = Path(jobs.job_dir(job["id"])).resolve()
+                dest = (job_root / f"source{safe_ext}").resolve()
+                if not dest.is_relative_to(job_root):
+                    raise HTTPException(400, "Invalid destination path.")
+                shutil.move(str(tmp), str(dest))
         finally:
             tmp.unlink(missing_ok=True)
         job["source"]["path"] = str(dest)
@@ -456,9 +457,6 @@ def upload_finish(upid: str) -> Any:
     except Exception:
         logger.exception("Failed to finish chunked upload")
         raise HTTPException(400, "Couldn't finish the upload.") from None
-    finally:
-        with contextlib.suppress(RuntimeError):
-            _create_lock.release()
 
 
 @router.delete("/api/upload/{upid}")

@@ -2056,10 +2056,16 @@ function WebhookCard() {
     "save" | "discord" | "custom" | "telegram" | null
   >(null);
   const [message, setMessage] = useState<Message>(null);
+  // Saving before the saved values arrive would overwrite live channels with empty strings.
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    setLoadFailed(false);
     void apiFetch<UserSettingsState>("/api/settings")
       .then((s) => {
+        if (!active) return;
         if (s.discord_webhook) setDiscordUrl(s.discord_webhook);
         if (s.custom_webhook) setCustomUrl(s.custom_webhook);
         if (s.telegram_token) setTelegramToken(s.telegram_token);
@@ -2067,8 +2073,19 @@ function WebhookCard() {
         if (Array.isArray(s.webhook_events)) {
           setEvents(s.webhook_events);
         }
+        setLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setLoadFailed(true);
+        setMessage({
+          tone: "error",
+          text: "Could not load your saved channels. Reload before saving.",
+        });
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const toggleEvent = (ev: string) =>
@@ -2077,6 +2094,7 @@ function WebhookCard() {
     );
 
   const handleSave = async () => {
+    if (!loaded || loadFailed) return;
     setBusy("save");
     setMessage(null);
     try {
@@ -2279,7 +2297,7 @@ function WebhookCard() {
         <button
           type="button"
           className="btn-primary"
-          disabled={busy !== null}
+          disabled={busy !== null || !loaded || loadFailed}
           onClick={() => void handleSave()}
         >
           {busy === "save" ? "Saving…" : "Save Webhooks"}

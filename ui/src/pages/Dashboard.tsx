@@ -5,7 +5,7 @@ the Inbox. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Check, Film, Link2, Upload } from "lucide-react";
 import { apiFetch, useSync } from "../lib/api";
 import { EmptyState, PageHeader } from "../components/ui";
@@ -130,8 +130,75 @@ const SETUP_STEPS = [
   },
 ];
 
+interface ActiveCampaignContext {
+  key: string;
+  title?: string;
+  brand?: string;
+  brief?: string;
+  hashtags?: string[];
+  aspect?: string;
+  source_url?: string;
+  creator_id?: string;
+  timestamp?: string;
+}
+
+const ACTIVE_CAMPAIGN_KEY = "clipgrid.activeCampaign";
+
+function readCampaignContext(
+  searchParams: URLSearchParams,
+): ActiveCampaignContext | null {
+  const key = searchParams.get("campaign_key") || "";
+  const sourceUrl = searchParams.get("source_url") || "";
+  const creatorId = searchParams.get("creator_id") || "";
+  const rawTags = searchParams.get("hashtags") || "";
+  const aspect = searchParams.get("aspect") || "";
+  const timestamp = searchParams.get("t") || "";
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_CAMPAIGN_KEY);
+    const stored = raw ? (JSON.parse(raw) as ActiveCampaignContext) : null;
+    if (key) {
+      const merged: ActiveCampaignContext = {
+        ...(stored && stored.key === key ? stored : {}),
+        key,
+        source_url: sourceUrl || stored?.source_url || "",
+        creator_id: creatorId || stored?.creator_id || "",
+        hashtags: rawTags
+          ? rawTags.split(/[\s,]+/).filter(Boolean)
+          : stored?.hashtags || [],
+        aspect: aspect || stored?.aspect || "9:16",
+        timestamp: timestamp || stored?.timestamp || "",
+      };
+      window.sessionStorage.setItem(
+        ACTIVE_CAMPAIGN_KEY,
+        JSON.stringify(merged),
+      );
+      return merged;
+    }
+    return stored?.key ? stored : null;
+  } catch {
+    return key
+      ? {
+          key,
+          source_url: sourceUrl,
+          creator_id: creatorId,
+          hashtags: rawTags ? rawTags.split(/[\s,]+/).filter(Boolean) : [],
+          aspect: aspect || "9:16",
+          timestamp,
+        }
+      : null;
+  }
+}
+
 export default function Dashboard() {
-  const [url, setUrl] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [campaignCtx, setCampaignCtx] = useState<ActiveCampaignContext | null>(
+    () => readCampaignContext(searchParams),
+  );
+  const [autoSubmit, setAutoSubmit] = useState(false);
+  const [reviewBeforeSubmit, setReviewBeforeSubmit] = useState(true);
+  const [url, setUrl] = useState(
+    () => searchParams.get("source_url") || campaignCtx?.source_url || "",
+  );
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [touched, setTouched] = useState(false);
@@ -215,15 +282,36 @@ export default function Dashboard() {
     setBusy("url");
     setNotice(null);
     try {
+      const payload: Record<string, unknown> = { url: source.url };
+      if (campaignCtx?.key) {
+        payload.options = {
+          aspectRatio: campaignCtx.aspect || "9:16",
+          campaign: {
+            key: campaignCtx.key,
+            title: campaignCtx.title || "",
+            brand: campaignCtx.brand || "",
+            hashtags: campaignCtx.hashtags || [],
+            source_url: source.url,
+            creator_id: campaignCtx.creator_id || undefined,
+            auto_submit: {
+              enabled: autoSubmit,
+              review_before_submit: reviewBeforeSubmit,
+              target_platforms: ["youtube", "tiktok", "instagram"],
+            },
+          },
+        };
+      }
       await apiFetch("/api/jobs", {
         method: "POST",
-        body: JSON.stringify({ url: source.url }),
+        body: JSON.stringify(payload),
       });
       setUrl("");
       setTouched(false);
       setNotice({
         tone: "ok",
-        text: "Job started. Clips will appear in your Inbox.",
+        text: campaignCtx?.key
+          ? `Job started for campaign "${campaignCtx.title || campaignCtx.key}". Clips will appear in your Inbox.`
+          : "Job started. Clips will appear in your Inbox.",
       });
       await loadData();
     } catch (err: unknown) {
@@ -314,6 +402,71 @@ export default function Dashboard() {
         title="Dashboard"
         subtitle="Turn long videos and streams into vertical clips."
       />
+
+      {campaignCtx?.key && (
+        <aside
+          className="campaign-brief-bar"
+          aria-label="Active campaign context"
+        >
+          <div>
+            <strong>
+              Campaign: {campaignCtx.title || campaignCtx.key}
+              {campaignCtx.brand ? ` · ${campaignCtx.brand}` : ""}
+            </strong>
+            {campaignCtx.hashtags && campaignCtx.hashtags.length > 0 && (
+              <p className="muted small">
+                Hashtags: {campaignCtx.hashtags.join(" ")} · Aspect:{" "}
+                {campaignCtx.aspect || "9:16"}
+              </p>
+            )}
+            <div className="campaign-brief-toggles">
+              <label className="campaign-check">
+                <input
+                  type="checkbox"
+                  checked={autoSubmit}
+                  onChange={(e) => setAutoSubmit(e.target.checked)}
+                />
+                <span>Auto-submit top clips to campaign</span>
+              </label>
+              {autoSubmit && (
+                <label className="campaign-check">
+                  <input
+                    type="checkbox"
+                    checked={reviewBeforeSubmit}
+                    onChange={(e) => setReviewBeforeSubmit(e.target.checked)}
+                  />
+                  <span>Review before auto-submit</span>
+                </label>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setCampaignCtx(null);
+              try {
+                window.sessionStorage.removeItem(ACTIVE_CAMPAIGN_KEY);
+              } catch {
+                // ignore
+              }
+              setSearchParams(
+                (current) => {
+                  const next = new URLSearchParams(current);
+                  next.delete("campaign_key");
+                  next.delete("creator_id");
+                  next.delete("hashtags");
+                  next.delete("aspect");
+                  return next;
+                },
+                { replace: true },
+              );
+            }}
+          >
+            Clear campaign
+          </button>
+        </aside>
+      )}
 
       <section className="card hero" aria-labelledby="ingest-title">
         <div>

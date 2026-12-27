@@ -6,6 +6,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import sys
@@ -346,11 +347,13 @@ def _link_key() -> bytes:
     if not f.exists():
         with _lock:
             if not f.exists():
-                f.write_bytes(secrets.token_bytes(32))
+                tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+                tmp.write_bytes(secrets.token_bytes(32))
                 try:
-                    f.chmod(0o600)
+                    tmp.chmod(0o600)
                 except OSError:
                     pass
+                os.replace(tmp, f)
     return f.read_bytes()
 
 
@@ -832,6 +835,26 @@ def youtube_upload(
             "Uploading to YouTube",
         ).json()
     return str(done["id"]), f"https://www.youtube.com/shorts/{done['id']}"
+
+
+def youtube_video_exists(acc: dict[str, Any], video_id: str) -> bool | None:
+    """Does the platform still have this video? None means the check could not be made."""
+    try:
+        r = httpx.get(
+            "https://www.googleapis.com/youtube/v3/videos",
+            params={"part": "id", "id": video_id},
+            headers={"Authorization": f"Bearer {_yt_token(acc)}"},
+            timeout=30,
+        )
+    except Exception:  # noqa: BLE001 - a failed check must not fail startup
+        return None
+    if r.status_code != 200:
+        return None
+    try:
+        items = r.json().get("items") or []
+    except ValueError:
+        return None
+    return bool(items)
 
 
 def youtube_views(acc: dict[str, Any], ids: list[str]) -> dict[str, int]:

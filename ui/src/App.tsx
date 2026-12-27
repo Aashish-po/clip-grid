@@ -91,6 +91,7 @@ const router = createBrowserRouter(
       <Route path="/app" element={<Layout />}>
         <Route index element={<Dashboard />} />
         <Route path="dashboard" element={<PageRedirect to="/app" />} />
+        <Route path="jobs/new" element={<Dashboard />} />
         <Route path="inbox" element={<Inbox />} />
         <Route path="live" element={<PageRedirect to="/app/live-console" />} />
         <Route path="live-console" element={<LiveConsole />} />
