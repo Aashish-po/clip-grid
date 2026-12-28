@@ -199,7 +199,8 @@ def gc(
             try:
                 art.unlink(missing_ok=True)
             except OSError:
-                pass
+                # Best-effort cleanup of derived artifacts; ignore unlink failures.
+                continue
         removed.append(n)
     if budget_bytes is not None:
         _gc_budget(clip_dir, budget_bytes, protect)
