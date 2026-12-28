@@ -618,7 +618,7 @@ def _run_phase(
     log = data / f"server-{phase}.log"
     port = _pick_port(PORT)
     phase_base = f"http://127.0.0.1:{port}"
-    env = _base_env(data, port) | mode["env"]
+    env = {**_base_env(data, port), **mode["env"]}
     print(f"\n=== {mode['label']} ===", flush=True)
 
     with log.open("w", encoding="utf-8") as out:

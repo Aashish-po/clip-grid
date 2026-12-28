@@ -272,7 +272,7 @@ def main() -> None:
         folder = Path(temp)
         (folder / "campaigns.html").write_text("", encoding="utf-8")
         log = folder / "server.log"
-        env = run._base_env(folder, log, run._pick_port(8871))
+        env = run._base_env(folder, run._pick_port(8871))
         env.update(
             CLIPGRID_ACCOUNTS="0",
             CLIPGRID_FETCH_MODEL="0",
@@ -294,7 +294,7 @@ def run_phase(
     failed: dict[str, Any],
 ) -> None:
     with log.open("w") as out:
-        server = run.start_server(env, log, out)
+        server = run.start_server(env, out)
         try:
             assert run.wait_ready(server, log, env["CLIPGRID_PUBLIC_URL"])
             browser = pw.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
