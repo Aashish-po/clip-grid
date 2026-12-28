@@ -745,10 +745,11 @@ async def test_webhook(
         raise HTTPException(400, f"Webhook URL is not allowed: {e}") from e
     except ai_resilience.TransientProviderError as e:
         # The target answered 429/5xx: report it, do not raise.
+        logger.warning("Transient webhook delivery failure", exc_info=True)
         return {
             "ok": False,
             "status_code": getattr(e, "status_code", None),
-            "body": str(e)[:300],
+            "body": "Temporary upstream failure. Please retry.",
         }
     except httpx.HTTPError as e:
         # Never echo the webhook URL (it carries a secret token) back.
