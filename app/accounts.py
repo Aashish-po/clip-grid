@@ -352,7 +352,9 @@ def _link_key() -> bytes:
                 try:
                     tmp.chmod(0o600)
                 except OSError as exc:
-                    logger.warning("Could not set secure permissions on %s: %s", tmp, exc)
+                    logger.warning(
+                        "Could not set secure permissions on %s: %s", tmp, exc
+                    )
                 os.replace(tmp, f)
     return f.read_bytes()
 
