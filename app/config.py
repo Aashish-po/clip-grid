@@ -558,3 +558,26 @@ BRAND_KIT = env("CLIPGRID_BRAND_KIT", "0") == "1"
 RENDER_BASE_CACHE = env("CLIPGRID_RENDER_BASE_CACHE", "1") == "1"
 BASE_CACHE_GB = max(0.0, float(env("CLIPGRID_BASE_CACHE_GB", "8")))
 BASE_CRF = max(10, min(30, int(env("CLIPGRID_BASE_CRF", "16"))))
+
+
+# ---------------------------------------------------------------- editing model (immutable timeline, versions, agent)
+# 0 = today's PATCH-only path; 1 = timeline document + versions + history.
+EDIT_V2 = env("CLIPGRID_EDIT_V2", "0") == "1"
+# Natural language -> operations planner.
+EDIT_PLANNER = env("CLIPGRID_EDIT_PLANNER", "1") == "1"
+# One repair round on invalid ops; 0 = fail on first error.
+EDIT_REPAIR = env("CLIPGRID_EDIT_REPAIR", "1") == "1"
+# Hard cap per message; more is refused, not truncated.
+EDIT_MAX_OPS = max(1, int(env("CLIPGRID_EDIT_MAX_OPS", "12")))
+# Empty = first of ai.models().
+EDIT_MODEL = (env("CLIPGRID_EDIT_MODEL") or "").strip()
+# Dry-run budget guard; exceeding it fails closed.
+EDIT_DRYRUN_TIMEOUT_MS = max(50, int(env("CLIPGRID_EDIT_DRYRUN_TIMEOUT_MS", "500")))
+# Destructive ops need a matching intent in the user's own message. 0 only for tests.
+EDIT_INTENT_STRICT = env("CLIPGRID_EDIT_INTENT_STRICT", "1") == "1"
+# Chat surface over the same operations.
+EDIT_CHAT = env("CLIPGRID_EDIT_CHAT", "0") == "1"
+# Retained versions per clip (first, last and posts-referenced always kept).
+CLIP_VERSIONS = max(3, int(env("CLIPGRID_CLIP_VERSIONS", "20")))
+# Total budget for version artefacts.
+VERSION_GB = max(0.0, float(env("CLIPGRID_VERSION_GB", "8")))

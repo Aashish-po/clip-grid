@@ -21,6 +21,7 @@ from .presentation import aspects
 logger = logging.getLogger(__name__)
 
 W, H = config.OUT_W, config.OUT_H
+DEFAULT_OUT_FPS = 30
 
 # ASS colours are &HBBGGRR. `size` is the ASS font size (line height); _Font turns it into real pixels.
 STYLES: dict[str, dict[str, Any]] = {
@@ -170,9 +171,11 @@ def needed_height(look: Mapping[str, Any] | None) -> int:
 def install_fonts() -> None:
     """Copy the bundled caption fonts next to the data, so captions look the same on every machine and server."""
     src = Path(__file__).resolve().parent / "fonts"
+    config.FONTS_DIR.mkdir(parents=True, exist_ok=True)
     for f in src.glob("*.ttf"):
-        if not (config.FONTS_DIR / f.name).exists():
-            shutil.copyfile(f, config.FONTS_DIR / f.name)
+        dst = config.FONTS_DIR / f.name
+        if not dst.exists():
+            shutil.copyfile(f, dst)
 
 
 LAYOUTS: dict[str, str] = {
@@ -518,6 +521,15 @@ def _speaker_center(src: Path, start: float, end: float) -> float:
     return sorted(centers)[len(centers) // 2] if centers else 0.5
 
 
+def _resolve_out_fps() -> int:
+    raw = getattr(config, "OUT_FPS", DEFAULT_OUT_FPS)
+    try:
+        fps = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_OUT_FPS
+    return fps if fps > 0 else DEFAULT_OUT_FPS
+
+
 def _filter(
     layout: str,
     fg_h: int,
@@ -525,10 +537,11 @@ def _filter(
     out_w: int = config.OUT_W,
     out_h: int = config.OUT_H,
     speaker: float | None = None,
+    out_fps: int = DEFAULT_OUT_FPS,
 ) -> str:
     if speaker is not None:
         return (
-            f"[0:v]fps={config.OUT_FPS},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"[0:v]fps={out_fps},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
             f"crop={out_w}:{out_h}:'clip(iw*{speaker:.6f}-ow/2,0,iw-ow)':(ih-oh)/2,setsar=1[v0];"
         )
     if layout == "gameplay" and facecam:
@@ -538,12 +551,15 @@ def _filter(
         if fw > 8 and fh > 8:
             pip_h = max(2, round(PIP_W * fh / fw))
             return (
-                f"[0:v]fps={config.OUT_FPS},split=2[base][fc];"
+                f"[0:v]fps={out_fps},split=2[base][fc];"
                 f"[base]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1[b];"
                 f"[fc]crop={fw}:{fh}:{fx}:{fy},scale={PIP_W}:{pip_h},setsar=1[p];"
                 f"[b][p]overlay={out_w - PIP_W - PIP_MARGIN}:{PIP_MARGIN}[v0];"
             )
-    fill = f"[0:v]fps={config.OUT_FPS},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}"
+    fill = (
+        f"[0:v]fps={out_fps},scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+        f"crop={out_w}:{out_h}"
+    )
     if layout == "crop" or (layout == "gameplay" and not facecam):
         return fill + ",setsar=1[v0];"
     if layout == "left":
@@ -551,17 +567,23 @@ def _filter(
     if layout == "right":
         return fill + ":in_w-out_w:0,setsar=1[v0];"
     if layout == "fit":
-        return f"[0:v]fps={config.OUT_FPS},scale={out_w}:{fg_h},pad={out_w}:{out_h}:0:(oh-ih)/2:black,setsar=1[v0];"
-    if layout == "split":
-        half = f"scale={out_w}:{out_h // 2}:force_original_aspect_ratio=increase,crop={out_w}:{out_h // 2}"
         return (
-            f"[0:v]fps={config.OUT_FPS},split=2[l][r];[l]crop=iw/2:ih:0:0,{half}[t];"
+            f"[0:v]fps={out_fps},scale={out_w}:{fg_h},"
+            f"pad={out_w}:{out_h}:0:(oh-ih)/2:black,setsar=1[v0];"
+        )
+    if layout == "split":
+        half = (
+            f"scale={out_w}:{out_h // 2}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h // 2}"
+        )
+        return (
+            f"[0:v]fps={out_fps},split=2[l][r];[l]crop=iw/2:ih:0:0,{half}[t];"
             f"[r]crop=iw/2:ih:iw/2:0,{half}[u];[t][u]vstack,setsar=1[v0];"
         )
     bg_w = max(16, round(out_w / 4.0))
     bg_h = max(16, round(out_h / 4.0))
     return (
-        f"[0:v]fps={config.OUT_FPS},split=2[a][b];"
+        f"[0:v]fps={out_fps},split=2[a][b];"
         f"[a]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase,crop={bg_w}:{bg_h},boxblur=6:2,"
         f"scale={out_w}:{out_h},eq=brightness=-0.14:saturation=1.15[bg];"
         f"[b]scale={out_w}:{fg_h}:force_original_aspect_ratio=increase,crop={out_w}:{fg_h}[fg];"
@@ -633,24 +655,27 @@ def _render_in(
     out_h: int = config.OUT_H,
     speaker: float | None = None,
     variants: Mapping[str, str] | None = None,
+    out_fps: int | None = None,
 ) -> dict[str, Any]:
     # variants: platform -> its own ass text. The picture is decoded and laid out once, then each
     # variant burns its captions and encodes from the same layout output.
     asses = {f"{name}_{p}": t for p, t in variants.items()} if variants else {name: ass}
     for suffix, text in asses.items():
         (work / f"{suffix}.ass").write_text(text, encoding="utf-8")
-    (work / "f").mkdir()
+    fonts_work = work / "f"
+    fonts_work.mkdir()
     for font_file in config.FONTS_DIR.glob("*.ttf"):
-        shutil.copyfile(font_file, work / "f" / font_file.name)
+        shutil.copyfile(font_file, fonts_work / font_file.name)
     names = list(asses)
+    fps = _resolve_out_fps() if out_fps is None else max(1, int(out_fps))
     if variants:
-        fc = _filter(layout, fg_h, face, out_w, out_h, speaker).rstrip(";")
+        fc = _filter(layout, fg_h, face, out_w, out_h, speaker, out_fps=fps).rstrip(";")
         fc += f";[v0]split={len(names)}" + "".join(f"[s{i}]" for i in range(len(names)))
         for i, suffix in enumerate(names):
             fc += f";[s{i}]ass={suffix}.ass:fontsdir=f[o{i}]"
     else:
         fc = (
-            _filter(layout, fg_h, face, out_w, out_h, speaker)
+            _filter(layout, fg_h, face, out_w, out_h, speaker, out_fps=fps)
             + f"[v0]ass={name}.ass:fontsdir=f[v]"
         )
     base = [
@@ -892,48 +917,56 @@ def render_clip(
             if isinstance(look, Mapping)
             else bool(clip.get("captions", True))
         )
-        return build_ass(
-            words if show_caps else [],
-            start,
-            end,
-            str(clip.get("hook", "")),
+        hook_text = str(clip.get("hook", "")) if show_caps else ""
+        words_arg = words if show_caps else ()
+        style_arg: str | Mapping[str, Any] = (
             look["cap"]
             if isinstance(look, Mapping)
-            else str(clip.get("style", "bounce")),
-            clip.get("highlight_words") or [],
+            else str(clip.get("style", "bounce"))
+        )
+        highlight_arg = (
+            clip.get("highlight", ())
+            if isinstance(clip.get("highlight"), Iterable)
+            and not isinstance(clip.get("highlight"), (str, bytes))
+            else ()
+        )
+        hook_look_arg = look.get("hook") if isinstance(look, Mapping) else None
+        return build_ass(
+            words_arg,
+            start,
+            end,
+            hook_text,
+            style_arg,
+            highlight_arg,
             resolved_hook_y,
             cap,
-            look["hook"] if isinstance(look, Mapping) else None,
-            out_w,
-            out_h,
+            hook_look=hook_look_arg,
+            out_w=out_w,
+            out_h=out_h,
         )
 
-    def with_brand(text: str) -> str:
-        if not isinstance(look, Mapping):
-            return text
-        brand = _clean(look.get("brand_overlay", ""))
-        if not brand:
-            return text
-        size = max(16, min(48, int(out_w * 0.85 / len(brand))))
-        return (
-            text
-            + f"\nDialogue: 5,{_ts(0)},{_ts(end - start)},Hook,,0,0,0,,"
-            + f"{{\\an9\\pos({out_w - 24},24)\\fs{size}\\c&HFFFFFF&}}{brand}\n"
-        )
-
-    ass = with_brand(ass_for(cap_y))
-    logger.debug("Built ASS in %.3fs", time.monotonic() - caption_began)
-    meta = {
-        "title": _clean(clip.get("title", "")),
-        "artist": _clean(clip.get("artist", "")),
-    }
-    variants: dict[str, str] | None = None
-    if isinstance(look, Mapping) and look.get("bundle"):
-        variants = {
-            platform: with_brand(ass_for(round(out_h * pct / 100.0)))
+    base_ass = ass_for(float(cap_y))
+    bundle = bool(clip.get("bundle", False))
+    variants = (
+        {
+            platform: ass_for(out_h * pct / 100.0)
             for platform, pct in PLATFORM_CAP_Y.items()
         }
-    with tempfile.TemporaryDirectory(prefix="clipgrid_") as tmp:
+        if bundle
+        else None
+    )
+    meta = {
+        "title": str(clip.get("title", name)),
+        "comment": str(clip.get("comment", "")),
+    }
+    install_fonts()
+    logger.info(
+        "Built captions for clip=%s in %.3fs (bundle=%s)",
+        name,
+        time.monotonic() - caption_began,
+        bundle,
+    )
+    with tempfile.TemporaryDirectory(prefix=f"clip_{name}_") as tmp:
         return _render_in(
             Path(tmp),
             src,
@@ -943,11 +976,12 @@ def render_clip(
             end,
             layout,
             fg_h,
-            ass,
+            base_ass,
             face=face,
             meta=meta,
             out_w=out_w,
             out_h=out_h,
             speaker=speaker,
             variants=variants,
+            out_fps=_resolve_out_fps(),
         )

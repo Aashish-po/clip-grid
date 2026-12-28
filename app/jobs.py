@@ -507,6 +507,7 @@ def clean_campaign_options(raw: dict[str, Any]) -> dict[str, Any]:
     if has_req_audio:
         auto_out["require_audio"] = require_audio
         auto_out["require_audio"] = require_audio
+        auto_out["require_audio"] = require_audio
     if target_platforms:
         auto_out["target_platforms"] = target_platforms
     out: dict[str, Any] = {
