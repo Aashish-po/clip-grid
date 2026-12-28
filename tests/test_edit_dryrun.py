@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+import unittest.mock
 from typing import Any
 
 from app.edit.dryrun import dry_run
@@ -27,7 +28,9 @@ class PurityTests(unittest.TestCase):
     def test_no_subprocess_disk_or_bump(self) -> None:
         with (
             unittest.mock.patch("subprocess.run") as sp,
-            unittest.mock.patch("builtins.open", side_effect=AssertionError("disk write")),
+            unittest.mock.patch(
+                "builtins.open", side_effect=AssertionError("disk write")
+            ),
             unittest.mock.patch("app.ctx.bump") as bump,
         ):
             dry_run(_t(), [{"op": "set_hook", "args": {"text": "hi"}}])
