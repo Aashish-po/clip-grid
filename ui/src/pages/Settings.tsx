@@ -20,18 +20,18 @@ import { z } from "zod";
 import "../styles/settings.css";
 
 const AIProviderIdSchema = z.enum([
-  'openai',
-  'anthropic',
-  'google',
-  'custom',
-  'ollama',
-  'lmstudio',
+  "openai",
+  "anthropic",
+  "google",
+  "custom",
+  "ollama",
+  "lmstudio",
 ]);
 
 const AIProtocolSchema = z.enum([
-  'openai-chat-completions',
-  'openai-responses',
-  'anthropic-messages',
+  "openai-chat-completions",
+  "openai-responses",
+  "anthropic-messages",
 ]);
 
 /**
@@ -39,9 +39,9 @@ const AIProtocolSchema = z.enum([
  * where heavy reasoning workloads accidentally run on small/fast models.
  */
 const TaskModelRoutingSchema = z.object({
-  scoring: z.string().min(1, 'Scoring model ID is required').max(128),
-  captions: z.string().min(1, 'Captions model ID is required').max(128),
-  chat: z.string().min(1, 'Chat model ID is required').max(128).optional(),
+  scoring: z.string().min(1, "Scoring model ID is required").max(128),
+  captions: z.string().min(1, "Captions model ID is required").max(128),
+  chat: z.string().min(1, "Chat model ID is required").max(128).optional(),
 });
 
 /**
@@ -49,20 +49,28 @@ const TaskModelRoutingSchema = z.object({
  * critical tasks (e.g. scoring) while leaving others unset.
  */
 const TaskFallbackModelsSchema = z.object({
-  scoring: z.string().min(1, 'Fallback model ID is required').max(128).optional(),
-  captions: z.string().min(1, 'Fallback model ID is required').max(128).optional(),
-  chat: z.string().min(1, 'Fallback model ID is required').max(128).optional(),
+  scoring: z
+    .string()
+    .min(1, "Fallback model ID is required")
+    .max(128)
+    .optional(),
+  captions: z
+    .string()
+    .min(1, "Fallback model ID is required")
+    .max(128)
+    .optional(),
+  chat: z.string().min(1, "Fallback model ID is required").max(128).optional(),
 });
 
 /**
  * Header allowlist for custom endpoints — prevents arbitrary header injection.
  */
 const AllowedHeaderKeySchema = z.enum([
-  'Authorization',
-  'x-api-key',
-  'anthropic-version',
-  'HTTP-Referer',
-  'X-Title',
+  "Authorization",
+  "x-api-key",
+  "anthropic-version",
+  "HTTP-Referer",
+  "X-Title",
 ]);
 
 const CustomHeadersSchema = z
@@ -75,9 +83,9 @@ function applyRoutingRefinements(
     taskRouting?: { scoring?: string; captions?: string; chat?: string };
     fallbackModels?: { scoring?: string; captions?: string; chat?: string };
   },
-  ctx: z.RefinementCtx
+  ctx: z.RefinementCtx,
 ) {
-  const tasks = ['scoring', 'captions', 'chat'] as const;
+  const tasks = ["scoring", "captions", "chat"] as const;
 
   for (const task of tasks) {
     const primary = data.taskRouting?.[task];
@@ -86,15 +94,19 @@ function applyRoutingRefinements(
     if (primary && backup && primary === backup) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['fallbackModels', task],
+        path: ["fallbackModels", task],
         message: `Backup model for ${task} must differ from the primary model`,
       });
     }
 
-    if (data.availableModels && backup && !data.availableModels.includes(backup)) {
+    if (
+      data.availableModels &&
+      backup &&
+      !data.availableModels.includes(backup)
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['fallbackModels', task],
+        path: ["fallbackModels", task],
         message: `Backup model "${backup}" must be in the configured model list`,
       });
     }
@@ -113,11 +125,11 @@ const AIProviderPatchSchema = z
     apiKey: z
       .string()
       .trim()
-      .transform((val) => (val === '' ? undefined : val))
+      .transform((val) => (val === "" ? undefined : val))
       .optional(),
     availableModels: z
       .array(z.string().min(1).max(128))
-      .min(1, 'At least one model must be configured')
+      .min(1, "At least one model must be configured")
       .max(100)
       .optional(),
     taskRouting: TaskModelRoutingSchema.partial().optional(),
@@ -126,7 +138,7 @@ const AIProviderPatchSchema = z
   })
   .superRefine(applyRoutingRefinements);
 
-type AITaskKey = 'scoring' | 'captions' | 'chat';
+type AITaskKey = "scoring" | "captions" | "chat";
 
 interface TaskRoutingMap {
   scoring?: string;
@@ -143,21 +155,23 @@ interface TaskMetadata {
 
 const TASK_DEFINITIONS: TaskMetadata[] = [
   {
-    key: 'scoring',
-    label: 'Clip Scoring & Hook Detection',
-    description: 'Evaluates transcript segments for viral potential and retention hooks.',
+    key: "scoring",
+    label: "Clip Scoring & Hook Detection",
+    description:
+      "Evaluates transcript segments for viral potential and retention hooks.",
     required: true,
   },
   {
-    key: 'captions',
-    label: 'Caption & Title Generation',
-    description: 'Generates 9:16 hook overlays, descriptions, and platform metadata.',
+    key: "captions",
+    label: "Caption & Title Generation",
+    description:
+      "Generates 9:16 hook overlays, descriptions, and platform metadata.",
     required: true,
   },
   {
-    key: 'chat',
-    label: 'Interactive Assistant & Refinements',
-    description: 'Handles ad-hoc prompt edits and clip script rewrites.',
+    key: "chat",
+    label: "Interactive Assistant & Refinements",
+    description: "Handles ad-hoc prompt edits and clip script rewrites.",
     required: false,
   },
 ];
@@ -190,7 +204,7 @@ const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = ({
     const errors: Record<string, string> = {};
     if (!result.success) {
       for (const issue of result.error.issues) {
-        const pathKey = issue.path.join('.');
+        const pathKey = issue.path.join(".");
         if (pathKey && !errors[pathKey]) {
           errors[pathKey] = issue.message;
         }
@@ -233,8 +247,9 @@ const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = ({
             Per-Task Model Routing &amp; Failover
           </h3>
           <p className="mt-1 text-xs text-zinc-400">
-            Bind explicit models to each pipeline stage. If a primary model hits rate limits
-            (429) or upstream errors (5xx), requests automatically fail over to its backup.
+            Bind explicit models to each pipeline stage. If a primary model hits
+            rate limits (429) or upstream errors (5xx), requests automatically
+            fail over to its backup.
           </p>
         </div>
         <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-300">
@@ -244,19 +259,22 @@ const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = ({
 
       {!hasModels ? (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300">
-          Add or discover at least one model above before assigning per-task routes.
+          Add or discover at least one model above before assigning per-task
+          routes.
         </div>
       ) : (
         <div className="divide-y divide-zinc-800/80">
           {TASK_DEFINITIONS.map((task) => {
-            const primaryVal = taskRouting[task.key] ?? '';
-            const fallbackVal = fallbackModels[task.key] ?? '';
+            const primaryVal = taskRouting[task.key] ?? "";
+            const fallbackVal = fallbackModels[task.key] ?? "";
 
             const primaryError = fieldErrors[`taskRouting.${task.key}`];
             const fallbackError = fieldErrors[`fallbackModels.${task.key}`];
 
             // Exclude the currently selected primary model from backup dropdown options
-            const backupOptions = availableModels.filter((m) => m !== primaryVal);
+            const backupOptions = availableModels.filter(
+              (m) => m !== primaryVal,
+            );
 
             return (
               <div
@@ -296,16 +314,20 @@ const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = ({
                     id={`primary-model-${task.key}`}
                     value={primaryVal}
                     disabled={disabled}
-                    onChange={(e) => handlePrimaryChange(task.key, e.target.value)}
+                    onChange={(e) =>
+                      handlePrimaryChange(task.key, e.target.value)
+                    }
                     aria-invalid={Boolean(primaryError)}
                     className={`h-9 w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
                       primaryError
-                        ? 'border-red-500/70 focus:ring-red-500/30'
-                        : 'border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30'
+                        ? "border-red-500/70 focus:ring-red-500/30"
+                        : "border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30"
                     } disabled:cursor-not-allowed disabled:opacity-50`}
                   >
                     <option value="">
-                      {task.required ? 'Select primary model...' : 'Inherit default / unset'}
+                      {task.required
+                        ? "Select primary model..."
+                        : "Inherit default / unset"}
                     </option>
                     {availableModels.map((modelId) => (
                       <option key={modelId} value={modelId}>
@@ -334,21 +356,25 @@ const TaskModelRoutingSection: React.FC<TaskModelRoutingSectionProps> = ({
                   <select
                     id={`fallback-model-${task.key}`}
                     value={fallbackVal}
-                    disabled={disabled || !primaryVal || backupOptions.length === 0}
-                    onChange={(e) => handleFallbackChange(task.key, e.target.value)}
+                    disabled={
+                      disabled || !primaryVal || backupOptions.length === 0
+                    }
+                    onChange={(e) =>
+                      handleFallbackChange(task.key, e.target.value)
+                    }
                     aria-invalid={Boolean(fallbackError)}
                     className={`h-9 w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none transition focus:ring-2 ${
                       fallbackError
-                        ? 'border-red-500/70 focus:ring-red-500/30'
-                        : 'border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30'
+                        ? "border-red-500/70 focus:ring-red-500/30"
+                        : "border-zinc-700 focus:border-indigo-500 focus:ring-indigo-500/30"
                     } disabled:cursor-not-allowed disabled:opacity-50`}
                   >
                     <option value="">
                       {!primaryVal
-                        ? 'Select primary model first'
+                        ? "Select primary model first"
                         : backupOptions.length === 0
-                          ? 'Add another model for failover'
-                          : 'None (no automatic failover)'}
+                          ? "Add another model for failover"
+                          : "None (no automatic failover)"}
                     </option>
                     {backupOptions.map((modelId) => (
                       <option key={modelId} value={modelId}>
@@ -384,31 +410,39 @@ interface ModelRatePerMillion {
  */
 const MODEL_RATES_PER_1M: Record<string, ModelRatePerMillion> = {
   // OpenAI
-  'gpt-4o': { inputUsd: 2.5, outputUsd: 10.0, cachedMultiplier: 0.5 },
-  'gpt-4o-mini': { inputUsd: 0.15, outputUsd: 0.6, cachedMultiplier: 0.5 },
-  'gpt-4.1': { inputUsd: 2.0, outputUsd: 8.0, cachedMultiplier: 0.25 },
-  'gpt-4.1-mini': { inputUsd: 0.4, outputUsd: 1.6, cachedMultiplier: 0.25 },
-  'o4-mini': { inputUsd: 1.1, outputUsd: 4.4, cachedMultiplier: 0.25 },
+  "gpt-4o": { inputUsd: 2.5, outputUsd: 10.0, cachedMultiplier: 0.5 },
+  "gpt-4o-mini": { inputUsd: 0.15, outputUsd: 0.6, cachedMultiplier: 0.5 },
+  "gpt-4.1": { inputUsd: 2.0, outputUsd: 8.0, cachedMultiplier: 0.25 },
+  "gpt-4.1-mini": { inputUsd: 0.4, outputUsd: 1.6, cachedMultiplier: 0.25 },
+  "o4-mini": { inputUsd: 1.1, outputUsd: 4.4, cachedMultiplier: 0.25 },
 
   // Anthropic
-  'claude-sonnet-4-6': { inputUsd: 3.0, outputUsd: 15.0, cachedMultiplier: 0.1 },
-  'claude-opus-4-6': { inputUsd: 15.0, outputUsd: 75.0, cachedMultiplier: 0.1 },
-  'claude-haiku-4-5': { inputUsd: 0.8, outputUsd: 4.0, cachedMultiplier: 0.1 },
+  "claude-sonnet-4-6": {
+    inputUsd: 3.0,
+    outputUsd: 15.0,
+    cachedMultiplier: 0.1,
+  },
+  "claude-opus-4-6": { inputUsd: 15.0, outputUsd: 75.0, cachedMultiplier: 0.1 },
+  "claude-haiku-4-5": { inputUsd: 0.8, outputUsd: 4.0, cachedMultiplier: 0.1 },
 
   // Google Gemini
-  'gemini-2.5-pro': { inputUsd: 1.25, outputUsd: 10.0, cachedMultiplier: 0.25 },
-  'gemini-2.5-flash': { inputUsd: 0.15, outputUsd: 0.6, cachedMultiplier: 0.25 },
-  'gemini-2.0-flash': { inputUsd: 0.1, outputUsd: 0.4, cachedMultiplier: 0.25 },
+  "gemini-2.5-pro": { inputUsd: 1.25, outputUsd: 10.0, cachedMultiplier: 0.25 },
+  "gemini-2.5-flash": {
+    inputUsd: 0.15,
+    outputUsd: 0.6,
+    cachedMultiplier: 0.25,
+  },
+  "gemini-2.0-flash": { inputUsd: 0.1, outputUsd: 0.4, cachedMultiplier: 0.25 },
 };
 
-const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
+const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
 
 function normalizeModelKey(modelId: string): string {
   return modelId
     .toLowerCase()
     .trim()
-    .replace(/^(openai|anthropic|google)\//, '') // Strip OpenRouter/relay vendor prefixes
-    .replace(/-\d{8}$/, ''); // Strip trailing YYYYMMDD snapshot tags
+    .replace(/^(openai|anthropic|google)\//, "") // Strip OpenRouter/relay vendor prefixes
+    .replace(/-\d{8}$/, ""); // Strip trailing YYYYMMDD snapshot tags
 }
 
 // oxlint-disable-next-line react/only-export-components -- Exported only for direct pricing tests in Settings.test.tsx.
@@ -428,7 +462,7 @@ export function estimateRowCostUsd(params: {
   const rate =
     MODEL_RATES_PER_1M[normalized] ??
     Object.entries(MODEL_RATES_PER_1M).find(([prefix]) =>
-      normalized.startsWith(prefix)
+      normalized.startsWith(prefix),
     )?.[1];
 
   if (!rate) {
@@ -448,12 +482,12 @@ export function estimateRowCostUsd(params: {
 
 // oxlint-disable-next-line react/only-export-components -- Exported only for direct currency formatting tests in Settings.test.tsx.
 export function formatUsd(amount: number | null): string {
-  if (amount === null) return '—';
-  if (amount === 0) return '$0.00';
-  if (amount < 0.01) return '<$0.01';
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
+  if (amount === null) return "—";
+  if (amount === 0) return "$0.00";
+  if (amount < 0.01) return "<$0.01";
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(amount);
@@ -685,10 +719,10 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Latency is the average time per provider attempt over the last 30 days,
-            including failed attempts. Each retry or fallback counts as a separate
-            request, so one task can generate several requests. Prompt contents
-            and API keys are never recorded.
+            Latency is the average time per provider attempt over the last 30
+            days, including failed attempts. Each retry or fallback counts as a
+            separate request, so one task can generate several requests. Prompt
+            contents and API keys are never recorded.
           </p>
         </div>
 
@@ -907,10 +941,14 @@ export const AIUsageSummaryCard: React.FC<AIUsageSummaryCardProps> = ({
                           {formatCompactNumber(row.requests)}
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
-                          {row.failed_requests == null ? "—" : formatCompactNumber(row.failed_requests)}
+                          {row.failed_requests == null
+                            ? "—"
+                            : formatCompactNumber(row.failed_requests)}
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
-                          {row.fallback_requests == null ? "—" : formatCompactNumber(row.fallback_requests)}
+                          {row.fallback_requests == null
+                            ? "—"
+                            : formatCompactNumber(row.fallback_requests)}
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-zinc-300">
                           {formatCompactNumber(row.input_tokens)}
@@ -1158,7 +1196,8 @@ function SystemUpdateCard({ busy, setBusy }: SystemControls) {
   const [message, setMessage] = useState<Message>(null);
   const [pendingRestart, setPendingRestart] = useState(false);
   const [restarting, setRestarting] = useState(false);
-  const restartRequired = pendingRestart || (version?.restart_required && !version.can_restart);
+  const restartRequired =
+    pendingRestart || (version?.restart_required && !version.can_restart);
 
   const handleUpdate = async () => {
     if (busy || !version || restartRequired) return;
@@ -1176,7 +1215,10 @@ function SystemUpdateCard({ busy, setBusy }: SystemControls) {
       if (!res.ok) throw new Error(res.message || "Could not update ClipGrid.");
       if (res.restarting && res.instance_id) {
         setRestarting(true);
-        setMessage({ tone: "ok", text: "Restarting ClipGrid. This page will reload automatically." });
+        setMessage({
+          tone: "ok",
+          text: "Restarting ClipGrid. This page will reload automatically.",
+        });
         const deadline = Date.now() + 90_000;
         while (Date.now() < deadline) {
           await new Promise((resolve) => window.setTimeout(resolve, 1000));
@@ -1184,12 +1226,18 @@ function SystemUpdateCard({ busy, setBusy }: SystemControls) {
             cache: "no-store",
             signal: AbortSignal.timeout(3000),
           }).catch(() => null);
-          if (next?.instance_id && next.instance_id !== res.instance_id && !next.restart_required) {
+          if (
+            next?.instance_id &&
+            next.instance_id !== res.instance_id &&
+            !next.restart_required
+          ) {
             window.location.reload();
             return;
           }
         }
-        throw new Error("ClipGrid hasn't come back online. Check the server, then reload this page.");
+        throw new Error(
+          "ClipGrid hasn't come back online. Check the server, then reload this page.",
+        );
       }
       setPendingRestart(res.restart_required);
       setMessage({
@@ -1249,10 +1297,10 @@ function SystemUpdateCard({ busy, setBusy }: SystemControls) {
             {restarting
               ? "Restarting…"
               : updating
-              ? "Updating…"
-              : restartRequired
-                ? "Restart required"
-                : "Update ClipGrid"}
+                ? "Updating…"
+                : restartRequired
+                  ? "Restart required"
+                  : "Update ClipGrid"}
           </button>
         </div>
       </div>
@@ -1863,7 +1911,9 @@ function PlatformCard({
       <header className="platform-header">
         <div className="platform-heading">
           <div className="platform-title-row">
-            <h3 id={`${platform}-title`} className="card-title">{label}</h3>
+            <h3 id={`${platform}-title`} className="card-title">
+              {label}
+            </h3>
             <span className={`chip${ready ? " ok" : ""}`}>
               {ready ? "Configured" : "Setup required"}
             </span>
@@ -1921,9 +1971,10 @@ function PlatformCard({
             const duplicate = accounts.some(
               (other) => other.id !== id && other.name.trim() === name.trim(),
             );
-            const displayName = duplicate && name.trim()
-              ? `${name.trim()} (${id})`
-              : name.trim() || id;
+            const displayName =
+              duplicate && name.trim()
+                ? `${name.trim()} (${id})`
+                : name.trim() || id;
             return (
               <li key={id} className="social-account small">
                 <span>{displayName}</span>
@@ -1932,7 +1983,9 @@ function PlatformCard({
                   className="btn-secondary"
                   disabled={!!disconnecting}
                   aria-label={`Disconnect ${displayName} from ${label}`}
-                  onClick={() => onDisconnect(id, `${label} account ${displayName}`)}
+                  onClick={() =>
+                    onDisconnect(id, `${label} account ${displayName}`)
+                  }
                 >
                   {disconnecting === id ? "Disconnecting..." : "Disconnect"}
                 </button>
@@ -2062,10 +2115,10 @@ function WebhookCard() {
 
   useEffect(() => {
     let active = true;
-    setLoadFailed(false);
     void apiFetch<UserSettingsState>("/api/settings")
       .then((s) => {
         if (!active) return;
+        setLoadFailed(false);
         if (s.discord_webhook) setDiscordUrl(s.discord_webhook);
         if (s.custom_webhook) setCustomUrl(s.custom_webhook);
         if (s.telegram_token) setTelegramToken(s.telegram_token);
@@ -2455,7 +2508,10 @@ function SourceCookiesCard() {
       setMessage({ tone: "ok", text: `Cookies saved for ${site}.` });
       reload();
     } catch (err) {
-      setMessage({ tone: "error", text: errText(err, "Could not save cookies.") });
+      setMessage({
+        tone: "error",
+        text: errText(err, "Could not save cookies."),
+      });
     } finally {
       setBusy(false);
     }
@@ -2473,7 +2529,10 @@ function SourceCookiesCard() {
       setMessage({ tone: "ok", text: `Removed cookies for ${site}.` });
       reload();
     } catch (err) {
-      setMessage({ tone: "error", text: errText(err, "Could not remove cookies.") });
+      setMessage({
+        tone: "error",
+        text: errText(err, "Could not remove cookies."),
+      });
     } finally {
       setBusy(false);
     }
@@ -2561,7 +2620,11 @@ export default function SettingsPage() {
   const [disconnectMessage, setDisconnectMessage] = useState<Message>(null);
 
   async function disconnect(id: string, accountName: string) {
-    if (disconnecting || !window.confirm(`Disconnect ${accountName} from ClipGrid?`)) return;
+    if (
+      disconnecting ||
+      !window.confirm(`Disconnect ${accountName} from ClipGrid?`)
+    )
+      return;
     setDisconnecting(id);
     setDisconnectMessage(null);
     try {
@@ -2570,7 +2633,10 @@ export default function SettingsPage() {
         { method: "DELETE" },
       );
       if (!result.ok) throw new Error("Could not disconnect this account.");
-      setDisconnectMessage({ tone: "ok", text: `Disconnected ${accountName}.` });
+      setDisconnectMessage({
+        tone: "ok",
+        text: `Disconnected ${accountName}.`,
+      });
       retryAccounts();
     } catch (err) {
       setDisconnectMessage({
