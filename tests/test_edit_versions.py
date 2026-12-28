@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.edit import store
 from app.edit.timeline import Timeline, from_clip
@@ -147,7 +148,7 @@ class VersionStoreTests(unittest.TestCase):
             orig_replace(src, dst)
 
         with (
-            unittest.mock.patch.object(os, "replace", side_effect=fail_replace),
+            mock.patch.object(os, "replace", side_effect=fail_replace),
             self.assertRaises(OSError),
         ):
             store.new_version(self.d, tl.evolve(aspect="1:1"), [], source="user")
