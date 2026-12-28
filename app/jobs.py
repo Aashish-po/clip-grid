@@ -485,7 +485,6 @@ def clean_campaign_options(raw: dict[str, Any]) -> dict[str, Any]:
         has_review = "review_before_submit" in raw
         review_before = bool(raw.get("review_before_submit", True))
         has_min_dur = False
-        min_dur_val = 0.0
         has_req_audio = False
         require_audio = True
     raw_targets = raw.get("target_platforms")
