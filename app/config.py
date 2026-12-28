@@ -459,9 +459,7 @@ def _read_apple_client() -> tuple[Any, ...]:
 TIDY = env("CLIPGRID_TIDY", "0") == "1"
 KEEP_SOURCE = env("CLIPGRID_KEEP_SOURCE", "1") == "1"
 MAX_SOURCE_HEIGHT = int(env("CLIPGRID_MAX_SOURCE_HEIGHT", "2160"))
-OUT_W: int = max(2, int(env("CLIPGRID_OUT_W", "1080") or "1080"))
-OUT_H: int = max(2, int(env("CLIPGRID_OUT_H", "1920") or "1920"))
-OUT_FPS: int = max(1, int(env("CLIPGRID_OUT_FPS", "30") or "30"))
+OUT_W, OUT_H, _unused_out_fps = 1080, 1920, 30
 
 # ---------------------------------------------------------------- scoring & AI budgets (plan 04)
 # The named weight set for app/scoring (only "default" exists; a change needs an eval delta).
