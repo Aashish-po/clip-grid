@@ -39,6 +39,7 @@ from . import cache, config, creators, ctx, db, media
 
 SOURCE = "Content Rewards"
 SOURCE_KEY = "contentrewards"
+_PUBLIC_PAGE_UA = {"User-Agent": "Mozilla/5.0"}
 # /c/campaigns is the signed-in member list; the public catalogue lives at /c/discover.
 PAGE = "https://contentrewards.com/c/discover"
 DETAIL = "https://contentrewards.com/c/campaigns/{id}"
@@ -149,11 +150,9 @@ def _page(url: str, fixture_name: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Only http and https URLs are permitted.")
     try:
-        from . import profiles
-
         r = httpx.get(
             url,
-            headers={**profiles.UA, "Accept": "text/html"},
+            headers={**_PUBLIC_PAGE_UA, "Accept": "text/html"},
             timeout=20,
             follow_redirects=True,
         )
