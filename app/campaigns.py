@@ -620,7 +620,8 @@ class CampaignProvider(Protocol):
 
     def fetch_discover(self) -> list[dict[str, Any]]: ...
 
-    def fetch_detail(self, ext_id: str) -> dict[str, Any]: ...
+    def fetch_detail(self, ext_id: str) -> dict[str, Any]:
+        raise NotImplementedError
 
 
 class ContentRewardsProvider:
