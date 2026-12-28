@@ -98,8 +98,8 @@ def _write(name: str, data: Any) -> None:
         tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
         try:
             tmp.chmod(0o600)  # these hold posting tokens: readable by the app only
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Could not set secure permissions on %s: %s", tmp, exc)
         tmp.replace(d / name)
         if name == "settings.json":
             _settings_mem[ctx.uid()] = {**SETTING_DEFAULTS, **data}
@@ -351,8 +351,8 @@ def _link_key() -> bytes:
                 tmp.write_bytes(secrets.token_bytes(32))
                 try:
                     tmp.chmod(0o600)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.warning("Could not set secure permissions on %s: %s", tmp, exc)
                 os.replace(tmp, f)
     return f.read_bytes()
 
