@@ -251,6 +251,8 @@ def main() -> int:
                 "tests/test_discover.py",
                 "tests/test_campaigns.py",
                 "tests/test_campaign_clips.py",
+                "tests/test_campaign_providers.py",
+                "tests/test_campaign_v2.py",
                 "tests/test_transcript_edit.py",
             ],
             "local",

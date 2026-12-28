@@ -157,8 +157,6 @@ class SchemasTests(unittest.TestCase):
             quiet_hours_start="22:00",
             quiet_hours_end="08:00",
             tour_done=True,
-            path="/data",
-            move=False,
         )
         self.assertEqual(settings.ai_provider, "gemini")
         self.assertEqual(settings.posting_interval, 60)

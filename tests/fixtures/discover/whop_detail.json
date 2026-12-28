@@ -1,0 +1,21 @@
+{
+  "campaigns": {
+    "whop-fixture-01": {
+      "id": "whop-fixture-01",
+      "title": "Whop Creator Sprint",
+      "brand": "Whop Labs",
+      "description": "Clip the best creator moments from https://www.twitch.tv/whopcreator.",
+      "brief": "Full brief: Post 9:16 vertical clips (15-60s) with #whopsprint and clear captions.\nSource: https://www.twitch.tv/whopcreator",
+      "budgetTotalRaw": 5000,
+      "budgetSpentRaw": 1200,
+      "creatorCountRaw": 42,
+      "platforms": ["tiktok", "youtube"],
+      "hashtags": ["whopsprint", "clips"],
+      "isVerified": true,
+      "pay": [
+        {"platform": "tiktok", "rate": 3.5, "min_payout": 10, "max_payout": 500},
+        {"platform": "youtube", "rate": 4.25, "min_payout": 15, "max_payout": 750}
+      ]
+    }
+  }
+}

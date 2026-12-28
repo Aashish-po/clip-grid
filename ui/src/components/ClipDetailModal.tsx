@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Check,
@@ -18,6 +18,7 @@ import {
   formatDuration,
   resolveClipPoster,
 } from "../lib/clips";
+import { apiFetch } from "../lib/api";
 
 interface ClipMediaPreviewProps {
   item: ClipItem;
@@ -149,6 +150,11 @@ export function ClipDetailModal({
     transcript?: string;
   } | null>(null);
   const [prevItemKey, setPrevItemKey] = useState<string | null>(null);
+  const requestAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => requestAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (!item) return;
@@ -226,15 +232,20 @@ export function ClipDetailModal({
     if (!item || aiGenerating) return;
     setAiGenerating(true);
     setAiError(null);
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
     try {
-      const res = await fetch(
+      const data = await apiFetch<{
+        title?: string;
+        hook?: string;
+        description?: string;
+        hashtags?: string[];
+        transcript?: string;
+      }>(
         `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/generate-copy`,
-        { method: "POST" },
+        { method: "POST", signal: controller.signal },
       );
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.detail || "AI generation failed");
-      }
       setGeneratedOverride({
         title: data.title,
         hook: data.hook,
@@ -271,12 +282,22 @@ export function ClipDetailModal({
     setSavingCopy(true);
     setManualError(null);
     setSavedMsg(null);
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
     try {
-      const res = await fetch(
+      const data = await apiFetch<{
+        title?: string;
+        hook?: string;
+        description?: string;
+        hashtags?: string[];
+        transcript?: string;
+      }>(
         `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/text`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             title: draftTitle.trim(),
             hook: draftHook.trim(),
@@ -288,10 +309,6 @@ export function ClipDetailModal({
           }),
         },
       );
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.detail || "Failed to save copy");
-      }
       setGeneratedOverride({
         title: data.title,
         hook: data.hook,

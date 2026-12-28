@@ -122,7 +122,10 @@ log_info "Upgrading pip and installing dependencies..."
 "$VENV_PY" -m pip install --upgrade pip >/dev/null
 
 if [[ -f "$REPO_ROOT/pyproject.toml" ]]; then
-  "$VENV_PY" -m pip install -e ".[dev]" || "$VENV_PY" -m pip install -r "$REPO_ROOT/requirements.txt"
+  if ! "$VENV_PY" -m pip install -e ".[dev]"; then
+    log_warn "Editable install with dev extras failed; falling back to requirements.txt."
+    "$VENV_PY" -m pip install -r "$REPO_ROOT/requirements.txt"
+  fi
 elif [[ -f "$REPO_ROOT/requirements.txt" ]]; then
   "$VENV_PY" -m pip install -r "$REPO_ROOT/requirements.txt"
 else

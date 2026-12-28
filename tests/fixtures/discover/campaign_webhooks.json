@@ -1,0 +1,22 @@
+{
+  "events": [
+    {
+      "external_event_id": "evt_fixture_pending_001",
+      "source_provider": "contentrewards",
+      "campaign_key": "",
+      "amount_cents": 1500,
+      "currency": "USD",
+      "status": "pending",
+      "views": 3000
+    },
+    {
+      "external_event_id": "evt_fixture_approved_002",
+      "source_provider": "whop",
+      "campaign_key": "",
+      "amount_cents": 4200,
+      "currency": "USD",
+      "status": "approved",
+      "views": 8400
+    }
+  ]
+}

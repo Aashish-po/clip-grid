@@ -1,15 +1,20 @@
 /* Campaign detail drawer with participation banner, compliance checklist, dual-source clip adder, and submissions list. */
 
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Check,
   Copy,
   ExternalLink,
+  Radio,
+  Scissors,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import {
+  formatClipDuration,
+  getCampaignStreams,
   membershipLabel,
   money,
   payLabel,
@@ -17,6 +22,7 @@ import {
   type CampaignDetail,
   type CampaignSubmission,
   type CreatorProfile,
+  type CuratedStream,
 } from "../../api/campaigns";
 import ClipSubmissionDropzone, {
   type SelectedClipMetadata,
@@ -75,10 +81,71 @@ export default function CampaignDrawer({
   onSubModalChange,
   onClose,
 }: CampaignDrawerProps) {
+  const navigate = useNavigate();
+  const [drawerTab, setDrawerTab] = useState<"details" | "streams">("details");
+  const [streams, setStreams] = useState<CuratedStream[]>([]);
+  const [streamsLoading, setStreamsLoading] = useState(false);
+  const [streamsNotes, setStreamsNotes] = useState<string[]>([]);
   const [selectedMeta, setSelectedMeta] =
     useState<SelectedClipMetadata | null>(null);
   const [hashtagsCopied, setHashtagsCopied] = useState(false);
+  const [calcViews, setCalcViews] = useState(10_000);
   const dropzoneRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (drawerTab !== "streams") return;
+    const controller = new AbortController();
+    let active = true;
+    const load = async () => {
+      setStreamsLoading(true);
+      try {
+        const res = await getCampaignStreams(detail.key, controller.signal);
+        if (active && !controller.signal.aborted) {
+          setStreams(res.streams || []);
+          setStreamsNotes(res.notes || []);
+        }
+      } catch {
+        if (active && !controller.signal.aborted) {
+          setStreams([]);
+          setStreamsNotes(["Couldn't load source streams right now."]);
+        }
+      } finally {
+        if (active && !controller.signal.aborted) setStreamsLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [drawerTab, detail.key]);
+
+  const handleCreateClip = (stream: CuratedStream) => {
+    const params = new URLSearchParams();
+    params.set("source_url", stream.url);
+    params.set("campaign_key", detail.key);
+    if (creatorId) params.set("creator_id", creatorId);
+    if (requiredTags.length > 0) params.set("hashtags", requiredTags.join(" "));
+    params.set("aspect", requirements?.aspect_ratio ?? "9:16");
+    try {
+      window.sessionStorage.setItem(
+        "clipgrid.activeCampaign",
+        JSON.stringify({
+          key: detail.key,
+          title: detail.title,
+          brand: detail.brand,
+          brief: detail.brief || detail.about,
+          hashtags: requiredTags,
+          aspect: requirements?.aspect_ratio ?? "9:16",
+          source_url: stream.url,
+          creator_id: creatorId || "",
+        }),
+      );
+    } catch {
+      // sessionStorage may be unavailable in private browsing.
+    }
+    navigate(`/app/jobs/new?${params.toString()}`);
+  };
 
   useEffect(() => {
     if (focusUpload && dropzoneRef.current) {
@@ -141,6 +208,11 @@ export default function CampaignDrawer({
             <span className="campaign-source-pill">
               {sourceLabel(detail.source)}
             </span>
+            {(detail.alt_sources || []).map((alt) => (
+              <span key={alt} className="campaign-source-pill">
+                + {sourceLabel(alt)}
+              </span>
+            ))}
           </div>
           <button
             type="button"
@@ -161,6 +233,113 @@ export default function CampaignDrawer({
           <h2 id="campaign-detail-title">{detail.title}</h2>
           <p className="campaign-detail-summary">{detail.about}</p>
 
+          <div
+            className="campaign-subtabs"
+            role="tablist"
+            aria-label="Campaign drawer sections"
+            style={{ marginBottom: 14 }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === "details"}
+              onClick={() => setDrawerTab("details")}
+            >
+              Details &amp; clips
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === "streams"}
+              onClick={() => setDrawerTab("streams")}
+            >
+              <Radio size={13} aria-hidden="true" /> Source Streams &amp; VODs
+            </button>
+          </div>
+
+          {drawerTab === "streams" ? (
+            <section
+              className="campaign-streams"
+              aria-label="Source streams and VODs"
+            >
+              {streamsLoading ? (
+                <p className="campaign-muted-note">Loading approved streams…</p>
+              ) : streams.length === 0 ? (
+                <div className="campaign-empty" style={{ padding: "20px 12px" }}>
+                  <p>No active live streams or recent VODs found for this campaign.</p>
+                  {streamsNotes.map((note) => (
+                    <small key={note} className="campaign-muted-note">
+                      {note}
+                    </small>
+                  ))}
+                </div>
+              ) : (
+                <div className="campaign-stream-list">
+                  {streams.map((stream) => (
+                    <article key={stream.id} className="campaign-stream-card">
+                      {stream.thumb ? (
+                        <img
+                          className="campaign-stream-thumb"
+                          src={stream.thumb}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="campaign-stream-thumb campaign-stream-thumb-empty">
+                          <Radio size={18} aria-hidden="true" />
+                        </div>
+                      )}
+                      <div className="campaign-stream-body">
+                        <div className="campaign-stream-meta">
+                          {stream.is_live && (
+                            <span className="campaign-live-badge">LIVE</span>
+                          )}
+                          <span className="campaign-source-pill">
+                            {stream.platform}
+                          </span>
+                          {stream.viewers > 0 && (
+                            <small>
+                              {stream.viewers.toLocaleString()}{" "}
+                              {stream.is_live ? "watching" : "views"}
+                            </small>
+                          )}
+                          {stream.duration_sec > 0 && (
+                            <small>
+                              {formatClipDuration(stream.duration_sec)}
+                            </small>
+                          )}
+                        </div>
+                        <strong>{stream.title}</strong>
+                        {stream.channel_name && (
+                          <span className="campaign-muted-note">
+                            {stream.channel_name}
+                          </span>
+                        )}
+                        <div className="campaign-stream-actions">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => handleCreateClip(stream)}
+                          >
+                            <Scissors size={14} aria-hidden="true" /> Create Clip
+                          </button>
+                          <a
+                            className="btn-secondary"
+                            href={stream.url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open <ExternalLink size={13} aria-hidden="true" />
+                          </a>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : (
+          <>
           {membership ? (
             <section className="campaign-participation" aria-label="Participation">
               <div className="campaign-participation-head">
@@ -301,6 +480,32 @@ export default function CampaignDrawer({
             </div>
           ) : null}
 
+          {!detail.pool && detail.rate > 0 && (
+            <section className="campaign-payout-calc" aria-label="Payout calculator">
+              <div className="campaign-payout-calc-head">
+                <h3>Payout calculator</h3>
+                <strong>{money((calcViews / 1000) * detail.rate)}</strong>
+              </div>
+              <label className="campaign-field">
+                <span>
+                  Estimated views:{" "}
+                  <strong>{calcViews.toLocaleString()}</strong> (
+                  {money(detail.rate)} / 1K)
+                </span>
+                <input
+                  type="range"
+                  min={1_000}
+                  max={500_000}
+                  step={1_000}
+                  value={calcViews}
+                  onChange={(event) =>
+                    setCalcViews(Number(event.target.value) || 1_000)
+                  }
+                />
+              </label>
+            </section>
+          )}
+
           {detail.hashtags.length > 0 && (
             <p className="campaign-hashtags">{detail.hashtags.join(" ")}</p>
           )}
@@ -388,6 +593,8 @@ export default function CampaignDrawer({
                 </a>
               )}
             </div>
+          )}
+          </>
           )}
         </div>
       </section>

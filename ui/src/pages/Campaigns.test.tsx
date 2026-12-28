@@ -165,7 +165,7 @@ it("joins a campaign optimistically and loads earnings lazily", async () => {
   expect(await screen.findByRole("button", { name: "Upload Clip" })).toBeVisible();
 
   fireEvent.click(screen.getByRole("tab", { name: "Earnings" }));
-  expect(await screen.findByText("Estimated Total")).toBeVisible();
+  expect(await screen.findByText("Total Earned")).toBeVisible();
   expect(await screen.findAllByText("$12")).not.toHaveLength(0);
   expect(earningsCalls).toHaveLength(1);
 });

@@ -229,6 +229,13 @@ ASR_MODEL_NE_SHA256 = (env("CLIPGRID_ASR_MODEL_NE_SHA256") or "").strip().lower(
 DATABASE_URL = (
     env("DATABASE_URL") or f"sqlite:///{(DATA_DIR / 'clipgrid.db').as_posix()}"
 )
+# The example .env ships POSTGRES_PASSWORD=change-me. A database reachable by anyone
+# behind a guessable password is worse than a server that refuses to start.
+if not DATABASE_URL.startswith("sqlite") and "change-me" in DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL still uses the example password 'change-me'. "
+        "Set a strong password in .env before starting the server."
+    )
 # Commercials and "be right back" screens are stitched into streams. A clip taken from one is worthless, so those
 # seconds can be found and left out. It is off by default: it reads the whole video once, which is not free, and
 # a video that is meant to be still must not lose its clips. CLIPGRID_SKIP_STATIC=1 turns it on.
@@ -330,6 +337,19 @@ ALLOWED_SITES = tuple(
 # being unavailable must never take the rest of the dashboard down with it.
 DISCOVER = env("CLIPGRID_DISCOVER", "1") != "0"
 CAMPAIGNS = env("CLIPGRID_CAMPAIGNS", "1") != "0"
+# V2 write/submission, auto-submit, and webhook ledger surfaces can be dark-launched behind this flag.
+CAMPAIGNS_V2 = env("CLIPGRID_CAMPAIGNS_V2", "0") == "1"
+# Optional API keys for curated campaign stream/VOD lookups (falls back to public endpoints when unset).
+YOUTUBE_API_KEY = env("YOUTUBE_API_KEY", "").strip()
+TWITCH_CLIENT_ID = env("TWITCH_CLIENT_ID", "").strip()
+TWITCH_CLIENT_SECRET = env("TWITCH_CLIENT_SECRET", "").strip()
+CAMPAIGN_WEBHOOK_SECRET = env("CLIPGRID_CAMPAIGN_WEBHOOK_SECRET", "").strip()
+# When set, campaign webhooks are verified with Svix signing (svix-id/svix-timestamp/svix-signature)
+# using this endpoint secret, instead of the plain shared-secret header. Both sign with HMAC-SHA256.
+SVIX_WEBHOOK_SECRET = env("CLIPGRID_SVIX_WEBHOOK_SECRET", "").strip()
+SVIX_WEBHOOK_TOLERANCE_SEC = max(
+    0, int(env("CLIPGRID_SVIX_WEBHOOK_TOLERANCE_SEC", "300"))
+)
 # The largest logo a campaign may upload. The Gate allows this much (plus a little for the multipart
 # envelope) through for a campaign logo; every other request stays at its normal cap.
 MAX_LOGO_MB = max(1, min(26, int(env("CLIPGRID_MAX_LOGO_MB", "8"))))

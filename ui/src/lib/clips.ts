@@ -76,12 +76,11 @@ export const clipDownloadUrl = (item: ClipItem): string | null => {
   return `/media/${item.jobId}/${filename}?download=1`;
 };
 
-/** Video URL for preview playback */
+/** Video URL for preview playback. Absolute URLs are blocked by the page CSP, so only same-origin paths are returned. */
 export const clipVideoUrl = (item: ClipItem): string | null => {
   if (!item.clip.file) return null;
-  if (item.clip.file.startsWith("/") || item.clip.file.startsWith("http")) {
-    return item.clip.file;
-  }
+  if (item.clip.file.startsWith("/")) return item.clip.file;
+  if (/^https?:\/\//i.test(item.clip.file)) return null;
   return `/media/${item.jobId}/${item.clip.file}`;
 };
 

@@ -23,6 +23,7 @@ from fastapi import (
     Query,
     Request,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     RedirectResponse,
     Response,
@@ -32,6 +33,8 @@ from app import (
     account,
     accounts,
     ai,
+    ai_resilience,
+    ai_security,
     ai_telemetry,
     auth,
     config,
@@ -718,20 +721,36 @@ async def test_webhook(
         "timestamp": datetime.now(UTC).isoformat(),
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                safe_url,
-                json=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": "ClipGrid-Webhook/1.0",
-                },
-            )
-            return {
-                "ok": response.status_code < 400,
-                "status_code": response.status_code,
-                "body": response.text[:300] if response.status_code >= 400 else None,
-            }
+        # Pinned-DNS POST: the validated IP is connected to directly and the hostname
+        # travels in Host/SNI, so the request cannot be re-resolved to an internal address.
+        response = await run_in_threadpool(
+            ai_security.ssrf_safe_request,
+            "POST",
+            safe_url,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "ClipGrid-Webhook/1.0",
+            },
+            connect_timeout=5.0,
+            total_timeout=10.0,
+            max_response_bytes=64 * 1024,
+            json=payload,
+        )
+        return {
+            "ok": response.status_code < 400,
+            "status_code": response.status_code,
+            "body": response.text[:300] if response.status_code >= 400 else None,
+        }
+    except ai_security.SSRFSecurityError as e:
+        raise HTTPException(400, f"Webhook URL is not allowed: {e}") from e
+    except ai_resilience.TransientProviderError as e:
+        # The target answered 429/5xx: report it, do not raise.
+        logger.warning("Transient webhook delivery failure", exc_info=True)
+        return {
+            "ok": False,
+            "status_code": getattr(e, "status_code", None),
+            "body": "Temporary upstream failure. Please retry.",
+        }
     except httpx.HTTPError as e:
         # Never echo the webhook URL (it carries a secret token) back.
         raise HTTPException(

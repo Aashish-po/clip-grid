@@ -6,6 +6,7 @@ use and return usage figures.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -28,7 +29,9 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from app import (
     campaigns,
     config,
+    connected_accounts,
     ctx,
+    svix_webhooks,
 )
 from app.http_helpers import (
     _feature_off,
@@ -44,13 +47,85 @@ router = APIRouter()
 
 
 @router.get("/api/campaigns")
-def list_campaigns() -> dict[str, Any]:
+def list_campaigns(request: Request) -> Response:
     _feature_off(config.CAMPAIGNS)
     _throttle("campaigns:" + ctx.uid(), 60, 60)
+    etag = f'"{ctx.version()}:{int(bool(config.CAMPAIGNS_V2))}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
     try:
-        return _lookup(campaigns.merged)
+        payload = _lookup(campaigns.merged)
+        return JSONResponse(payload, headers=headers)
     except campaigns.Unavailable as e:
         raise HTTPException(503, "Campaigns are temporarily unavailable.") from e
+
+
+# ================================================================ connected accounts
+
+
+@router.get("/api/campaigns/accounts")
+def list_connected_accounts() -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    _throttle("campaigns:" + ctx.uid(), 60, 60)
+    return {"accounts": connected_accounts.list_accounts()}
+
+
+@router.post("/api/campaigns/accounts")
+def create_connected_account(body: dict[str, Any] = Body(...)) -> JSONResponse:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        saved = connected_accounts.connect_account(body)
+        return JSONResponse(saved, status_code=201)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/campaigns/accounts/{account_id}/verify")
+def verify_connected_account(
+    account_id: str,
+    body: dict[str, Any] = Body(default={}),
+) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    _throttle("campaigns:" + ctx.uid(), 30, 60)
+    try:
+        return campaigns.verify_connected_account(account_id, body)
+    except campaigns.NotFound as e:
+        raise HTTPException(404, "No such connected account") from e
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/campaigns/accounts/{account_id}/confirm")
+def confirm_connected_account(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        return connected_accounts.confirm_account(account_id)
+    except KeyError as e:
+        raise HTTPException(404, "No such connected account") from e
+
+
+@router.post("/api/campaigns/accounts/{account_id}/rotate-secret")
+def rotate_connected_account_secret(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    try:
+        return connected_accounts.rotate_webhook_secret(account_id)
+    except KeyError as e:
+        raise HTTPException(404, "No such connected account") from e
+
+
+@router.delete("/api/campaigns/accounts/{account_id}")
+def delete_connected_account(account_id: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    if not connected_accounts.disconnect_account(account_id):
+        raise HTTPException(404, "No such connected account")
+    return {"ok": True}
 
 
 @router.get("/api/campaigns/earnings")
@@ -102,6 +177,69 @@ def export_campaign_earnings_csv(
     )
 
 
+@router.get("/api/campaigns/{key}/streams")
+def get_campaign_streams(key: str) -> dict[str, Any]:
+    _feature_off(config.CAMPAIGNS)
+    _throttle("campaigns:" + ctx.uid(), 60, 60)
+    key = _campaign_key_or_400(key)
+    try:
+        return _lookup(campaigns.get_campaign_streams, key)
+    except campaigns.NotFound as e:
+        raise HTTPException(404, "No such campaign") from e
+    except campaigns.Unavailable as e:
+        raise HTTPException(503, "Campaign streams are temporarily unavailable.") from e
+
+
+@router.post("/api/campaigns/webhooks/{provider}")
+async def ingest_campaign_webhook(provider: str, request: Request) -> JSONResponse:
+    _feature_off(config.CAMPAIGNS)
+    _feature_off(config.CAMPAIGNS_V2)
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(400, "Empty webhook payload")
+    if svix_webhooks.enabled():
+        if not svix_webhooks.verify(
+            raw,
+            request.headers.get("svix-id", ""),
+            request.headers.get("svix-timestamp", ""),
+            request.headers.get("svix-signature", ""),
+        ):
+            raise HTTPException(401, "Invalid webhook signature")
+    else:
+        secret = config.CAMPAIGN_WEBHOOK_SECRET
+        if secret:
+            import hmac
+
+            provided = request.headers.get("x-campaign-webhook-secret", "")
+            if not hmac.compare_digest(provided, secret):
+                raise HTTPException(401, "Invalid webhook signature")
+    try:
+        body = json.loads(raw)
+    except ValueError as e:
+        raise HTTPException(400, "Webhook body must be valid JSON") from e
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Webhook body must be a JSON object")
+    try:
+        event = campaigns.record_ledger_event(
+            campaign_key=str(body.get("campaign_key") or ""),
+            submission_id=str(body.get("submission_id") or "") or None,
+            source_provider=provider,
+            external_event_id=str(
+                body.get("external_event_id") or body.get("event_id") or ""
+            )
+            or None,
+            amount_cents=int(body.get("amount_cents") or 0),
+            currency=str(body.get("currency") or "USD"),
+            status=str(body.get("status") or "pending"),
+            views=int(body.get("views") or 0),
+        )
+        return JSONResponse(
+            event, status_code=200 if event.get("deduplicated") else 201
+        )
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @router.get("/api/campaigns/{cid}")
 def get_campaign(cid: str) -> dict[str, Any]:
     _feature_off(config.CAMPAIGNS)
@@ -134,14 +272,17 @@ def create_campaign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 _KEY_HEX = {ch: ch for ch in "0123456789abcdef"}
 _KEY_DASH = {"-": "-"}
 _SUB_ID_RE = re.compile(r"^sub_[0-9a-f]{8,24}$")
+_OWN_OR_UUID_RE = re.compile(
+    r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+)
+_PROVIDER_KEY_RE = re.compile(r"^[a-z]{2,24}:[A-Za-z0-9][A-Za-z0-9_\-]{3,63}$")
 
 
 def _campaign_key_or_400(key: str) -> str:
     checked = (key or "").strip().lower()
-    if not re.fullmatch(
-        r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
-        checked,
-    ):
+    if _PROVIDER_KEY_RE.fullmatch(checked):
+        return checked
+    if not _OWN_OR_UUID_RE.fullmatch(checked):
         raise HTTPException(400, "Invalid campaign key")
     return "".join(_KEY_HEX[ch] if ch in _KEY_HEX else _KEY_DASH[ch] for ch in checked)
 

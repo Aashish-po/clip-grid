@@ -1,0 +1,19 @@
+{
+    "campaigns": [
+        {
+            "id": "whop7f3a91b2",
+            "title": "Whop Brand Boost",
+            "brand": "Whop Brand",
+            "category": "Creator economy",
+            "description": "Promote Whop products on social clips.",
+            "payoutSortRaw": 3.0,
+            "type": "cpm",
+            "isVerified": true,
+            "requiresApplication": false,
+            "platforms": [
+                "tiktok",
+                "youtube"
+            ]
+        }
+    ]
+}

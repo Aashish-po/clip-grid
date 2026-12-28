@@ -35,14 +35,22 @@ export class ApiError extends Error {
   }
 }
 
+// Requests that never answer must not leave a caller's spinner stuck forever.
+const API_TIMEOUT_MS = 30_000
+
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers)
   if (!(options?.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  const timeout = AbortSignal.timeout(API_TIMEOUT_MS)
+  const signal = options?.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout
   const res = await fetch(path, {
     ...options,
     headers,
+    signal,
     credentials: 'include',
   })
   if (!res.ok) {
@@ -103,8 +111,10 @@ export function usePoll<T>(
     let timer: ReturnType<typeof setTimeout> | undefined
     let controller: AbortController | undefined
 
+    let pending = false
     const poll = async () => {
-      if (!active || document.visibilityState !== 'visible') return
+      if (!active || pending || document.visibilityState !== 'visible') return
+      pending = true
       const current = new AbortController()
       controller = current
       try {
@@ -118,6 +128,7 @@ export function usePoll<T>(
           setError(reason instanceof Error ? reason.message : 'Could not refresh this page.')
         }
       } finally {
+        pending = false
         if (active && !current.signal.aborted) {
           setLoading(false)
           if (document.visibilityState === 'visible') {
@@ -154,17 +165,40 @@ export function useSync(): SyncState | null {
   const [syncState, setSyncState] = useState<SyncState | null>(null)
   useEffect(() => {
     let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | undefined
     const poll = async () => {
+      if (!active || document.visibilityState !== 'visible') return
+      const current = new AbortController()
+      controller = current
       try {
-        const data = await apiFetch<SyncState>('/api/sync')
-        if (active) setSyncState(data)
+        const data = await apiFetch<SyncState>('/api/sync', { signal: current.signal })
+        if (active && !current.signal.aborted) setSyncState(data)
       } catch {
         // silent retry on network blip
+      } finally {
+        if (active && document.visibilityState === 'visible') {
+          timer = setTimeout(() => void poll(), 3000)
+        }
       }
-      if (active) setTimeout(poll, 3000)
     }
-    queueMicrotask(poll)
-    return () => { active = false }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (timer) clearTimeout(timer)
+        controller?.abort()
+      } else {
+        if (timer) clearTimeout(timer)
+        void poll()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (document.visibilityState === 'visible') queueMicrotask(poll)
+    return () => {
+      active = false
+      if (timer) clearTimeout(timer)
+      controller?.abort()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
   return syncState
 }

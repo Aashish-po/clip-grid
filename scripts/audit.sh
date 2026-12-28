@@ -14,11 +14,13 @@ STRICT=0
 FAST=0
 ONLY_CHECKS=""
 SKIP_CHECKS=""
+KEEP_LOGS=0
 # Temporary waiver: Pillow 13.0.0 is latest on PyPI; no fixed wheel yet (review after 2027-01-15).
 IGNORE_VULNS="${PIP_AUDIT_IGNORE_VULNS:-CVE-2026-137940,GHSA-rr9w-vmjp-9cg9}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOG_DIR="${AUDIT_LOG_DIR:-${TMPDIR:-/tmp}/clipgrid-audit}"
 
 cd "$REPO_ROOT"
 
@@ -48,6 +50,7 @@ PASSED_LIST=()
 WAIVED_LIST=()
 WARNED_LIST=()
 CURRENT_STEP="initialization"
+CURRENT_LOG=""
 
 log() {
     [[ "$QUIET" -eq 1 ]] && return
@@ -83,6 +86,13 @@ fail() {
 on_err() {
     local code=$?
     fail "Audit failed during ${CURRENT_STEP} (exit code ${code})"
+    if [[ -n "$CURRENT_LOG" && -f "$CURRENT_LOG" ]]; then
+        echo "Saved step log: $CURRENT_LOG" >&2
+        if [[ "$CURRENT_STEP" == "Backend Tests" ]]; then
+            echo "--- Last 40 lines of Backend Tests log ---" >&2
+            tail -n 40 "$CURRENT_LOG" >&2 || true
+        fi
+    fi
 }
 trap on_err ERR
 
@@ -104,6 +114,7 @@ Options:
   --fix                     Apply Ruff & ESLint auto-fixes
   --fast                    Run fast static checks only (ruff,format,mypy,typecheck,lint,test)
   --strict                  Fail if optional tools (bandit, pip-audit, shellcheck) are missing
+  --keep-logs               Keep per-step logs even when all checks pass
   --ignore-vuln LIST        Comma-separated CVE/GHSA/PYSEC IDs for pip-audit (or PIP_AUDIT_IGNORE_VULNS)
   --only LIST               Comma-separated checks to run (e.g. ruff,mypy,bandit)
   --skip LIST               Comma-separated checks to skip (e.g. backend,build)
@@ -169,6 +180,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --strict)
             STRICT=1
+            shift
+            ;;
+        --keep-logs)
+            KEEP_LOGS=1
             shift
             ;;
         --ignore-vuln)
@@ -338,9 +353,25 @@ fi
 # Helpers
 ###############################################################################
 
+mkdir -p "$LOG_DIR"
+RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+
+cleanup_logs() {
+    local rc=$?
+    if [[ "$rc" -eq 0 && "$KEEP_LOGS" -eq 0 ]]; then
+        rm -rf "${LOG_DIR:?}/${RUN_ID}" 2>/dev/null || true
+    fi
+}
+trap cleanup_logs EXIT
+
 run() {
     local title="$1"
     shift
+    local slug
+    slug="$(printf '%s' "$title" | tr '[:upper:] ' '[:lower:]_' | tr -cs 'a-z0-9_-' '_')"
+    local step_dir="${LOG_DIR}/${RUN_ID}"
+    mkdir -p "$step_dir"
+    CURRENT_LOG="${step_dir}/${slug}.log"
     CURRENT_STEP="$title"
 
     log ""
@@ -352,7 +383,17 @@ run() {
         echo
     fi
 
-    "$@"
+    # Tee stdout/stderr so failures preserve full context without losing exit status.
+    set +e
+    "$@" > >(tee "$CURRENT_LOG") 2> >(tee -a "$CURRENT_LOG" >&2)
+    local rc=$?
+    set -e
+    wait || true
+
+    if [[ "$rc" -ne 0 ]]; then
+        return "$rc"
+    fi
+
     ok "$title"
 }
 
@@ -497,7 +538,7 @@ check_pip_audit() {
 
 check_backend() {
     if [[ -f tests/run.py ]]; then
-        CLIPGRID_TEST_JOBS="$JOBS" run "Backend Tests" "$PYTHON_BIN" tests/run.py
+        CLIPGRID_TEST_JOBS="$JOBS" PYTHONUTF8=1 run "Backend Tests" "$PYTHON_BIN" -X utf8 tests/run.py
     else
         warn "Backend Tests (tests/run.py not found)"
     fi

@@ -707,13 +707,14 @@ def _run_post(post_id: int) -> None:
             conn.commit()
 
     except Exception as e:  # noqa: BLE001
-        # NOTE: accounts.TokenRefreshError (incl. its retryable flag) is not
-        # handled specially here; it falls through to the generic retry below.
         error_msg = str(e)[-300:]
-        error_class = "transient" if int(row.attempt or 0) < 2 else "permanent"
+        permanent = isinstance(e, accounts.TokenRefreshError) and not e.retryable
+        error_class = (
+            "permanent" if permanent or int(row.attempt or 0) >= 2 else "transient"
+        )
 
         with db.engine.connect() as conn:
-            if int(row.attempt or 0) < 2:
+            if not permanent and int(row.attempt or 0) < 2:
                 conn.execute(
                     db.posts.update()
                     .where(db.posts.c.id == post_id)
@@ -754,6 +755,25 @@ def _run_post(post_id: int) -> None:
     _mirror_post(post_id)
 
 
+def _reconcile_state(row: Any) -> str:
+    """After a crash, ask the platform whether the post landed before retrying it."""
+    # Already committed to the platform before the crash: keep it published even
+    # if the platform check is unavailable now.
+    if row.platform_post_id:
+        return PUBLISHED
+    if str(row.platform) != "youtube":
+        return PROCESSING
+    acc = accounts.get(row.account_id)
+    if not acc:
+        return PROCESSING
+    try:
+        with ctx.as_user(str(row.user_id)):
+            exists = accounts.youtube_video_exists(acc, str(row.remote_handle))
+    except Exception:  # noqa: BLE001 - unknown must not publish a duplicate
+        return PROCESSING
+    return PUBLISHED if exists else PROCESSING
+
+
 def reconcile() -> int:
     """
     Reconcile half-finished posts after a crash.
@@ -792,15 +812,26 @@ def reconcile() -> int:
                 healed += 1
                 continue
 
-            # Move to RETRY_WAIT so the upload is retried and verified.
-            # Actual platform verification happens in _run_post on retry.
+            # A crash left this post mid-upload. The platform may or may not have
+            # accepted it, so check the stored handle before deciding to retry.
+            state = _reconcile_state(row)
             with db.engine.connect() as conn:
                 conn.execute(
                     db.posts.update()
                     .where(db.posts.c.id == row.id)
                     .values(
-                        state=RETRY_WAIT,
+                        state=state,
                         updated_at=now,
+                        **(
+                            {
+                                "platform_post_id": remote_handle,
+                                "posted_at": row.posted_at or now,
+                                "error_class": None,
+                                "decision_reason": "reconciled as published",
+                            }
+                            if state == PUBLISHED and not row.platform_post_id
+                            else {}
+                        ),
                     )
                 )
                 conn.commit()
@@ -1104,13 +1135,21 @@ def digest_text() -> str:
     return "\n".join(lines)
 
 
+_started = False
+
+
 def start() -> None:
     """Initialize posting system and start background threads."""
+    global _started
+    if _started:
+        return
+    _started = True
     healed = reconcile()
     if healed:
         print(f"Reconciled {healed} half-finished posts on startup")
 
-    jobs.on_clip_ready.append(on_clip_ready)
+    if on_clip_ready not in jobs.on_clip_ready:
+        jobs.on_clip_ready.append(on_clip_ready)
     threading.Thread(target=_run, daemon=True).start()
     threading.Thread(target=_stats, daemon=True).start()
     threading.Thread(

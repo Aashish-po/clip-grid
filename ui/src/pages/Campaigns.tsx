@@ -6,11 +6,12 @@ Keeps catalogue polling isolated from active drawer edits, uploads, and lazy ear
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Plus, Search, Upload, X } from "lucide-react";
+import { Link2, Plus, Search, Upload, X } from "lucide-react";
 import { PageHeader } from "../components/ui";
 import PostClipsDialog from "../components/PostClipsDialog";
 import CampaignCard from "../components/campaigns/CampaignCard";
 import CampaignDrawer from "../components/campaigns/CampaignDrawer";
+import ConnectedAccountsModal from "../components/campaigns/ConnectedAccountsModal";
 import EarningsView from "../components/campaigns/EarningsView";
 import {
   applyCampaign,
@@ -41,7 +42,7 @@ import {
   type MembershipStatus,
 } from "../api/campaigns";
 import type { ClipItem } from "../lib/clips";
-import { usePoll } from "../lib/api";
+import { usePoll, useSync } from "../lib/api";
 import "../styles/discover.css";
 import "../styles/campaigns.css";
 
@@ -62,6 +63,7 @@ interface CampaignForm {
   budget: string;
   brief: string;
   hashtags: string;
+  allowedChannels: string;
   color: number;
   ready: boolean;
 }
@@ -74,6 +76,7 @@ const EMPTY_FORM: CampaignForm = {
   budget: "",
   brief: "",
   hashtags: "",
+  allowedChannels: "",
   color: 0,
   ready: false,
 };
@@ -91,6 +94,51 @@ const SORTS = [
   ["left", "Money left"],
   ["newest", "Newest"],
 ] as const;
+
+const PAYOUT_FILTERS = [
+  ["all", "Any payout"],
+  ["cpm", "Per 1,000 views"],
+  ["pool", "Prize pool"],
+] as const;
+
+const PRESET_STORAGE_KEY = "clipgrid.campaign.presets";
+const MAX_PRESETS = 8;
+
+interface CampaignPreset {
+  name: string;
+  query: string;
+  sourceFilter: string;
+  sort: (typeof SORTS)[number][0];
+  verifiedOnly: boolean;
+  minCpm: number;
+  payoutFilter: (typeof PAYOUT_FILTERS)[number][0];
+}
+
+function loadPresets(): CampaignPreset[] {
+  try {
+    const raw = window.localStorage.getItem(PRESET_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is CampaignPreset =>
+            typeof item?.name === "string" && item.name.trim().length > 0,
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePresets(presets: CampaignPreset[]): void {
+  try {
+    window.localStorage.setItem(
+      PRESET_STORAGE_KEY,
+      JSON.stringify(presets.slice(0, MAX_PRESETS)),
+    );
+  } catch {
+    // Storage may be unavailable (private mode); presets just won't persist.
+  }
+}
 
 const EMPTY_CAMPAIGNS: Campaign[] = [];
 
@@ -110,6 +158,9 @@ function formFrom(campaign: Campaign): CampaignForm {
     budget: String(campaign.budget || ""),
     brief: campaign.brief || campaign.about,
     hashtags: campaign.hashtags.join(" "),
+    allowedChannels: (campaign.allowed_channels || [])
+      .map((ch) => `${ch.platform}:${ch.id}`)
+      .join(", "),
     color: campaign.color || 0,
     ready: campaign.ready,
   };
@@ -137,6 +188,14 @@ export default function Campaigns() {
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [sort, setSort] = useState<(typeof SORTS)[number][0]>("popular");
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [minCpm, setMinCpm] = useState(0);
+  const [payoutFilter, setPayoutFilter] = useState<
+    (typeof PAYOUT_FILTERS)[number][0]
+  >("all");
+  const [presets, setPresets] = useState<CampaignPreset[]>(loadPresets);
+  const [presetName, setPresetName] = useState("");
+  const [presetQuery, setPresetQuery] = useState("");
 
   const [campaignOverrides, setCampaignOverrides] = useState<{
     source: CampaignList | null;
@@ -155,6 +214,7 @@ export default function Campaigns() {
   const [publishTarget, setPublishTarget] = useState<ClipItem | null>(null);
 
   const [editor, setEditor] = useState<Campaign | null | false>(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [form, setForm] = useState<CampaignForm>(EMPTY_FORM);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [drawerLogoBusy, setDrawerLogoBusy] = useState(false);
@@ -177,7 +237,18 @@ export default function Campaigns() {
     loading,
     error: loadError,
     reload,
-  } = usePoll(getCampaigns, 60_000);
+  } = usePoll(getCampaigns, 300_000);
+
+  const sync = useSync();
+  const syncVersion = typeof sync?.v === "string" ? sync.v : "";
+  const prevSyncRef = useRef("");
+  useEffect(() => {
+    if (!syncVersion) return;
+    if (prevSyncRef.current && prevSyncRef.current !== syncVersion) {
+      reload();
+    }
+    prevSyncRef.current = syncVersion;
+  }, [syncVersion, reload]);
 
   const prevDataRef = useRef<CampaignList | null>(null);
   useEffect(() => {
@@ -293,6 +364,11 @@ export default function Campaigns() {
       if (sourceFilter !== "all" && campaign.source !== sourceFilter) {
         return false;
       }
+      if (verifiedOnly && !campaign.verified) return false;
+      if (payoutFilter === "cpm" && campaign.pool) return false;
+      if (payoutFilter === "pool" && !campaign.pool) return false;
+      const cpm = campaign.cpm_cents ?? Math.round(campaign.rate * 100);
+      if (minCpm > 0 && cpm < minCpm) return false;
       return (
         !needle ||
         [
@@ -310,9 +386,115 @@ export default function Campaigns() {
       if (sort === "newest") return b.launched - a.launched;
       return b.creators - a.creators;
     });
-  }, [joinedOverrides, query, rows, sort, sourceFilter, tab]);
+  }, [
+    joinedOverrides,
+    minCpm,
+    payoutFilter,
+    query,
+    rows,
+    sort,
+    sourceFilter,
+    tab,
+    verifiedOnly,
+  ]);
+
+  const offlineSources = useMemo(() => {
+    const sources = data?.sources ?? {};
+    return Object.entries(sources)
+      .filter(([, online]) => !online)
+      .map(([slug]) => slug);
+  }, [data]);
+
+  const applyPreset = useCallback((preset: CampaignPreset) => {
+    setQuery(preset.query);
+    setSourceFilter(preset.sourceFilter);
+    setSort(preset.sort);
+    setVerifiedOnly(preset.verifiedOnly);
+    setMinCpm(preset.minCpm);
+    setPayoutFilter(preset.payoutFilter);
+  }, []);
+
+  const saveCurrentPreset = () => {
+    const name = presetName.trim().slice(0, 40);
+    if (!name) return;
+    const preset: CampaignPreset = {
+      name,
+      query,
+      sourceFilter,
+      sort,
+      verifiedOnly,
+      minCpm,
+      payoutFilter,
+    };
+    const next = [preset, ...presets.filter((p) => p.name !== name)].slice(
+      0,
+      MAX_PRESETS,
+    );
+    setPresets(next);
+    savePresets(next);
+    setPresetName("");
+  };
+
+  const maxCpmCents = useMemo(() => {
+    let highest = 1000;
+    for (const row of rows) {
+      const cpm = row.cpm_cents ?? Math.round(row.rate * 100);
+      if (cpm > highest) highest = cpm;
+    }
+    return Math.ceil(highest / 100) * 100;
+  }, [rows]);
+
+  const visiblePresets = useMemo(() => {
+    const needle = presetQuery.trim().toLowerCase();
+    if (!needle) return presets;
+    return presets.filter((p) => p.name.toLowerCase().includes(needle));
+  }, [presets, presetQuery]);
+
+  const hasActiveFilters =
+    Boolean(query.trim()) ||
+    sourceFilter !== "all" ||
+    sort !== "popular" ||
+    verifiedOnly ||
+    minCpm > 0 ||
+    payoutFilter !== "all";
+
+  const resetFilters = () => {
+    setQuery("");
+    setSourceFilter("all");
+    setSort("popular");
+    setVerifiedOnly(false);
+    setMinCpm(0);
+    setPayoutFilter("all");
+  };
+
+  const presetMatchesCurrent = (preset: CampaignPreset) =>
+    preset.query === query &&
+    preset.sourceFilter === sourceFilter &&
+    preset.sort === sort &&
+    preset.verifiedOnly === verifiedOnly &&
+    preset.minCpm === minCpm &&
+    preset.payoutFilter === payoutFilter;
+
+  const deletePreset = (name: string) => {
+    const next = presets.filter((p) => p.name !== name);
+    setPresets(next);
+    savePresets(next);
+  };
+
+  const clearAllPresets = () => {
+    setPresets([]);
+    savePresets([]);
+    setPresetQuery("");
+  };
 
   const hasActiveUploads = Object.keys(uploadProgress).length > 0;
+
+  // Read live in async callbacks: `hasActiveUploads` closes over render-time state
+  // and is stale after an await.
+  const uploadsRef = useRef(uploadProgress);
+  useEffect(() => {
+    uploadsRef.current = uploadProgress;
+  }, [uploadProgress]);
 
   const refresh = () => {
     setCampaignOverrides(null);
@@ -359,7 +541,7 @@ export default function Campaigns() {
       // Ignore stale detail overwrites while an upload is actively in flight for this drawer.
       setActiveDetail((current) => {
         if (current && current.key !== campaign.key) return current;
-        if (Object.keys(uploadProgress).length > 0 && current) return current;
+        if (Object.keys(uploadsRef.current).length > 0 && current) return current;
         return detail;
       });
       if (detail.mine && !campaign.mine) {
@@ -416,6 +598,24 @@ export default function Campaigns() {
           budget: Number(form.budget) || 0,
           brief: form.brief,
           hashtags: form.hashtags.split(/[\s,]+/).filter(Boolean),
+          allowed_channels: form.allowedChannels
+            .split(/[\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .flatMap((entry) => {
+              const idx = entry.indexOf(":");
+              if (idx > 0 && !entry.startsWith("http")) {
+                return [
+                  {
+                    platform: entry.slice(0, idx).trim().toLowerCase(),
+                    id: entry.slice(idx + 1).trim(),
+                  },
+                ];
+              }
+              // Without an explicit platform the entry is ambiguous (a Kick id would
+              // silently become Twitch); drop it and let the server/brief infer instead.
+              return [];
+            }),
           color: form.color,
           ready: form.ready,
         },
@@ -766,13 +966,22 @@ export default function Campaigns() {
         title="Campaigns"
         subtitle="Find brand briefs, join campaigns, submit clips, and track estimated earnings."
         actions={
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => openEditor(null)}
-          >
-            <Plus size={17} aria-hidden="true" /> New campaign
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setAccountsOpen(true)}
+            >
+              <Link2 size={15} aria-hidden="true" /> Connected accounts
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => openEditor(null)}
+            >
+              <Plus size={17} aria-hidden="true" /> New campaign
+            </button>
+          </div>
         }
       />
 
@@ -854,10 +1063,150 @@ export default function Campaigns() {
                 ))}
               </select>
             </label>
+            <label className="campaign-sort">
+              <span>Payout model</span>
+              <select
+                className="input"
+                value={payoutFilter}
+                onChange={(event) => setPayoutFilter(event.target.value as typeof payoutFilter)}
+              >
+                {PAYOUT_FILTERS.map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="campaign-sort campaign-cpm-slider">
+              <span>
+                Min. CPM:{" "}
+                <strong>
+                  {minCpm > 0 ? `$${(minCpm / 100).toFixed(2)}+` : "Any"}
+                </strong>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={maxCpmCents}
+                step={25}
+                value={Math.min(minCpm, maxCpmCents)}
+                onChange={(event) => setMinCpm(Number(event.target.value) || 0)}
+                aria-label="Minimum CPM in dollars per 1,000 views"
+              />
+            </label>
+            <label className="campaign-sort">
+              <span>Verified only</span>
+              <input
+                type="checkbox"
+                checked={verifiedOnly}
+                onChange={(event) => setVerifiedOnly(event.target.checked)}
+                aria-label="Show only verified campaigns"
+              />
+            </label>
+          </div>
+          {offlineSources.length > 0 && (
+            <div className="campaign-notice info">
+              Some sources are currently unavailable ({offlineSources.map(sourceLabel).join(", ")}).
+            </div>
+          )}
+
+          <div className="campaign-toolbar-presets" aria-label="Saved filter presets">
+            <div className="campaign-preset-save">
+              <input
+                type="text"
+                className="input"
+                maxLength={40}
+                value={presetName}
+                onChange={(event) => setPresetName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    saveCurrentPreset();
+                  }
+                }}
+                placeholder="Save filters as…"
+                aria-label="Name this filter preset"
+              />
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!presetName.trim()}
+                onClick={saveCurrentPreset}
+              >
+                Save preset
+              </button>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={resetFilters}
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+
+            {presets.length > 0 && (
+              <div className="campaign-preset-list">
+                {presets.length >= 2 && (
+                  <label className="campaign-preset-search">
+                    <Search size={13} aria-hidden="true" />
+                    <span className="sr-only">Search saved presets</span>
+                    <input
+                      type="text"
+                      className="input"
+                      value={presetQuery}
+                      onChange={(event) => setPresetQuery(event.target.value)}
+                      placeholder="Filter presets…"
+                      aria-label="Filter saved presets"
+                    />
+                  </label>
+                )}
+                {visiblePresets.map((preset) => {
+                  const active = presetMatchesCurrent(preset);
+                  return (
+                    <span
+                      key={preset.name}
+                      className={`campaign-preset-chip${active ? " active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="campaign-preset-apply"
+                        aria-pressed={active}
+                        aria-label={`Apply preset ${preset.name}`}
+                        onClick={() => applyPreset(preset)}
+                      >
+                        {preset.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="campaign-preset-remove"
+                        aria-label={`Delete preset ${preset.name}`}
+                        onClick={() => deletePreset(preset.name)}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </span>
+                  );
+                })}
+                {visiblePresets.length === 0 && (
+                  <span className="campaign-muted-note">
+                    No matching presets.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={clearAllPresets}
+                  aria-label="Clear all saved presets"
+                >
+                  Clear all
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
-
       {(error || loadError || notice) && (
         <div
           className={`campaign-notice${notice ? " success" : ""}`}
@@ -972,6 +1321,12 @@ export default function Campaigns() {
           onPublishOAuth={handlePublishOAuth}
           onSubModalChange={setClipPickerActive}
           onClose={() => {
+            if (
+              Object.keys(uploadsRef.current).length > 0 &&
+              !window.confirm("A clip upload is still running. Close anyway?")
+            ) {
+              return;
+            }
             setActiveDetail(null);
             setFocusUpload(false);
           }}
@@ -988,6 +1343,10 @@ export default function Campaigns() {
             else setNotice(summary);
           }}
         />
+      )}
+
+      {accountsOpen && (
+        <ConnectedAccountsModal onClose={() => setAccountsOpen(false)} />
       )}
 
       {editor !== false && (
@@ -1104,6 +1463,20 @@ export default function Campaigns() {
                   }
                   placeholder="#yourbrand #campaign"
                 />
+              </label>
+              <label className="campaign-field">
+                <span>Allowed channels (YouTube / Twitch)</span>
+                <input
+                  className="input"
+                  value={form.allowedChannels}
+                  onChange={(event) =>
+                    setForm({ ...form, allowedChannels: event.target.value })
+                  }
+                  placeholder="twitch:kaicenat, youtube:@handle"
+                />
+                <small>
+                  Used to curate active live streams and VODs for this campaign.
+                </small>
               </label>
               <div className="campaign-number-row">
                 <label className="campaign-field">

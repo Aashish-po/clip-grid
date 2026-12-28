@@ -39,6 +39,7 @@ export interface Campaign {
   about: string;
   brief: string;
   rate: number;
+  cpm_cents?: number;
   pool: boolean;
   budget: number;
   spent: number;
@@ -54,6 +55,9 @@ export interface Campaign {
   mine: boolean;
   ready: boolean;
   hashtags: string[];
+  allowed_channels?: AllowedChannel[];
+  alt_sources?: string[];
+  sources_list?: string[];
   color: number;
   imported_id: string;
   pay?: {
@@ -106,8 +110,52 @@ export interface CampaignDetail extends Campaign {
 export interface CampaignList {
   campaigns: Campaign[];
   source: string;
+  sources?: Record<string, boolean>;
   own: number;
   public: boolean;
+}
+
+export interface AllowedChannel {
+  platform: "youtube" | "twitch" | string;
+  id: string;
+  label?: string;
+}
+
+export interface CuratedStream {
+  id: string;
+  platform: string;
+  channel_id: string;
+  channel_name: string;
+  title: string;
+  url: string;
+  thumb: string;
+  is_live: boolean;
+  viewers: number;
+  duration_sec: number;
+  published_at: string;
+}
+
+export interface CampaignStreamsResponse {
+  campaign_key: string;
+  channels: AllowedChannel[];
+  streams: CuratedStream[];
+  notes: string[];
+}
+
+export interface EarningsDailyPoint {
+  date: string;
+  amount_cents: number;
+  estimated_cents: number;
+}
+
+export interface EarningsByCampaign {
+  campaign_key: string;
+  campaign_title: string;
+  brand: string;
+  amount_cents: number;
+  estimated_cents: number;
+  views: number;
+  clips: number;
 }
 
 export interface EarningsEntry {
@@ -121,17 +169,24 @@ export interface EarningsEntry {
   views: number;
   rpm_cents?: number;
   amount_cents: number;
+  currency?: string;
   status: EarningsStatus;
   source: EarningsSource;
+  estimated?: boolean;
   updated_at: string;
 }
 
 export interface EarningsSummary {
   total_estimated_cents: number;
+  total_earned_cents?: number;
   pending_cents: number;
   payable_cents: number;
+  available_cents?: number;
   paid_cents: number;
+  effective_rpm_cents?: number;
   currency: string;
+  daily_series?: EarningsDailyPoint[];
+  by_campaign?: EarningsByCampaign[];
   entries: EarningsEntry[];
 }
 
@@ -202,6 +257,64 @@ export function getCampaign(key: string, signal?: AbortSignal) {
   });
 }
 
+export interface ConnectedAccount {
+  id: string;
+  provider: string;
+  external_user_id: string;
+  handle: string;
+  has_token: boolean;
+  has_webhook_secret: boolean;
+  verification_code: string;
+  status: "pending" | "connected" | "revoked" | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getConnectedAccounts(signal?: AbortSignal) {
+  return apiFetch<{ accounts: ConnectedAccount[] }>("/api/campaigns/accounts", {
+    signal,
+  });
+}
+
+export function linkConnectedAccount(payload: {
+  provider: string;
+  external_user_id: string;
+  handle?: string;
+  webhook_secret?: string;
+}) {
+  return apiFetch<ConnectedAccount>("/api/campaigns/accounts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function verifyConnectedAccount(
+  accountId: string,
+  payload: { code?: string; confirmed?: boolean },
+) {
+  return apiFetch<ConnectedAccount>(
+    `/api/campaigns/accounts/${encodeURIComponent(accountId)}/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteConnectedAccount(accountId: string) {
+  return apiFetch<{ ok: boolean }>(
+    `/api/campaigns/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function getCampaignStreams(key: string, signal?: AbortSignal) {
+  return apiFetch<CampaignStreamsResponse>(
+    `/api/campaigns/${encodeURIComponent(key)}/streams`,
+    { signal },
+  );
+}
+
 export function saveCampaign(
   data: Partial<Campaign> & { name?: string; imported_id?: string },
   key?: string,
@@ -267,6 +380,7 @@ export function uploadCampaignSubmission(
     render_vertical?: boolean;
   } = {},
   onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<CampaignSubmission> {
   const form = new FormData();
   form.set("file", file);
@@ -278,9 +392,17 @@ export function uploadCampaignSubmission(
   }
 
   return new Promise<CampaignSubmission>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError("Upload cancelled.", 0));
+      return;
+    }
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/campaigns/${encodeURIComponent(key)}/submissions`);
     xhr.withCredentials = true;
+
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
 
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && onProgress) {
@@ -289,6 +411,7 @@ export function uploadCampaignSubmission(
     });
 
     xhr.addEventListener("load", () => {
+      cleanup();
       let body: unknown;
       try {
         body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
@@ -314,10 +437,12 @@ export function uploadCampaignSubmission(
     });
 
     xhr.addEventListener("error", () => {
+      cleanup();
       reject(new ApiError("Upload failed. Check your connection and try again.", 0));
     });
 
     xhr.addEventListener("abort", () => {
+      cleanup();
       reject(new ApiError("Upload cancelled.", 0));
     });
 
@@ -446,6 +571,7 @@ export function payLabel(campaign: Campaign) {
 export function sourceLabel(source: string): string {
   if (source === "own") return "My Campaign";
   if (source === "contentrewards") return "Content Rewards";
+  if (source === "whop") return "Whop";
   if (!source) return "Campaign";
   return source
     .replace(/[_-]+/g, " ")

@@ -207,10 +207,14 @@ class AIProtocolTests(unittest.TestCase):
 
     def test_save_persists_custom_protocol(self) -> None:
         saved = ai._saved.copy()
+        fake = FakeKeyring()
         try:
             with tempfile.TemporaryDirectory() as directory:
                 target = Path(directory) / "ai.json"
-                with patch.object(ai, "_file", return_value=target):
+                with (
+                    patch.object(ai, "_file", return_value=target),
+                    patch.object(ai, "keyring", fake),
+                ):
                     result = ai.save(
                         "custom",
                         ["sample-model"],

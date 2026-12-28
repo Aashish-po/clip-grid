@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-clipgrid}
       POSTGRES_USER: ${POSTGRES_USER:-clipgrid}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (the example value change-me is rejected)}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

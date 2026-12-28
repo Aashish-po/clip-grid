@@ -1,0 +1,47 @@
+{
+  "channels": {
+    "twitch:fixture_creator": [
+      {
+        "id": "tw_live:fixture_1",
+        "platform": "twitch",
+        "channel_id": "fixture_creator",
+        "channel_name": "Fixture Creator",
+        "title": "Live Championship Scrims",
+        "url": "https://www.twitch.tv/fixture_creator",
+        "thumb": "",
+        "is_live": true,
+        "viewers": 4200,
+        "duration_sec": 0,
+        "published_at": "2026-12-26T10:00:00Z"
+      },
+      {
+        "id": "tw_vod:999001",
+        "platform": "twitch",
+        "channel_id": "fixture_creator",
+        "channel_name": "Fixture Creator",
+        "title": "Yesterday's Ranked Marathon",
+        "url": "https://www.twitch.tv/videos/999001",
+        "thumb": "",
+        "is_live": false,
+        "viewers": 18500,
+        "duration_sec": 7420,
+        "published_at": "2026-12-25T18:00:00Z"
+      }
+    ],
+    "youtube:ucfixturechannel001": [
+      {
+        "id": "yt:fixvid01",
+        "platform": "youtube",
+        "channel_id": "UCfixturechannel001",
+        "channel_name": "Fixture YT",
+        "title": "Launch Keynote Full Replay",
+        "url": "https://www.youtube.com/watch?v=fixvid01",
+        "thumb": "",
+        "is_live": false,
+        "viewers": 52000,
+        "duration_sec": 3600,
+        "published_at": "2026-12-24T15:00:00Z"
+      }
+    ]
+  }
+}
