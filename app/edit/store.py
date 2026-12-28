@@ -61,8 +61,10 @@ def _write_json_atomic(path: Path, data: Any) -> None:
     except Exception:
         try:
             os.unlink(tmp_name)
-        except OSError:
-            pass
+        except OSError as cleanup_error:
+            # Best-effort cleanup: ignore unlink failures so the original
+            # write/replace exception can be re-raised below.
+            _ = cleanup_error
         raise
 
 
