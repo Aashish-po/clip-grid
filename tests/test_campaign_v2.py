@@ -313,4 +313,5 @@ def test_connected_accounts_bio_verification_lifecycle(page_client, monkeypatch)
 
     deleted = page_client.delete(f"/api/campaigns/accounts/{acc_id}")
     assert deleted.status_code == 200
-    assert page_client.delete(f"/api/campaigns/accounts/{acc_id}").status_code == 404
+    deleted_again = page_client.delete(f"/api/campaigns/accounts/{acc_id}")
+    assert deleted_again.status_code == 404
