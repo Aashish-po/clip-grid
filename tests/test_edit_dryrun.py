@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import unittest
+import unittest.mock
 from typing import Any
-from unittest import mock
 
 from app.edit.dryrun import dry_run
 from app.edit.timeline import Timeline, from_clip
@@ -27,9 +27,11 @@ def _t() -> Timeline:
 class PurityTests(unittest.TestCase):
     def test_no_subprocess_disk_or_bump(self) -> None:
         with (
-            mock.patch("subprocess.run") as sp,
-            mock.patch("builtins.open", side_effect=AssertionError("disk write")),
-            mock.patch("app.ctx.bump") as bump,
+            unittest.mock.patch("subprocess.run") as sp,
+            unittest.mock.patch(
+                "builtins.open", side_effect=AssertionError("disk write")
+            ),
+            unittest.mock.patch("app.ctx.bump") as bump,
         ):
             dry_run(_t(), [{"op": "set_hook", "args": {"text": "hi"}}])
             sp.assert_not_called()
