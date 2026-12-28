@@ -6,9 +6,6 @@ from typing import Any
 
 from .base import Operation
 
-_PERCENT_LO = 0.0
-_PERCENT_HI = 100.0
-
 
 def _valid_float_range(value: Any, lo: float, hi: float) -> bool:
     return (
