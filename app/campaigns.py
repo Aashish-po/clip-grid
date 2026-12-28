@@ -96,7 +96,7 @@ _YT_CHANNEL_RE = re.compile(
     re.IGNORECASE,
 )
 _TWITCH_LOGIN_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?twitch\.tv/([A-Za-z0-9_]{2,30})(?=[/?#\s.,;:!?)]|$)",
+    r"(?:https?://)?(?:www\.)?twitch\.tv/([A-Za-z0-9_]{2,30})(?=[/#\s.,;:!?)]|$)",
     re.IGNORECASE,
 )
 _TWITCH_RESERVED = frozenset(
