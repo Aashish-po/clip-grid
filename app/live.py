@@ -37,8 +37,9 @@ from . import (
 
 logger = logging.getLogger(__name__)
 
-# ":username!user@host PRIVMSG #channel :the message"
-_NICK = re.compile(r"(?m)^:([A-Za-z0-9_]{2,25})!")
+# Optional IRCv3 tags followed by ":username!user@host PRIVMSG #channel :the message"
+_NICK = re.compile(r"(?m)^(?:@[^ ]+ )?:([A-Za-z0-9_]{2,25})!")
+_PUNCT_STRIP = re.compile(r"[^\w' ]+")
 
 SESSIONS: dict[str, Session] = {}
 SEG_SEC = 6  # length of each buffer piece
@@ -48,6 +49,7 @@ CHECK_EVERY = 180  # look at the stream every 3 minutes...
 QUIET_MAX = 600  # ...but only ask the AI when something happened, or at most every 10 minutes when calm
 WINDOW = 240  # seconds of transcript shown to the AI per check
 CHAT_KEEP = 600  # seconds of chat names kept: only the last few minutes are ever read
+FACECAM_RECHECK_SEC = 900.0  # re-check webcam position every 15 min if layout changes
 SR = 16000
 
 
@@ -62,9 +64,18 @@ def _trim_names(users: dict[int, set[str]], second: int, kept: int) -> int:
     a name for every second of it. Called under the session's lock, from the chat reader thread."""
     if second - kept < 60:
         return kept  # walking the whole dict on every message would cost more than it saves
-    for t in [t for t in users if t < second - CHAT_KEEP]:
+    cutoff = second - CHAT_KEEP
+    for t in [t for t in users if t < cutoff]:
         del users[t]
     return second
+
+
+def _trim_chat_counts(counts: collections.Counter[int], second: int) -> None:
+    """Drop per-second chat counters well outside the rolling window used for spikes/UI."""
+    cutoff = second - max(CHAT_KEEP, 1800)
+    stale = [t for t in counts if t < cutoff]
+    for t in stale:
+        del counts[t]
 
 
 def media_safe(e: BaseException) -> str:
@@ -264,10 +275,21 @@ class Session:
         self.facecam_box: list[Any] | None = (
             None  # where the webcam is, found once the first clip is made
         )
-        self.facecam_checked = (
-            False  # the look is made once, even when it finds nothing
-        )
+        self.facecam_checked = False
+        self.facecam_checked_at = 0.0
         self.ai_busy = 0.0  # when the AI check now running was started, 0 when none is
+
+    def _manual_requests_snapshot(self) -> list[dict[str, Any]]:
+        """Keep active/pending manual requests first, then most recent finished ones up to 50."""
+        all_reqs = list(self.manual_requests.values())
+        active_reqs = [
+            r for r in all_reqs if r.get("state") in {"queued", "processing"}
+        ]
+        done_reqs = [
+            r for r in all_reqs if r.get("state") not in {"queued", "processing"}
+        ]
+        budget = max(0, 50 - len(active_reqs))
+        return (active_reqs + done_reqs[-budget:])[:50]
 
     def _ask_ai(
         self, window: tuple[float, float] | None = None, why: str | None = None
@@ -290,7 +312,10 @@ class Session:
             try:
                 self._ai_check(window, why)
             except Exception as e:  # noqa: BLE001
-                self.job["ai"]["last_error"] = str(e)[-200:]
+                with self.lock:
+                    ai_state = self.job.setdefault("ai", {})
+                    if isinstance(ai_state, dict):
+                        ai_state["last_error"] = str(e)[-200:]
             finally:
                 self.ai_busy = 0.0
 
@@ -310,8 +335,9 @@ class Session:
             return None
         if not box or box.get("conf") != "high":
             return None
-        self.job["facecam"] = [box["x"], box["y"], box["w"], box["h"]]
-        return cast(list[Any], self.job["facecam"])
+        with self.lock:
+            self.job["facecam"] = [box["x"], box["y"], box["w"], box["h"]]
+            return cast(list[Any], self.job["facecam"])
 
     # ---------------------------------------------------------------- the game this stream is
     def _game(self) -> str:
@@ -320,16 +346,21 @@ class Session:
         The stream title is the best place to look: on launch night it says the game."""
         if self.game:
             return self.game
+        with self.lock:
+            title = self.job.get("title")
+            uploader = self.job.get("uploader")
+            source_name = (self.job.get("source") or {}).get("name")
         found = games.detect(
             self.settings.get("game"),
-            self.job.get("title"),
-            self.job.get("uploader"),
-            self.job.get("source", {}).get("name"),
+            title,
+            uploader,
+            source_name,
         )
         self.game = found[0] or ""
         if self.game:
             try:
-                self.job["game"] = self.game
+                with self.lock:
+                    self.job["game"] = self.game
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignored exception at app/live.py:326: %s", exc)
         return self.game
@@ -372,7 +403,8 @@ class Session:
             self._ingest_loop()
         except Exception as e:
             logger.exception("Live recording failed for job %s", self.job["id"])
-            self.job["error"] = f"Recording stopped: {media_safe(e)}"
+            with self.lock:
+                self.job["error"] = f"Recording stopped: {media_safe(e)}"
         finally:
             self.ended = True
 
@@ -386,7 +418,8 @@ class Session:
                 fails += 1
                 if self.samples == 0 or fails >= 3:
                     if self.samples == 0:
-                        self.job["error"] = f"Could not start recording: {e}"
+                        with self.lock:
+                            self.job["error"] = f"Could not start recording: {e}"
                     break
                 self.stop_flag.wait(10)
                 continue
@@ -394,8 +427,9 @@ class Session:
                 self.stop_flag.is_set()
             ):  # stop() came while the stream address was being looked up
                 break
-            if not self.job.get("uploader"):
-                self.job.update(title=info["title"], uploader=info["uploader"])
+            with self.lock:
+                if not self.job.get("uploader"):
+                    self.job.update(title=info["title"], uploader=info["uploader"])
             self.part += 1
             with self.lock:
                 self.seg_clock = max(self.seg_clock, self.samples / SR)
@@ -489,7 +523,8 @@ class Session:
                         # does this around an ad break or a stream hiccup, and ffmpeg can stay stuck on it
                         # for the rest of the stream, leaving a recording with sound and no video. Start
                         # again from the live edge; the break in the picture shows up as a gap in the buffer.
-                        self.stalled += 1
+                        with self.lock:
+                            self.stalled += 1
                         proc.terminate()
                         break
                 stdout.close()
@@ -529,10 +564,14 @@ class Session:
                     except (IndexError, ValueError):
                         self.part_base[i] = 0.0
                 base = self.part_base.get(i, 0.0)
-                for name, a, b in (r[:3] for r in fresh):
+                for row in fresh:
+                    name, a, b = row[:3]
                     try:
                         start, end = base + float(a), base + float(b)
                     except ValueError:
+                        logger.warning(
+                            "Skipping malformed segment row in p%02d.csv: %r", i, row
+                        )
                         continue
                     if end <= start:
                         continue
@@ -603,6 +642,7 @@ class Session:
                                     self.chat_kept = _trim_names(
                                         self.chat_users, second, self.chat_kept
                                     )
+                                _trim_chat_counts(self.chat, second)
                 s.close()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignored exception at app/live.py:598: %s", exc)
@@ -647,13 +687,14 @@ class Session:
                 return False
             audio = np.frombuffer(bytes(self.pending[: n * 2]), dtype=np.int16)
             base = self.pending_base
+            lang = str(self.job.get("lang") or "en")
         cut = n
         if not hurry or n > SR * 24:
             # cut at the quietest moment between 4 and 6.5 s, so no word is split; the rest waits for the next pass
-            _, cut = next(transcribe._chunks(audio, 4.0, 6.5))
-        words = transcribe.transcribe(
-            audio[:cut], lang=str(self.job.get("lang") or "en")
-        )
+            chunk = next(transcribe._chunks(audio, 4.0, 6.5), None)
+            if chunk is not None:
+                _, cut = chunk
+        words = transcribe.transcribe(audio[:cut], lang=lang)
         off = base / SR
         for w in words:
             w["s"], w["e"] = (
@@ -665,8 +706,11 @@ class Session:
             self.pending_base += cut
             self.words += words
             self.t_done = self.pending_base / SR
+            words_snapshot = list(self.words)
         self._triggers(words)
-        (self.dir / "words.json").write_text(json.dumps(self.words), encoding="utf-8")
+        (self.dir / "words.json").write_text(
+            json.dumps(words_snapshot), encoding="utf-8"
+        )
         return True
 
     AUTO_BEFORE, AUTO_AFTER, AUTO_GAP = (
@@ -887,7 +931,7 @@ class Session:
         self.verdicts.append(dict(v, result=result))
         del self.verdicts[:-6]
 
-    CLIP_WORDS = re.compile(r"\bclip(\s+(it|that|this))?\b", re.IGNORECASE)
+    CLIP_WORDS = re.compile(r"\bclip(?:\s+(?:it|that|this))?\b", re.IGNORECASE)
     SAID_BEFORE, SAID_AFTER, SAID_GAP = 60, 15, 30
 
     def _triggers(self, new_words: list[dict[str, Any]]) -> None:
@@ -897,8 +941,9 @@ class Session:
         for w in new_words or []:
             w_start = float(w["s"])
             w_text = str(w["w"])
+            cleaned = _PUNCT_STRIP.sub(" ", w_text.lower())
             if (
-                self.CLIP_WORDS.search(re.sub(r"[^a-z' ]", "", w_text.lower()))
+                self.CLIP_WORDS.search(cleaned)
                 and w_start - self.last_said > self.SAID_GAP
                 and not self.said
             ):
@@ -1069,7 +1114,7 @@ class Session:
             if not isinstance(snapshot, dict):
                 snapshot = {}
                 self.job["live"] = snapshot
-            snapshot["manual_requests"] = list(self.manual_requests.values())[-50:]
+            snapshot["manual_requests"] = self._manual_requests_snapshot()
             snapshot["manual_clip_requests"] = dict(
                 list(self.manual_clip_requests.items())[-50:]
             )
@@ -1078,8 +1123,6 @@ class Session:
 
     def _render_clip(self, clip: dict[str, Any]) -> None:
         """Runs on the render worker: copy the needed buffer pieces, then make the clip."""
-        # The picture comes a few seconds behind the sound, and after a hiccup on the stream it can be a
-        # minute behind. Wait for it while it is still being written: a clip is never cut down to a stub.
         began, moved_at = time.time(), time.time()
         with self.lock:
             seen = self.seg_clock
@@ -1092,12 +1135,9 @@ class Session:
             with self.lock:
                 clock = self.seg_clock
             if clock > seen + 0.5:
-                moved_at, seen = (
-                    time.time(),
-                    clock,
-                )  # the picture is still arriving: it will get there
+                moved_at, seen = time.time(), clock
             elif time.time() - moved_at > 20:
-                break  # the picture has stopped arriving: waiting will not help
+                break
             time.sleep(1)
         with self.lock:
             segs = [
@@ -1113,7 +1153,6 @@ class Session:
             jobs.save(self.job)
             return
         if any(b[1] > a[2] + 2.0 for a, b in itertools.pairwise(segs)):
-            # Pieces are missing in the middle: the clip would come out short, with its captions early.
             clip.update(
                 status="error",
                 error="That part of the stream was not recorded: the recording dropped out there.",
@@ -1152,25 +1191,24 @@ class Session:
             return
         finally:
             lst.unlink(missing_ok=True)
-        # Only the gameplay layout uses a webcam, and only once the clip's own file is written: the
-        # webcam is looked for in it, once per stream.
         if clip.get("layout") == "gameplay":
-            if not self.facecam_checked:
+            now_mono = time.monotonic()
+            should_check = not self.facecam_checked or (
+                self.facecam_box is None
+                and now_mono - self.facecam_checked_at >= FACECAM_RECHECK_SEC
+            )
+            if should_check:
                 self.facecam_box = self._find_facecam(src)
                 self.facecam_checked = True
+                self.facecam_checked_at = now_mono
             if self.facecam_box:
                 clip["facecam"] = self.facecam_box
         dur = segs[-1][2] - segs[0][1]
         offset = self._align(src, segs[0][1] + self.clock_fix, dur)
-        self.clock_fix = (
-            offset - segs[0][1]
-        )  # the two clocks drift ~4 s an hour; start the next clip from here
+        self.clock_fix = offset - segs[0][1]
         src_offset, src_end = round(offset, 2), round(offset + dur, 2)
         span = _clip_span(clip, src_offset, src_end)
         if span is None:
-            # The end of the moment is not in the recorded picture: the picture can stop for a while on a
-            # stream hiccup, and everything said meanwhile sits on the sound clock only. Cutting what is
-            # there would make a clip that stops before its payoff, so this one is not made at all.
             src.unlink(missing_ok=True)
             clip.update(
                 status="error",
@@ -1184,9 +1222,7 @@ class Session:
         jobs.render_one(self.job, clip, list(self.words))
 
     def _align(self, src: Path, guess: float, dur: float) -> float:
-        """Where `src` really starts on the transcript clock. The video pieces and the audio feed keep separate
-        clocks that drift apart, so transcribe the clip's own audio and line its words up with the live words.
-        Local speech model only: no AI calls."""
+        """Where `src` really starts on the transcript clock."""
 
         def key(w: Any) -> str:
             return _plain(str(w)).replace("'", "")
@@ -1221,8 +1257,14 @@ class Session:
                     )
             if len(diffs) >= 4:
                 return float(np.median(diffs))
+            logger.warning(
+                "Clip alignment had only %d matches for %s; falling back to guess=%.2f",
+                len(diffs),
+                src.name,
+                guess,
+            )
         except Exception as exc:  # noqa: BLE001 - fall back to the piece clock
-            logger.debug("Ignored exception at app/live.py:1206: %s", exc)
+            logger.warning("Clip alignment failed for %s: %s", src.name, exc)
         return guess
 
     def clip_last(
@@ -1295,7 +1337,7 @@ class Session:
                     "every_min": int(self.settings.get("ai_every_min", 3)) or 3,
                     "auto": None,
                     "pending_clips": len(self.manual),
-                    "manual_requests": list(self.manual_requests.values())[-50:],
+                    "manual_requests": self._manual_requests_snapshot(),
                     "manual_clip_requests": dict(
                         list(self.manual_clip_requests.items())[-50:]
                     ),
@@ -1321,7 +1363,6 @@ class Session:
                 if (
                     not self.user_stopped
                     and not self.ended
-                    # a recording cannot run for ever
                     and time.time() - self.started_at > effective_cap
                 ):
                     self.stop(
@@ -1333,11 +1374,11 @@ class Session:
                 busy = self._transcribe_step()
                 if not started and self.samples:
                     started = True
-                    self.job.update(status="live", stage="Recording")
-                    creators.log(cid, f"Recording started: {self.job['title']}")
+                    with self.lock:
+                        self.job.update(status="live", stage="Recording")
+                        title = self.job["title"]
+                    creators.log(cid, f"Recording started: {title}")
                 self._manual_step()
-                # Three ways the AI is asked: on the creator's schedule (every N minutes), and always, when the
-                # stream suddenly gets louder or chat busier, or when someone says "clip".
                 every = int(self.settings.get("ai_every_min", 3)) or 3
                 self._watch_spikes()
                 sp, said = self.spike, self.said
@@ -1373,11 +1414,10 @@ class Session:
                     self._ask_ai()
                 self._publish()
             except Exception as e:  # noqa: BLE001
-                self.job["ai"]["last_error"] = str(e)[-200:]
-            # Leaving here must not happen while an AI check is still running: it may still be adding a
-            # clip, and cleanup() deletes the buffer that clip is cut from. That is true after a stop as
-            # well as at the end of a stream, so both wait for it. Stopping is still instant on the page:
-            # stop() has already written the status.
+                with self.lock:
+                    ai_state = self.job.setdefault("ai", {})
+                    if isinstance(ai_state, dict):
+                        ai_state["last_error"] = str(e)[-200:]
             if (self.user_stopped and not self.manual and not self.ai_busy) or (
                 self.ended
                 and not busy
@@ -1414,7 +1454,7 @@ class Session:
                 f"{round(self.samples / SR / 60)} min."
             )
 
-        def cleanup() -> None:  # runs after any queued renders, then frees the buffer
+        def cleanup() -> None:
             for f in self.buf.glob("*"):
                 f.unlink(missing_ok=True)
             self.finished = True
@@ -1426,10 +1466,6 @@ class Session:
 def _clip_span(
     clip: dict[str, Any], src_offset: float, src_end: float
 ) -> tuple[float, float] | None:
-    """The part of a clip the recorded picture really holds, or None when the end of it was never recorded.
-
-    The clip's own times are on the transcript clock; the source file starts at `src_offset` and covers up to
-    `src_end`. A second of give is allowed at the edges, because the picture stops between two frames."""
     clip_end = float(clip["end"])
     if clip_end > src_end + 1.0:
         return None
@@ -1437,8 +1473,6 @@ def _clip_span(
 
 
 def _pieces_on_disk(s: Session) -> None:
-    """Every piece still on disk, put back at its real time in the stream. Used after a restart, when the
-    running clock is gone and only ffmpeg's own lists are left to go by."""
     s.part = len(list(s.buf.glob("p*.csv")))
     s.seg_clock = 0.0
     s.csv_seen = {}
@@ -1452,17 +1486,23 @@ def _pieces_on_disk(s: Session) -> None:
                 for r in f.read_text(encoding="utf-8", errors="ignore").splitlines()
                 if r.count(",") >= 2
             ]
-            base = 0.0  # the first part's list starts at the start of the recording
+            base = 0.0
             if i > 1 and rows:
                 try:
                     if float(rows[0][1]) < s.seg_clock - 5:
-                        base = s.seg_clock  # this part's list begins again at zero
+                        base = s.seg_clock
                 except ValueError:
                     pass
-            for name, a, b in (r[:3] for r in rows):
+            for row in rows:
+                name, a, b = row[:3]
                 try:
                     start, end = base + float(a), base + float(b)
                 except ValueError:
+                    logger.warning(
+                        "Skipping malformed recovered segment row in p%02d.csv: %r",
+                        i,
+                        row,
+                    )
                     continue
                 if end <= start:
                     continue
@@ -1473,7 +1513,6 @@ def _pieces_on_disk(s: Session) -> None:
 
 
 def recover(job: dict[str, Any]) -> None:
-    """After a restart: finish the clips of an interrupted recording from the stream pieces still on disk."""
     c = creators.get(str(job["creator"])) or dict(creators.DEFAULTS)
     s = Session(job, c)
     s.ended, s.end_note = True, "Recording stopped when the app closed"
@@ -1492,24 +1531,31 @@ def recover(job: dict[str, Any]) -> None:
             continue
         clip_id = next(
             (
-                clip
-                for clip, owner_request in s.manual_clip_requests.items()
+                cid
+                for cid, owner_request in s.manual_clip_requests.items()
                 if owner_request == request_id
             ),
             None,
         )
         clip = clips_by_id.get(clip_id) if clip_id else None
-        if clip and clip.get("status") == "done":
-            request.update(state="completed", clipId=clip_id)
-            s.manual_clip_requests.pop(clip_id, None)  # type: ignore
-        elif clip and clip.get("status") == "queued":
-            request["state"] = "processing"
-        elif clip and clip.get("status") == "error":
-            request.update(
-                state="failed",
-                error=str(clip.get("error") or "Clip rendering failed.")[-200:],
-            )
-            s.manual_clip_requests.pop(clip_id, None)  # type: ignore
+        if clip is not None and clip_id is not None:
+            status = clip.get("status")
+            if status == "done":
+                request.update(state="completed", clipId=clip_id)
+                s.manual_clip_requests.pop(clip_id, None)
+            elif status == "queued":
+                request["state"] = "processing"
+            elif status == "error":
+                request.update(
+                    state="failed",
+                    error=str(clip.get("error") or "Clip rendering failed.")[-200:],
+                )
+                s.manual_clip_requests.pop(clip_id, None)
+            else:
+                request.update(
+                    state="failed",
+                    error="The app restarted before this clip request could finish.",
+                )
         else:
             request.update(
                 state="failed",
@@ -1541,7 +1587,6 @@ def recover(job: dict[str, Any]) -> None:
 
 
 def _plain(word: str) -> str:
-    """A word reduced to its letters and digits, in any alphabet (no Arabic vowel marks), for matching words up."""
     return re.sub(r"[^\w']|_", "", transcribe.ARABIC_MARKS.sub("", word.lower()))
 
 
@@ -1602,7 +1647,6 @@ def start_session(creator: dict[str, Any], url: str | None = None) -> dict[str, 
 
 
 def _watch_user(uid: str) -> None:
-    """Start recording any of this user's auto-record creators who have gone live."""
     with ctx.as_user(uid):
         try:
             todo = [
@@ -1611,7 +1655,7 @@ def _watch_user(uid: str) -> None:
             if not todo:
                 return
         except Exception:  # noqa: BLE001
-            creators.forget(uid)  # maybe the cached list is stale
+            creators.forget(uid)
             todo = [
                 c for c in creators.all_creators() if c["auto_watch"] and c["channel"]
             ]
@@ -1622,7 +1666,6 @@ def _watch_user(uid: str) -> None:
 
 
 def check_now(cid: str) -> None:
-    """Auto-record was just turned on: look now, on a thread, instead of waiting for the next round."""
     uid = ctx.uid()
 
     def run() -> None:
@@ -1634,9 +1677,7 @@ def check_now(cid: str) -> None:
                 return
             channels_map: dict[str, Any] = c.get("channels") or {}
             for ch_url in channels_map.values():
-                profiles._live.pop(
-                    str(ch_url).rstrip("/").lower(), None
-                )  # a fresh answer, not one from two minutes ago
+                profiles._live.pop(str(ch_url).rstrip("/").lower(), None)
             _watch_one(c)
             profiles.refresh(cid, force=True)
 
@@ -1644,7 +1685,6 @@ def check_now(cid: str) -> None:
 
 
 def _watch_one(c: dict[str, Any]) -> None:
-    """Start recording this auto-record creator if they are live on any of their channels."""
     from . import profiles
 
     cid = str(c["id"])
@@ -1657,18 +1697,15 @@ def _watch_one(c: dict[str, Any]) -> None:
         ):
             return
         channels_map: dict[str, Any] = c.get("channels") or {}
-        # the chosen channel first, then their other platforms
         urls = [str(c["channel"])] + [
             str(u) for u in channels_map.values() if u != c["channel"]
         ]
         for ch_url in urls:
-            # one shared "are they live?" answer per channel, however many people follow it
             if not profiles.live_shared(profiles.platform_of(ch_url), ch_url).get(
                 "live"
             ):
                 continue
             if media.is_youtube(ch_url):
-                # check YouTube will hand over the stream before making a recording that could only fail
                 if media.youtube_paused():
                     continue
                 try:
@@ -1687,8 +1724,6 @@ def _watch_one(c: dict[str, Any]) -> None:
 
 
 def watch_loop() -> None:
-    """Every two minutes, start recording any creator set to auto-record who has gone live. Covers every user,
-    several at a time, so the round stays short however many accounts there are."""
     from concurrent.futures import ThreadPoolExecutor
 
     time.sleep(20)
@@ -1703,8 +1738,6 @@ def watch_loop() -> None:
 
 
 def _resume_recordings(paused: list[tuple[str, str, str]]) -> None:
-    """Recordings that were running when the server stopped: start recording the same channel again, if the
-    stream is still on. Tried for a few minutes, since the server may come back a little before the network."""
     time.sleep(10)
     pending_resume = list(paused)
     for _ in range(6):
@@ -1715,14 +1748,12 @@ def _resume_recordings(paused: list[tuple[str, str, str]]) -> None:
                     c = creators.get(cid)
                     if not c or active_for(cid):
                         continue
-                    resolve(
-                        normalize(ch_url)
-                    )  # raises NotLive if the stream has ended: no empty recording is made
+                    resolve(normalize(ch_url))
                     start_session(c, ch_url)
                     creators.log(cid, "Recording picked up again after a server update")
                 except NotLive:
-                    continue  # the stream ended while the server was away
-                except Exception:  # noqa: BLE001 - try again shortly
+                    continue
+                except Exception:  # noqa: BLE001
                     left.append((uid, cid, ch_url))
         if not left:
             return

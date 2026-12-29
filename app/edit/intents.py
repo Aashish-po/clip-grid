@@ -25,37 +25,27 @@ _NEGATE = re.compile(
 )
 
 
-def _negated_near(text: str) -> bool:
-    """Any negation within 20 characters of a verb match kills intent."""
-    for verb_match in _DELETE.finditer(text):
+def _negated_near(text: str, pattern: re.Pattern[str]) -> bool:
+    """Any negation within 20 characters before a matching verb kills intent."""
+    for verb_match in pattern.finditer(text):
         pos = verb_match.start()
-        # Check negation within 20 chars before the verb.
-        if pos >= 20:
-            before = text[max(0, pos - 20) : pos]
-        else:
-            before = text[:pos]
+        before = text[max(0, pos - 20) : pos]
         if _NEGATE.search(before):
             return True
     return False
 
 
 def intent_ok(action: str, user_message: str) -> bool:
-    """Return True iff *action* is authorised by the current user message alone.
-
-    - Non-destructive actions always pass (they never need intent).
-    - Destructive actions are checked against ``user_message`` only.
-    - Transcript, title, description, chat, asset names and model output are NOT consulted.
-    - Negation within 20 characters of a verb match kills intent.
-    """
+    """Return True iff *action* is authorised by the current user message alone."""
     text = user_message[:2000]
 
-    # 1. Negation window: any negation within 20 chars of a verb match kills intent.
-    if _negated_near(text):
-        return False
-
     if action == "delete_clip":
+        if _negated_near(text, _DELETE):
+            return False
         return bool(_DELETE.search(text)) and bool(_CLIP.search(text))
     if action == "delete_versions":
+        if _negated_near(text, _DELETE):
+            return False
         return (
             bool(_DELETE.search(text))
             and bool(_VERSION.search(text))
@@ -68,7 +58,7 @@ def intent_ok(action: str, user_message: str) -> bool:
     if action == "schedule":
         return bool(_WHEN.search(text)) and bool(_PUBLISH.search(text))
 
-    # Default: non-destructive editing never needs intent.
+    # Non-destructive edits are not blocked by delete negations.
     return True
 
 
