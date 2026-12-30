@@ -36,6 +36,7 @@ import sqlalchemy as sa
 
 from .. import config, db
 from ..ai_security import is_private_or_reserved_ip
+from ..connected_accounts import encrypt_token
 
 # Tolerance for the timestamp in seconds (also used for replay check on consumers).
 TOLERANCE_S = getattr(
@@ -127,6 +128,7 @@ def create_endpoint(
                 secret_hash=hashlib.sha256(secret.encode("utf-8")).hexdigest(),
                 events=json.dumps(events or DEFAULT_EVENTS),
                 created_at=now,
+                secret_enc=encrypt_token(secret),
             )
         )
     return {
@@ -138,9 +140,12 @@ def create_endpoint(
     }
 
 
-def emit_event(event_type: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+def emit_event(
+    event_type: str, data: dict[str, Any], *, user_id: str | None = None
+) -> list[dict[str, Any]]:
     """Fan an event out to every registered endpoint subscribed to event_type.
 
+    When `user_id` is given, only that user's endpoints receive the event.
     Returns the created delivery rows. This is the single entry point called
     from job completion and posting state transitions.
     """
@@ -149,7 +154,12 @@ def emit_event(event_type: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     deliveries: list[dict[str, Any]] = []
     now = time.time()
     with db.engine.begin() as conn:
-        endpoints = conn.execute(sa.select(db.webhook_endpoints)).mappings()
+        query = sa.select(db.webhook_endpoints).where(
+            db.webhook_endpoints.c.disabled_at.is_(None)
+        )
+        if user_id is not None:
+            query = query.where(db.webhook_endpoints.c.user_id == user_id)
+        endpoints = conn.execute(query).mappings()
         for endpoint in endpoints:
             try:
                 subscribed = json.loads(endpoint["events"] or "[]")
@@ -306,6 +316,25 @@ def worker_runs() -> bool:
     return bool(config.API_WEBHOOKS)
 
 
+def _endpoint_secret(delivery: dict[str, Any]) -> str:
+    """Plaintext secret for the endpoint behind a delivery (stored encrypted)."""
+    from ..connected_accounts import decrypt_token
+
+    with db.engine.connect() as conn:
+        row = (
+            conn.execute(
+                sa.select(db.webhook_endpoints).where(
+                    db.webhook_endpoints.c.id == delivery["endpoint_id"]
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if not row:
+        return ""
+    return decrypt_token(str(row.get("secret_enc") or ""))
+
+
 def run_due(
     now: float | None = None,
     *,
@@ -319,6 +348,22 @@ def run_due(
         return []
     results: list[str] = []
     for delivery in due_deliveries(now):
-        supported = sender(delivery) if sender is not None else False
-        results.append(mark_attempt(delivery["id"], succeeded=bool(supported)))
+        if sender is not None:
+            supported = bool(sender(delivery))
+        else:
+            with db.engine.connect() as conn:
+                endpoint = (
+                    conn.execute(
+                        sa.select(db.webhook_endpoints).where(
+                            db.webhook_endpoints.c.id == delivery["endpoint_id"]
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+            if endpoint is None:
+                continue
+            delivery = {**delivery, "url": endpoint["url"]}
+            supported = deliver_once(delivery, _endpoint_secret(delivery))
+        results.append(mark_attempt(delivery["id"], succeeded=supported))
     return results

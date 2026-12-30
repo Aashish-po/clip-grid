@@ -715,6 +715,7 @@ def _run_post(post_id: int) -> None:
                     "platform": acc["platform"],
                     "platform_post_id": remote_id,
                 },
+                user_id=str(row.user_id),
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not emit post.published webhook: %s", exc)
@@ -758,6 +759,7 @@ def _run_post(post_id: int) -> None:
                     _webhooks.emit_event(
                         "post.failed",
                         {"post_id": post_id, "error": error_msg},
+                        user_id=str(row.user_id),
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Could not emit post.failed webhook: %s", exc)

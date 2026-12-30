@@ -2446,6 +2446,7 @@ def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
         _webhooks.emit_event(
             "job.completed",
             {"job_id": job.get("id"), "clip_count": len(clips), "status": "done"},
+            user_id=job.get("user"),
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("Could not emit job.completed webhook: %s", exc)

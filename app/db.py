@@ -486,8 +486,10 @@ webhook_endpoints = sa.Table(
     sa.Column("user_id", sa.String(40), nullable=False, index=True),
     sa.Column("url", sa.String(500), nullable=False),
     sa.Column("secret_hash", sa.String(64), nullable=False),
+    sa.Column("secret_enc", sa.String(500), nullable=False, server_default=""),
     sa.Column("events", sa.Text, nullable=False, server_default="[]"),
     sa.Column("created_at", sa.Float, nullable=False),
+    sa.Column("disabled_at", sa.Float, nullable=True),
 )
 
 

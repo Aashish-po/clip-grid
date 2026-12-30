@@ -63,6 +63,7 @@ def upgrade() -> None:
         ),
         sa.Column("url", sa.String(500), nullable=False),
         sa.Column("secret_hash", sa.String(64), nullable=False),
+        sa.Column("secret_enc", sa.String(500), nullable=False, server_default=""),
         sa.Column(
             "events",
             sa.Text,
