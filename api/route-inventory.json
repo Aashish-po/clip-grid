@@ -1,0 +1,1886 @@
+{
+  "generated_from": "app/server.py, app/routers/*.py",
+  "count": 188,
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/app/capabilities",
+      "endpoint": "app_capabilities",
+      "kind": "internal_api",
+      "source": "app/server.py:595",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/app/launch",
+      "endpoint": "app_launch",
+      "kind": "internal_api",
+      "source": "app/server.py:607",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/app/quit",
+      "endpoint": "app_quit",
+      "kind": "internal_api",
+      "source": "app/server.py:620",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/robots.txt",
+      "endpoint": "robots",
+      "kind": "html",
+      "source": "app/server.py:635",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/sitemap.xml",
+      "endpoint": "sitemap",
+      "kind": "html",
+      "source": "app/server.py:645",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "endpoint": "healthz",
+      "kind": "html",
+      "source": "app/server.py:673",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/brand/{name}",
+      "endpoint": "brand",
+      "kind": "html",
+      "source": "app/server.py:701",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/assets/{name}",
+      "endpoint": "asset",
+      "kind": "html",
+      "source": "app/server.py:716",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/favicon.ico",
+      "endpoint": "favicon",
+      "kind": "html",
+      "source": "app/server.py:732",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/public",
+      "endpoint": "public_config",
+      "kind": "internal_api",
+      "source": "app/server.py:740",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/me",
+      "endpoint": "me",
+      "kind": "auth",
+      "source": "app/server.py:753",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/status",
+      "endpoint": "status",
+      "kind": "internal_api",
+      "source": "app/server.py:762",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/sync",
+      "endpoint": "sync",
+      "kind": "internal_api",
+      "source": "app/server.py:829",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/media/{job_id}/{filename}",
+      "endpoint": "serve_media",
+      "kind": "media",
+      "source": "app/server.py:849",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/pub/{token}.mp4",
+      "endpoint": "public_clip",
+      "kind": "media",
+      "source": "app/server.py:887",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications",
+      "endpoint": "notifications_list",
+      "kind": "internal_api",
+      "source": "app/server.py:908",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/read",
+      "endpoint": "notifications_read",
+      "kind": "internal_api",
+      "source": "app/server.py:916",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/system/version",
+      "endpoint": "system_version",
+      "kind": "internal_api",
+      "source": "app/server.py:924",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/update",
+      "endpoint": "system_update",
+      "kind": "internal_api",
+      "source": "app/server.py:953",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/admin",
+      "endpoint": "admin_page",
+      "kind": "admin",
+      "source": "app/routers/admin.py:41",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/admin/{rest:path}",
+      "endpoint": "admin_page",
+      "kind": "admin",
+      "source": "app/routers/admin.py:41",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/overview",
+      "endpoint": "admin_overview",
+      "kind": "admin",
+      "source": "app/routers/admin.py:53",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/users/{uid}",
+      "endpoint": "admin_user",
+      "kind": "admin",
+      "source": "app/routers/admin.py:63",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/users/{uid}/disabled",
+      "endpoint": "admin_disable",
+      "kind": "admin",
+      "source": "app/routers/admin.py:73",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/users/{uid}/delete",
+      "endpoint": "admin_delete_user",
+      "kind": "admin",
+      "source": "app/routers/admin.py:88",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/storage",
+      "endpoint": "get_storage",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:112",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/storage",
+      "endpoint": "update_storage",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:121",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/storage/open",
+      "endpoint": "open_storage",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:141",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/speech",
+      "endpoint": "get_speech",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:162",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/speech/{lang}",
+      "endpoint": "install_speech",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:175",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/speech/{lang}",
+      "endpoint": "uninstall_speech",
+      "kind": "internal_api",
+      "source": "app/routers/admin.py:186",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns",
+      "endpoint": "list_campaigns",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:50",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/accounts",
+      "endpoint": "list_connected_accounts",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:68",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/accounts",
+      "endpoint": "create_connected_account",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:76",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/accounts/{account_id}/verify",
+      "endpoint": "verify_connected_account",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:87",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/accounts/{account_id}/confirm",
+      "endpoint": "confirm_connected_account",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:103",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/accounts/{account_id}/rotate-secret",
+      "endpoint": "rotate_connected_account_secret",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:113",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/campaigns/accounts/{account_id}",
+      "endpoint": "delete_connected_account",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:123",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/earnings",
+      "endpoint": "get_campaign_earnings",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:132",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/earnings.csv",
+      "endpoint": "export_campaign_earnings_csv",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:153",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{key}/streams",
+      "endpoint": "get_campaign_streams",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:181",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/webhooks/{provider}",
+      "endpoint": "ingest_campaign_webhook",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:194",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{cid}",
+      "endpoint": "get_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:244",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns",
+      "endpoint": "create_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:256",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/campaigns/{key}",
+      "endpoint": "update_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:298",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/campaigns/{key}",
+      "endpoint": "delete_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:310",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/{key}/logo",
+      "endpoint": "upload_campaign_logo",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:319",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{key}/logo",
+      "endpoint": "get_campaign_logo",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:347",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/{key}/use",
+      "endpoint": "use_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:365",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{key}/usage",
+      "endpoint": "campaign_usage",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:375",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/{key}/generate-clips",
+      "endpoint": "generate_campaign_clips",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:384",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{key}/submissions",
+      "endpoint": "list_campaign_submissions",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:399",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/{key}/submissions",
+      "endpoint": "create_campaign_submission",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:409",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/campaigns/{key}/join",
+      "endpoint": "join_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:461",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/campaigns/{key}/join",
+      "endpoint": "leave_campaign",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:480",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/campaigns/{key}/submissions/{sub_id}",
+      "endpoint": "update_campaign_submission",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:493",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/campaigns/{key}/submissions/{sub_id}/video",
+      "endpoint": "get_campaign_submission_video",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:509",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/campaigns/{key}/submissions/{sub_id}",
+      "endpoint": "delete_campaign_submission",
+      "kind": "internal_api",
+      "source": "app/routers/campaigns.py:527",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/creators",
+      "endpoint": "list_creators",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:154",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/creators",
+      "endpoint": "create_creator",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:171",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/creators/{creator_id}",
+      "endpoint": "update_creator",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:220",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/creators/{creator_id}",
+      "endpoint": "delete_creator",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:271",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/creators/{creator_id}/clip-latest",
+      "endpoint": "clip_creator_latest_page",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:293",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/creators/{creator_id}/clip-live",
+      "endpoint": "clip_creator_live_stream",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:305",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/creators/{cid}/autonomy",
+      "endpoint": "set_creator_autonomy",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:318",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/creator-profiles",
+      "endpoint": "list_creator_profiles",
+      "kind": "internal_api",
+      "source": "app/routers/creators.py:338",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/creator-profiles",
+      "endpoint": "create_creator_profile",
+      "kind": "internal_api",
+      "source": "app/routers/creators.py:347",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/creators/{cid}",
+      "endpoint": "get_creator",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:359",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/creators/{cid}/avatar",
+      "endpoint": "creator_avatar",
+      "kind": "media",
+      "source": "app/routers/creators.py:367",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/creators/{cid}",
+      "endpoint": "update_creator_profile",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:433",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/creator-profiles/{cid}",
+      "endpoint": "update_creator_profile",
+      "kind": "internal_api",
+      "source": "app/routers/creators.py:433",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/creator-profiles/{cid}",
+      "endpoint": "delete_creator_profile",
+      "kind": "internal_api",
+      "source": "app/routers/creators.py:443",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/creators/{cid}/live/start",
+      "endpoint": "start_creator_live",
+      "kind": "public_api",
+      "source": "app/routers/creators.py:450",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/app",
+      "endpoint": "app_page",
+      "kind": "html",
+      "source": "app/routers/dashboard.py:75",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs",
+      "endpoint": "list_jobs",
+      "kind": "public_api",
+      "source": "app/routers/dashboard.py:129",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs",
+      "endpoint": "create_from_link",
+      "kind": "public_api",
+      "source": "app/routers/dashboard.py:144",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/upload",
+      "endpoint": "create_from_file",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:185",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/upload/start",
+      "endpoint": "upload_start",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:299",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/upload/{upid}/{n}",
+      "endpoint": "upload_part",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:365",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/upload/{upid}/finish",
+      "endpoint": "upload_finish",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:400",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/upload/{upid}",
+      "endpoint": "upload_cancel",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:463",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/overview",
+      "endpoint": "overview",
+      "kind": "internal_api",
+      "source": "app/routers/dashboard.py:475",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/discover/img",
+      "endpoint": "discover_image",
+      "kind": "internal_api",
+      "source": "app/routers/discover.py:35",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/discover/live",
+      "endpoint": "discover_live",
+      "kind": "internal_api",
+      "source": "app/routers/discover.py:51",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/discover/famous",
+      "endpoint": "discover_famous",
+      "kind": "internal_api",
+      "source": "app/routers/discover.py:61",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/discover/search",
+      "endpoint": "discover_search",
+      "kind": "internal_api",
+      "source": "app/routers/discover.py:71",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/inbox",
+      "endpoint": "list_inbox",
+      "kind": "internal_api",
+      "source": "app/routers/inbox.py:28",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/",
+      "endpoint": "landing",
+      "kind": "html",
+      "source": "app/routers/landing.py:27",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/privacy",
+      "endpoint": "legal_page",
+      "kind": "html",
+      "source": "app/routers/legal.py:44",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/terms",
+      "endpoint": "legal_page",
+      "kind": "html",
+      "source": "app/routers/legal.py:44",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/acceptable-use",
+      "endpoint": "legal_page",
+      "kind": "html",
+      "source": "app/routers/legal.py:44",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/cookie",
+      "endpoint": "cookie_page",
+      "kind": "internal_api",
+      "source": "app/routers/legal.py:49",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/dmca",
+      "endpoint": "dmca_page",
+      "kind": "internal_api",
+      "source": "app/routers/legal.py:54",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/data-deletion",
+      "endpoint": "data_deletion_page",
+      "kind": "internal_api",
+      "source": "app/routers/legal.py:59",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/legal/{page}",
+      "endpoint": "legal_meta",
+      "kind": "internal_api",
+      "source": "app/routers/legal.py:64",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/library",
+      "endpoint": "list_library",
+      "kind": "internal_api",
+      "source": "app/routers/library.py:18",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/library/{jid}/{cid}",
+      "endpoint": "delete_library_clip",
+      "kind": "internal_api",
+      "source": "app/routers/library.py:63",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/streams",
+      "endpoint": "list_live_streams",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:518",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/live/streams",
+      "endpoint": "connect_live_stream",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:597",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/streams/{stream_id}",
+      "endpoint": "get_live_stream",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:663",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/streams/{stream_id}/status",
+      "endpoint": "get_live_stream_status",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:712",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/{stream_id}/status",
+      "endpoint": "get_live_stream_status",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:712",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/streams/{stream_id}/buffer.m3u8",
+      "endpoint": "local_buffer_playlist",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:804",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/streams/{stream_id}/buffer/{filename}",
+      "endpoint": "local_buffer_segment",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:832",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/live/streams/{stream_id}/settings",
+      "endpoint": "update_live_ai_settings",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:846",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/live/streams/{stream_id}/ai-settings",
+      "endpoint": "update_live_ai_settings",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:846",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/live/streams/{stream_id}/clip",
+      "endpoint": "clip_live_stream_window",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:876",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/live/{stream_id}/clip",
+      "endpoint": "clip_live_stream_window",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:876",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/live/streams/{stream_id}",
+      "endpoint": "disconnect_live_stream",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:946",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/live/streams",
+      "endpoint": "clear_all_live_streams",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:969",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/proxy.m3u8",
+      "endpoint": "proxy_hls_manifest",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:1065",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/live/proxy/segment",
+      "endpoint": "proxy_hls_segment",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:1152",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/live/{jid}/settings",
+      "endpoint": "update_live_settings",
+      "kind": "internal_api",
+      "source": "app/routers/live_console.py:1198",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/login",
+      "endpoint": "auth_page",
+      "kind": "html",
+      "source": "app/routers/login.py:37",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/github/start",
+      "endpoint": "github_start",
+      "kind": "auth",
+      "source": "app/routers/login.py:44",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/github/callback",
+      "endpoint": "github_callback",
+      "kind": "auth",
+      "source": "app/routers/login.py:55",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/google/callback",
+      "endpoint": "google_callback",
+      "kind": "auth",
+      "source": "app/routers/login.py:77",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/apple/start",
+      "endpoint": "apple_start",
+      "kind": "auth",
+      "source": "app/routers/login.py:97",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/apple/callback",
+      "endpoint": "apple_callback",
+      "kind": "auth",
+      "source": "app/routers/login.py:108",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "endpoint": "login",
+      "kind": "auth",
+      "source": "app/routers/login.py:130",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/logout",
+      "endpoint": "logout_page",
+      "kind": "internal_api",
+      "source": "app/routers/logout.py:29",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "endpoint": "logout",
+      "kind": "auth",
+      "source": "app/routers/logout.py:36",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/app/{rest:path}",
+      "endpoint": "app_page",
+      "kind": "html",
+      "source": "app/routers/not_found.py:23",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/reset",
+      "endpoint": "reset_page",
+      "kind": "html",
+      "source": "app/routers/reset.py:36",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/forgot",
+      "endpoint": "forgot_password",
+      "kind": "auth",
+      "source": "app/routers/reset.py:43",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/reset",
+      "endpoint": "reset_password",
+      "kind": "auth",
+      "source": "app/routers/reset.py:57",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/{cid}/post",
+      "endpoint": "post_clip",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:254",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/{cid}/reject",
+      "endpoint": "reject_clip",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:283",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/jobs/{jid}/clips/{cid}",
+      "endpoint": "delete_clip",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:317",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/schedule",
+      "endpoint": "list_schedule",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:397",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/schedule",
+      "endpoint": "create_schedule",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:472",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/schedule/batch",
+      "endpoint": "queue_batch",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:551",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/schedule/{pid}",
+      "endpoint": "cancel_schedule",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:686",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/schedule/{pid}/approve",
+      "endpoint": "approve_schedule",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:701",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/schedule/{pid}",
+      "endpoint": "reschedule_delivery",
+      "kind": "public_api",
+      "source": "app/routers/scheduler.py:728",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/autopilot/status",
+      "endpoint": "autopilot_status",
+      "kind": "internal_api",
+      "source": "app/routers/scheduler.py:752",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/password",
+      "endpoint": "change_password",
+      "kind": "auth",
+      "source": "app/routers/settings.py:83",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings/posting",
+      "endpoint": "set_posting_settings",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:103",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/delete",
+      "endpoint": "delete_account",
+      "kind": "auth",
+      "source": "app/routers/settings.py:120",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/site-cookies",
+      "endpoint": "site_cookies_get",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:189",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/site-cookies",
+      "endpoint": "site_cookies_put",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:195",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/youtube-cookies",
+      "endpoint": "yt_cookies_get",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:203",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/youtube-cookies",
+      "endpoint": "yt_cookies_put",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:209",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "endpoint": "get_settings",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:219",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings",
+      "endpoint": "update_settings",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:226",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/ai",
+      "endpoint": "get_ai",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:256",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/ai",
+      "endpoint": "update_ai",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:289",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/ai",
+      "endpoint": "patch_ai",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:330",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/usage",
+      "endpoint": "ai_usage",
+      "kind": "public_api",
+      "source": "app/routers/settings.py:404",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/console/keys",
+      "endpoint": "console_list_keys",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:420",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/console/keys",
+      "endpoint": "console_create_key",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:428",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/console/keys/{key_id}/rotate",
+      "endpoint": "console_rotate_key",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:447",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/console/keys/{key_id}",
+      "endpoint": "console_revoke_key",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:458",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/console/usage",
+      "endpoint": "console_api_usage",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:469",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/models",
+      "endpoint": "list_ai_models",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:477",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/test",
+      "endpoint": "test_ai",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:513",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/ai/usage",
+      "endpoint": "read_ai_usage",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:536",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/apps",
+      "endpoint": "get_apps",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:564",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/apps",
+      "endpoint": "update_app",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:571",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/oauth/{platform}/start",
+      "endpoint": "connect_start",
+      "kind": "auth",
+      "source": "app/routers/settings.py:587",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/oauth/{platform}/callback",
+      "endpoint": "connect_callback",
+      "kind": "auth",
+      "source": "app/routers/settings.py:597",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/oauth/instagram/choose",
+      "endpoint": "connect_instagram_choice",
+      "kind": "auth",
+      "source": "app/routers/settings.py:642",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/accounts",
+      "endpoint": "list_accounts",
+      "kind": "auth",
+      "source": "app/routers/settings.py:653",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/accounts/{aid}",
+      "endpoint": "disconnect_account",
+      "kind": "auth",
+      "source": "app/routers/settings.py:659",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/webhooks",
+      "endpoint": "get_webhooks",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:687",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/webhooks",
+      "endpoint": "save_webhooks",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:696",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/webhooks/test",
+      "endpoint": "test_webhook",
+      "kind": "internal_api",
+      "source": "app/routers/settings.py:717",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/signup",
+      "endpoint": "auth_page",
+      "kind": "html",
+      "source": "app/routers/signup.py:38",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/signup",
+      "endpoint": "signup",
+      "kind": "auth",
+      "source": "app/routers/signup.py:45",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/resend-verification",
+      "endpoint": "resend_verification",
+      "kind": "auth",
+      "source": "app/routers/signup.py:63",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/auth/verify",
+      "endpoint": "verify_email",
+      "kind": "auth",
+      "source": "app/routers/signup.py:79",
+      "auth": "none",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/templates",
+      "endpoint": "list_templates",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:52",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/templates",
+      "endpoint": "create_template",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:57",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/templates/{tid}",
+      "endpoint": "edit_template",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:69",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/templates/{tid}",
+      "endpoint": "delete_template",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:81",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/templates/{tid}/default",
+      "endpoint": "default_template",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:92",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/fonts/{name}",
+      "endpoint": "template_font",
+      "kind": "html",
+      "source": "app/routers/studio.py:101",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/{jid}",
+      "endpoint": "get_job",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:116",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/{jid}/clips/{cid}",
+      "endpoint": "patch_clip",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:138",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/{cid}/generate-copy",
+      "endpoint": "generate_copy",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:200",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/{cid}/text",
+      "endpoint": "save_clip_text",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:273",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/{jid}/clips/{cid}/text",
+      "endpoint": "save_clip_text",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:273",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/{jid}/transcript",
+      "endpoint": "edit_transcript",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:308",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/{jid}/clips/{cid}/captions",
+      "endpoint": "clip_captions",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:326",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/sync-renders",
+      "endpoint": "sync_renders",
+      "kind": "public_api",
+      "source": "app/routers/studio.py:340",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/{jid}/stages",
+      "endpoint": "get_job_stages",
+      "kind": "internal_api",
+      "source": "app/routers/studio.py:357",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/jobs/{jid}/stages",
+      "endpoint": "clear_job_stages",
+      "kind": "internal_api",
+      "source": "app/routers/studio.py:363",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/preview",
+      "endpoint": "link_preview",
+      "kind": "internal_api",
+      "source": "app/routers/studio.py:371",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    }
+  ]
+}
