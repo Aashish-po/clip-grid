@@ -2441,6 +2441,15 @@ def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
     tidy_source(job)
     _auto_submit_campaign_clips(job)
     try:
+        from .api import webhooks as _webhooks
+
+        _webhooks.emit_event(
+            "job.completed",
+            {"job_id": job.get("id"), "clip_count": len(clips), "status": "done"},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not emit job.completed webhook: %s", exc)
+    try:
         from . import notices
 
         name = job.get("title") or job["source"].get("name") or "your video"
