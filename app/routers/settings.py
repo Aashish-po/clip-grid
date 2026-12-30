@@ -406,6 +406,73 @@ def ai_usage() -> dict[str, Any]:
     return usage.summary(creator_names)
 
 
+# ---------------------------------------------------------------- API keys console
+
+
+def _api_user(request: Request) -> str:
+    user = _me(request)
+    if not user:
+        raise HTTPException(401, "Please sign in.")
+    return str(user.id)
+
+
+@router.get("/api/v1/console/keys")
+def console_list_keys(request: Request) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    return {"keys": api_keys.list_for_user(uid)}
+
+
+@router.post("/api/v1/console/keys", status_code=201)
+def console_create_key(
+    request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    name = str(body.get("name") or "").strip()
+    scopes = body.get("scopes") or ["read"]
+    if not name:
+        raise HTTPException(400, "Give the key a name.")
+    if not isinstance(scopes, list):
+        raise HTTPException(400, "scopes must be a list.")
+    try:
+        return api_keys.create(uid, name, [str(s) for s in scopes])
+    except api_keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/v1/console/keys/{key_id}/rotate")
+def console_rotate_key(request: Request, key_id: str) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    try:
+        return api_keys.rotate(uid, key_id)
+    except api_keys.KeyError_ as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.delete("/api/v1/console/keys/{key_id}")
+def console_revoke_key(request: Request, key_id: str) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    ok = api_keys.revoke(uid, key_id)
+    if not ok:
+        raise HTTPException(404, "No such key")
+    return {"ok": True}
+
+
+@router.get("/api/v1/console/usage")
+def console_api_usage(request: Request) -> dict[str, Any]:
+    from app.api import quotas
+
+    uid = _api_user(request)
+    return quotas.snapshot(uid).model_dump()
+
+
 @router.post("/api/ai/models")
 def list_ai_models(
     request: Request, body: dict[str, Any] = Body(...)

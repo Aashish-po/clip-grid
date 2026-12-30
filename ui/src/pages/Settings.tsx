@@ -15,6 +15,7 @@ import {
   Settings as SettingsIcon,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import ApiKeysCard from "../components/ApiKeysCard";
 import { PageHeader } from "../components/ui";
 import { z } from "zod";
 import "../styles/settings.css";
@@ -2787,6 +2788,7 @@ export default function SettingsPage() {
       </section>
 
       <WebhookCard />
+      <ApiKeysCard />
       {admin && <SourceCookiesCard />}
       {admin && <LocalAppCard busy={busy} setBusy={setBusy} />}
     </div>
