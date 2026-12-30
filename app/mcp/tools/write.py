@@ -9,9 +9,12 @@ Destructive tools: jobs.cancel, clips.delete, publish.cancel
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ... import config, ctx
+
+logger = logging.getLogger(__name__)
 
 
 def _write_tools_registry() -> dict[str, dict[str, Any]]:
@@ -234,7 +237,8 @@ def _live_write(tool_name: str, user_id: str, args: dict[str, Any]) -> dict[str,
         try:
             job = _live.start_session(creator, url)
         except ValueError as exc:
-            return {"error": str(exc)}
+            logger.exception("live.start failed for user_id=%s", user_id, exc_info=exc)
+            return {"error": "Unable to start live session"}
         return {
             "tool": tool_name,
             "job_id": str(job.get("id")),
@@ -254,7 +258,8 @@ def _live_write(tool_name: str, user_id: str, args: dict[str, Any]) -> dict[str,
     try:
         job = _live.start_session(creator, url)
     except ValueError as exc:
-        return {"error": str(exc)}
+        logger.exception("live.clip failed for user_id=%s", user_id, exc_info=exc)
+        return {"error": "Unable to start live session"}
     return {
         "tool": tool_name,
         "job_id": str(job.get("id")),
