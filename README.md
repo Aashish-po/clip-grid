@@ -266,6 +266,8 @@ Read this honestly: it is a starter set, not a quality claim. With no AI configu
 ```text
 clipgrid/
 ├── app/                    # Python backend (FastAPI server, ingest, ASR, live loop, brain, render, posting)
+│   ├── api/                # Versioned public /api/v1 surface: keys, deps, quotas, idempotency, webhooks
+│   ├── mcp/                # MCP server (Streamable HTTP): credit machine, approval, tool registry
 │   ├── core/               # Typed config, error hierarchy, structured logging, per-stage metrics
 │   ├── domain/             # Ownership rights & deterministic publishing policy engine
 │   ├── fonts/              # Bundled OFL typefaces (Anton, Archivo Black, Poppins)
@@ -312,6 +314,7 @@ cp .env.example .env
 | **Storage & DB** | `CLIPGRID_DATA`, `DATABASE_URL` | `./data`, SQLite | Media root and database connection |
 | **Workers & Live** | `CLIPGRID_JOB_WORKERS`, `CLIPGRID_MAX_LIVE` | CPU dependent | Worker and stream limits |
 | **Discovery** | `CLIPGRID_DISCOVER`, `CLIPGRID_CAMPAIGNS` | `1`, `1` | Show Live now and Campaigns |
+| **Public API & MCP** | `CLIPGRID_API`, `CLIPGRID_API_DOCS`, `CLIPGRID_API_KEY_PEPPER`, `CLIPGRID_MCP` | `0`, `0`, *(empty)*, `0` | Mount `/api/v1` (off by default), expose OpenAPI docs, set the key-hash pepper, mount the MCP server |
 
 See [app/config.py](app/config.py) for current defaults and [.env.example](.env.example) for configuration examples.
 
@@ -320,6 +323,7 @@ See [app/config.py](app/config.py) for current defaults and [.env.example](.env.
 | Document | Purpose |
 | --- | --- |
 | **[architecture.md](architecture.md)** | Full internal architecture: module boundaries, database schemas, thread pools, and failure recovery |
+| **[docs/api-versioning.md](docs/api-versioning.md)** | Public `/api/v1` versioning, deprecation policy, and OpenAPI docs gating |
 | **[DEPLOY.md](DEPLOY.md)** | Production Linux deployment with Docker Compose, PostgreSQL, Caddy HTTPS, BYO OAuth, and GPU workers |
 | **[GAMING.md](GAMING.md)** | Game detection across 23 titles, bot-resistant chat counting, facecam detection, and stream presets |
 | **[AGENTS.md](AGENTS.md)** | Core engineering priorities, path-length rules, security invariants, and AI assistant guidelines |
