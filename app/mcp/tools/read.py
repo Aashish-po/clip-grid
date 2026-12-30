@@ -219,8 +219,7 @@ def handle_read_tool(
         data = _read_data(tool_name, user_id, args)
     except Exception:
         logger.exception(
-            "Read MCP tool failed: tool=%s user_id=%s",
-            _sanitize_for_log(tool_name),
+            "Read MCP tool failed: user_id=%s",
             "[redacted]",
         )
         return {
