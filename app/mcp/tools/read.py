@@ -19,7 +19,10 @@ Accepted tools:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 READ_TOOL_NAMES: tuple[str, ...] = (
     "jobs.get",
@@ -207,11 +210,12 @@ def handle_read_tool(
     args = args or {}
     try:
         data = _read_data(tool_name, user_id, args)
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("Read MCP tool failed: tool=%s user_id=%s", tool_name, user_id)
         return {
             "tool": tool_name,
             "user_id": user_id,
-            "error": str(exc),
+            "error": "Internal error while processing read tool request.",
             "estimated_credits": 0,
             "approval_required": False,
         }
