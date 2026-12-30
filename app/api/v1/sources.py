@@ -9,11 +9,12 @@ from fastapi import APIRouter
 from ... import media
 from ...api import errors
 from ...api.v1.common import ReadPrincipal
+from .schemas import SourceProbeOut
 
 router = APIRouter(prefix="/sources", tags=["public_api"])
 
 
-@router.get("/probe", response_model=dict[str, Any])
+@router.get("/probe", response_model=SourceProbeOut)
 async def probe_source(url: str, p: ReadPrincipal) -> dict[str, Any]:
     """Probe a media URL for title, duration and kind."""
     if not url or len(url) > 1024:

@@ -9,11 +9,12 @@ from fastapi import APIRouter
 from ... import creators
 from ...api import errors
 from ...api.v1.common import ReadPrincipal
+from .schemas import CreatorOut
 
 router = APIRouter(prefix="/creators", tags=["public_api"])
 
 
-@router.get("", response_model=list[dict[str, Any]])
+@router.get("", response_model=list[CreatorOut])
 async def list_creators(p: ReadPrincipal) -> list[dict[str, Any]]:
     """List the caller's tracked creators."""
     rows = creators.all_creators()
@@ -32,7 +33,7 @@ async def list_creators(p: ReadPrincipal) -> list[dict[str, Any]]:
     ]
 
 
-@router.get("/{cid}", response_model=dict[str, Any])
+@router.get("/{cid}", response_model=CreatorOut)
 async def get_creator(cid: str, p: ReadPrincipal) -> dict[str, Any]:
     """Get one creator by id."""
     c = creators.get(cid)

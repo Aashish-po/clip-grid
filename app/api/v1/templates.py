@@ -9,11 +9,12 @@ from fastapi import APIRouter
 from ... import templates
 from ...api import errors
 from ...api.v1.common import ReadPrincipal
+from .schemas import TemplateListOut, TemplateOut
 
 router = APIRouter(prefix="/templates", tags=["public_api"])
 
 
-@router.get("", response_model=dict[str, Any])
+@router.get("", response_model=TemplateListOut)
 async def list_templates(p: ReadPrincipal) -> dict[str, Any]:
     """List available caption styles, layouts and the default."""
     result = templates.all_templates()
@@ -31,7 +32,7 @@ async def list_templates(p: ReadPrincipal) -> dict[str, Any]:
     }
 
 
-@router.get("/{tid}", response_model=dict[str, Any])
+@router.get("/{tid}", response_model=TemplateOut)
 async def get_template(tid: str, p: ReadPrincipal) -> dict[str, Any]:
     """Get one template's details."""
     row = templates.get(tid)

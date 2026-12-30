@@ -9,11 +9,12 @@ from fastapi import APIRouter
 from ... import db, posting
 from ...api import errors
 from ...api.v1.common import PublishPrincipal, ReadPrincipal
+from .schemas import ScheduleActionOut, ScheduleListOut
 
 router = APIRouter(prefix="/schedule", tags=["public_api"])
 
 
-@router.get("", response_model=dict[str, Any])
+@router.get("", response_model=ScheduleListOut)
 async def list_schedule(p: ReadPrincipal) -> dict[str, Any]:
     """List the caller's scheduled jobs."""
     with db.engine.connect() as conn:
@@ -34,7 +35,7 @@ async def list_schedule(p: ReadPrincipal) -> dict[str, Any]:
     }
 
 
-@router.post("/{pid}/approve", response_model=dict[str, Any])
+@router.post("/{pid}/approve", response_model=ScheduleActionOut)
 async def approve_schedule(pid: str, p: PublishPrincipal) -> dict[str, Any]:
     """Approve a scheduled job."""
     try:

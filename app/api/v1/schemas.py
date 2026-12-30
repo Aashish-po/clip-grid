@@ -58,6 +58,10 @@ class CreatorOut(BaseModel):
     name: str
     platform: str
     channel_url: str
+    auto_clip_live: bool = False
+    workflow_stage: str = "idle"
+    is_live: bool = False
+    clips_generated: int = 0
 
 
 class TemplateOut(BaseModel):
@@ -66,11 +70,67 @@ class TemplateOut(BaseModel):
     look: dict[str, Any]
 
 
+class TemplateListOut(BaseModel):
+    templates: list[TemplateOut] = []
+    default: str | None = None
+    layouts: list[str] = []
+
+
+class ClipOut(BaseModel):
+    job_id: str
+    id: str
+    title: str = ""
+    start: float | None = None
+    end: float | None = None
+    status: str = ""
+
+
+class ClipDetailOut(BaseModel):
+    job_id: str
+    id: str
+    title: str = ""
+    start: float | None = None
+    end: float | None = None
+    status: str = ""
+    hook: str | None = None
+    layout: str | None = None
+
+
 class ScheduleItem(BaseModel):
     id: int
     state: str
     platform: str
     scheduled_at: float | None = None
+
+
+class ScheduleListOut(BaseModel):
+    jobs: list[ScheduleItem] = []
+    total: int = 0
+
+
+class ScheduleActionOut(BaseModel):
+    status: str
+    approved: str | None = None
+
+
+class SourceProbeOut(BaseModel):
+    title: str = ""
+    uploader: str = ""
+    duration: float | None = None
+    kind: str = "video"
+
+
+class WebhookOut(BaseModel):
+    id: str
+    url: str
+    events: list[str] = []
+    created_at: float
+    disabled_at: float | None = None
+
+
+class WebhookListOut(BaseModel):
+    webhooks: list[WebhookOut] = []
+    total: int = 0
 
 
 class UsageOut(BaseModel):
