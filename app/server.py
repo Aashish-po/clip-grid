@@ -167,6 +167,34 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     posting.start()
     threading.Thread(target=lambda: _quiet(skip_ad.ensure), daemon=True).start()
     updates.start()
+    if config.API_WEBHOOKS:
+
+        def _webhook_worker() -> None:
+            from .api import webhooks as _webhooks
+
+            while True:
+                try:
+                    _webhooks.run_due()
+                except Exception:
+                    logger.debug("webhook worker tick raised", exc_info=True)
+                time.sleep(2)
+
+        threading.Thread(target=_webhook_worker, daemon=True).start()
+    if config.API or config.MCP:
+
+        def _api_sweeps() -> None:
+            from .api import idempotency
+            from .mcp import credits
+
+            while True:
+                try:
+                    idempotency.sweep()
+                    credits.reap_expired()
+                except Exception:
+                    logger.debug("api sweep tick raised", exc_info=True)
+                time.sleep(60)
+
+        threading.Thread(target=_api_sweeps, daemon=True).start()
     yield
     # Graceful shutdown: signal modules to stop
     jobs.shutdown()
