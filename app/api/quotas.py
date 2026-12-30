@@ -66,7 +66,8 @@ class QuotaStore(Protocol):
         self, user_id: str, period: int, amount: int, cap: int
     ) -> tuple[bool, int]: ...
 
-    def release_credit(self, user_id: str, period: int, amount: int) -> int: ...
+    def release_credit(self, user_id: str, period: int, amount: int) -> int:
+        raise NotImplementedError
 
     def prune_credits(self, user_id: str, before_period: int) -> None: ...
 
