@@ -159,26 +159,105 @@ def _perform_write(
         return {"tool": tool_name, "job_id": jid, "state_changed": True}
 
     if tool_name in ("publish.schedule", "publish.approve", "publish.cancel"):
-        from ... import posting as _posting
-
-        post_id = args.get("post_id") or args.get("id")
-        if not post_id:
-            return {"error": f"{tool_name} requires post_id"}
-        action = tool_name.split(".", 1)[1]
-        fn = getattr(_posting, action, None)
-        if fn is None:
-            return {"error": f"posting.{action} not available"}
-        fn(post_id)
-        return {"tool": tool_name, "post_id": post_id, "state_changed": True}
+        return _publish_write(tool_name, user_id, args)
 
     if tool_name in ("live.start", "live.clip"):
-        url = args.get("url")
-        if tool_name == "live.start" and not url:
-            return {"error": "live.start requires url"}
-        return {
-            "tool": tool_name,
-            "status": "unsupported_in_test",
-            "state_changed": False,
-        }
+        return _live_write(tool_name, user_id, args)
 
     return {"error": f"Write tool '{tool_name}' not implemented"}
+
+
+def _publish_write(
+    tool_name: str, user_id: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    """publish.* tools operate on the posts table for this user."""
+    from ... import db
+    from ... import posting as _posting
+
+    post_id = args.get("post_id") or args.get("id")
+    if not post_id:
+        return {"error": f"{tool_name} requires post_id"}
+    try:
+        pid = int(post_id)
+    except (TypeError, ValueError):
+        return {"error": f"{tool_name} post_id must be numeric"}
+    with db.engine.begin() as conn:
+        row = (
+            conn.execute(
+                db.posts.select().where(
+                    db.posts.c.id == pid,
+                    db.posts.c.user_id == user_id,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return {"error": "post not found"}
+        if tool_name == "publish.cancel":
+            conn.execute(
+                db.posts.update()
+                .where(db.posts.c.id == pid)
+                .values(state=_posting.CANCELLED)
+            )
+            state = _posting.CANCELLED
+        elif tool_name == "publish.approve":
+            conn.execute(
+                db.posts.update()
+                .where(db.posts.c.id == pid)
+                .values(state=_posting.SCHEDULED)
+            )
+            state = _posting.SCHEDULED
+        else:
+            state = row["state"]
+    return {
+        "tool": tool_name,
+        "post_id": str(pid),
+        "state": state,
+        "state_changed": True,
+    }
+
+
+def _live_write(tool_name: str, user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    """live.start / live.clip operate on live sessions for this user."""
+    from ... import live as _live
+
+    if tool_name == "live.start":
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return {"error": "live.start requires url"}
+        from ... import creators as _creators
+
+        creator = _creators.get(str(args.get("creator_id") or "")) or dict(
+            _creators.DEFAULTS, name="MCP"
+        )
+        try:
+            job = _live.start_session(creator, url)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {
+            "tool": tool_name,
+            "job_id": str(job.get("id")),
+            "state_changed": True,
+        }
+
+    # live.clip
+    url = str(args.get("url") or "").strip()
+    seconds = float(args.get("seconds") or 30)
+    if not url:
+        return {"error": "live.clip requires url"}
+    from ... import creators as _creators
+
+    creator = _creators.get(str(args.get("creator_id") or "")) or dict(
+        _creators.DEFAULTS, name="MCP"
+    )
+    try:
+        job = _live.start_session(creator, url)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return {
+        "tool": tool_name,
+        "job_id": str(job.get("id")),
+        "seconds": seconds,
+        "state_changed": True,
+    }
