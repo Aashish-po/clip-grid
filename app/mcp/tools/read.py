@@ -211,7 +211,7 @@ def handle_read_tool(
     try:
         data = _read_data(tool_name, user_id, args)
     except Exception:  # noqa: BLE001
-        logger.exception("Read MCP tool failed: tool=%s user_id=%s", tool_name, user_id)
+        logger.exception("Read MCP tool failed: tool=%s user_id=%s", tool_name, "[redacted]")
         return {
             "tool": tool_name,
             "user_id": user_id,
