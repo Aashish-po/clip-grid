@@ -294,12 +294,12 @@ def _dispatch_guarded(
     """
     from . import credits
 
-    max_credits = int(
+    _unused_max_credits = int(
         args.pop("maxCredits", None) or config.MCP_MAX_CREDITS_DEFAULT or 0
     )
     # Local pipeline work is free (no paid provider configured).
     estimated = 0
-    if estimated > 0 and max_credits < estimated:
+    if estimated > 0 and _unused_max_credits < estimated:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
