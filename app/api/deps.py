@@ -47,9 +47,12 @@ class KeyPrincipal:
 def _bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization") or ""
     scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return None
-    return token.strip()
+    if scheme.lower() == "bearer" and token.strip():
+        return token.strip()
+    xkey = (request.headers.get("x-api-key") or "").strip()
+    if xkey:
+        return xkey
+    return None
 
 
 async def principal(request: Request) -> KeyPrincipal:
