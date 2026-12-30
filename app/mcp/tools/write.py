@@ -237,7 +237,7 @@ def _live_write(tool_name: str, user_id: str, args: dict[str, Any]) -> dict[str,
         try:
             job = _live.start_session(creator, url)
         except ValueError as exc:
-            logger.exception("live.start failed for user_id=%s", user_id, exc_info=exc)
+            logger.exception("live.start failed", exc_info=exc)
             return {"error": "Unable to start live session"}
         return {
             "tool": tool_name,
@@ -258,7 +258,7 @@ def _live_write(tool_name: str, user_id: str, args: dict[str, Any]) -> dict[str,
     try:
         job = _live.start_session(creator, url)
     except ValueError as exc:
-        logger.exception("live.clip failed for user_id=%s", user_id, exc_info=exc)
+        logger.exception("live.clip failed", exc_info=exc)
         return {"error": "Unable to start live session"}
     return {
         "tool": tool_name,
