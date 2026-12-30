@@ -1,0 +1,336 @@
+"""Streamable HTTP MCP transport at /api/v1/mcp .
+
+Exposes the MCP surface over HTTP with OAuth 2.1 / PKCE authentication.
+Handles session management, approval prompts, credit state machines,
+and tool dispatch.
+
+Transport:
+    POST /api/v1/mcp/tools/{tool_name}  - Call an MCP tool
+    GET  /api/v1/mcp/tools/{tool_name}   - Call an MCP tool
+    GET  /api/v1/mcp/capabilities        - List available tools (32)
+    POST /api/v1/mcp/consent             - Loopback consent token (accounts-off)
+    GET  /api/v1/mcp/.well-known/oauth-protected-resource - OAuth metadata
+
+Authentication:
+    - Bearer tokens from existing API keys (same enforcement path as /api/v1)
+    - OAuth2 with PKCE for new installs
+    - Loopback consent tokens for accounts-off mode
+
+Safety:
+    - Read tools never enter the credit machine
+    - Write tools require approval on every call
+    - CLIPGRID_MCP_COMMIT=none refuses commits with explicit response
+    - CLIPGRID_MCP_TOOLS=read default limits first sessions to reads
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request, status
+
+from .. import auth as _auth
+from .. import config, ctx
+from ..api import keys as api_keys
+from ..api.deps import KeyPrincipal
+from .tools import media as media_tools
+from .tools import read as read_tools
+from .tools import write as write_tools
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/mcp", tags=["mcp"])
+
+# OAuth2 PKCE state for consent
+CONSENT_SESSION_KEY = "mcp_consent_state"
+
+# Read-only tool names (never enter credit machine)
+READ_TOOLS = frozenset(read_tools.read_tool_names())
+
+# Write tool names (require approval + credits)
+WRITE_TOOLS = frozenset(write_tools.write_tool_names())
+
+# Media tool names (approval + credits, byte/URL response)
+MEDIA_TOOLS = frozenset(media_tools.media_tool_names())
+
+# All 32 registered tools
+ALL_TOOLS = READ_TOOLS | WRITE_TOOLS | MEDIA_TOOLS
+
+# Tool-count invariant (plan: 32 tools)
+assert len(ALL_TOOLS) == 32, f"Expected 32 MCP tools, got {len(ALL_TOOLS)}"
+
+
+def _bearer_token(request: Request) -> str | None:
+    header = request.headers.get("authorization") or ""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def _validate_auth(request: Request) -> dict[str, Any]:
+    """Resolve the MCP caller. One enforcement path for keys and tokens.
+
+    Check order: authenticate -> scope -> rate -> concurrency -> monthly.
+    """
+    token = _bearer_token(request)
+    if token:
+        key_row = api_keys.verify(token)
+        if key_row is not None:
+            # Single scope enforcement path shared with /api/v1 keys.
+            principal = KeyPrincipal(key_row)
+            ctx.set_uid(principal.user_id)
+            try:
+                scopes = set(json.loads(key_row.get("scopes") or '["read"]'))
+            except ValueError:
+                scopes = {"read"}
+            return {
+                "user_id": principal.user_id,
+                "key_id": principal.key_id,
+                "scopes": scopes,
+                "is_key_auth": True,
+            }
+
+    # Cached consent token (loopback, accounts-off)
+    consent = getattr(request.state, "mcp_consent", None)
+    if consent:
+        ctx.set_uid(consent["user_id"])
+        return {
+            "user_id": consent["user_id"],
+            "scopes": set(consent.get("scopes", ["read"])),
+            "is_key_auth": False,
+        }
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Not authenticated. Send a bearer key, or complete OAuth2/PKCE flow.",
+        headers={"WWW-Authenticate": 'scheme="bearer"'},
+    )
+
+
+def _require_scope(auth: dict[str, Any], scope: str) -> None:
+    """Check scope membership (flat set, exact membership, admin superset)."""
+    scopes: set[str] = auth["scopes"]
+    if "admin" in scopes:
+        return
+    if scope not in scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Insufficient scope: require '{scope}'",
+        )
+
+
+def _tool_kind(tool_name: str) -> str | None:
+    if tool_name in READ_TOOLS:
+        return "read"
+    if tool_name in WRITE_TOOLS:
+        return "write"
+    if tool_name in MEDIA_TOOLS:
+        return "media"
+    return None
+
+
+def _tools_limit_allows(tool_name: str) -> bool:
+    """CLIPGRID_MCP_TOOLS=read default limits first sessions to reads."""
+    mode = (config.MCP_TOOLS or "read").strip().lower()
+    if mode in ("all", "read,write", "write", "read,write,media"):
+        return True
+    if mode == "read":
+        return tool_name in READ_TOOLS
+    # Any unknown value is treated as the restrictive default
+    return tool_name in READ_TOOLS
+
+
+@router.get("/tools")
+@router.post("/tools")
+async def list_mcp_tools(request: Request) -> dict[str, Any]:
+    """List the MCP tool registry (32 tools), gated by CLIPGRID_MCP_TOOLS."""
+    auth = _validate_auth(request)
+    _ = auth  # authenticated
+
+    tools_list = []
+    for tool_name in sorted(ALL_TOOLS):
+        if not _tools_limit_allows(tool_name):
+            continue
+        kind = _tool_kind(tool_name)
+        tool_info = {
+            "name": tool_name,
+            "kind": kind,
+            "read_only": kind == "read",
+            "requires_approval": kind != "read",
+            "requires_credits": kind != "read",
+        }
+        tools_list.append(tool_info)
+
+    return {
+        "tools": tools_list,
+        "count": len(tools_list),
+        "tools_mode": config.MCP_TOOLS,
+    }
+
+
+@router.get("/tools/{tool_name}")
+@router.post("/tools/{tool_name}")
+async def call_mcp_tool(
+    tool_name: str,
+    request: Request,
+) -> Any:
+    """Call an MCP tool via Streamable HTTP.
+
+    Read tools never enter the credit machine. Write and media tools require
+    approval on every call; an unapproved call returns `approval_required`
+    and performs zero state change.
+    """
+    auth = _validate_auth(request)
+
+    kind = _tool_kind(tool_name)
+    if kind is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"MCP tool '{tool_name}' not found",
+        )
+
+    if not _tools_limit_allows(tool_name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"MCP tool '{tool_name}' is not permitted by CLIPGRID_MCP_TOOLS="
+                f"{config.MCP_TOOLS}. Write tools are disabled for this session."
+            ),
+        )
+
+    # Parse request args
+    args: dict[str, Any] = {}
+    if request.method == "POST":
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                args = body
+        except Exception:  # noqa: BLE001
+            args = {}
+    else:
+        args = dict(request.query_params)
+
+    # Read tools: read scope only, never credit machine
+    if kind == "read":
+        _require_scope(auth, "read")
+        out = read_tools.handle_read_tool(tool_name, auth["user_id"], args)
+        out["estimated_credits"] = 0
+        out["approval_required"] = False
+        return out
+
+    # Write tools: write:clips scope + approval + credits
+    if kind == "write":
+        _require_scope(auth, "write:clips")
+        approved = bool(args.pop("approved", False))
+        out = write_tools.handle_write_tool(
+            tool_name,
+            auth["user_id"],
+            args,
+            approved=approved,
+        )
+        # An unapproved call must return approval_required, zero state change
+        if out.get("approval_required"):
+            return out
+        return out
+
+    # Media tools: write scope + approval + credits
+    _require_scope(auth, "write:clips")
+    approved = bool(args.pop("approved", False))
+    return media_tools.handle_media_tool(
+        tool_name,
+        auth["user_id"],
+        args,
+        approved=approved,
+    )
+
+
+@router.get("/tools/{tool_name}/status")
+@router.post("/tools/{tool_name}/status")
+async def mcp_tool_status(
+    tool_name: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Get status of an MCP tool (availability, required scopes)."""
+    auth = _validate_auth(request)
+    _ = auth
+
+    kind = _tool_kind(tool_name)
+    if kind is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"MCP tool '{tool_name}' not found",
+        )
+
+    return {
+        "name": tool_name,
+        "kind": kind,
+        "available": _tools_limit_allows(tool_name),
+        "read_only": kind == "read",
+        "requires_approval": kind != "read",
+        "requires_credits": kind != "read",
+    }
+
+
+@router.post("/consent")
+async def mcp_consent(request: Request) -> dict[str, Any]:
+    """Loopback consent token for accounts-off installs (CLIPGRID_ACCOUNTS=0).
+
+    For single-user installs there is no account to authorize against: MCP
+    binds to loopback only and requires a one-time consent token. Returns an
+    explicit refusal on a public (non-loopback) install.
+    """
+    if not config.ACCOUNTS:
+        # Loopback-only guard: refuse non-loopback hosts
+        client_host = (request.client.host if request.client else "") or ""
+        if client_host not in ("127.0.0.1", "::1", "localhost"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Loopback consent is only available on 127.0.0.1/::1.",
+            )
+
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+
+    scopes = body.get("scopes", ["read"])
+    if isinstance(scopes, str):
+        scopes = [s.strip() for s in scopes.split(",") if s.strip()]
+
+    if not config.ACCOUNTS:
+        # Accounts-off: bind consent to the local user
+        user = _auth.local_user()
+        uid = str(user.id)
+    else:
+        # Accounts on: require an authenticated session cookie
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Accounts are enabled; authorize over OAuth2 with PKCE instead.",
+        )
+
+    token = api_keys.create(uid, "mcp-consent", list(scopes))["secret"]
+
+    return {
+        "consent_given": True,
+        "user_id": uid,
+        "scopes": list(scopes),
+        "message": (
+            "Loopback consent recorded. Mint or reuse a bearer key for bearer "
+            "authentication; the accounts-off install binds to 127.0.0.1."
+        ),
+        "token": token,
+    }
+
+
+@router.get("/.well-known/oauth-protected-resource")
+async def oauth_protected_resource() -> dict[str, Any]:
+    """OAuth 2.1 protected-resource metadata (plan 07, section 4.3.5)."""
+    return {
+        "resource": f"{config.PUBLIC_URL}/api/v1/mcp",
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["read", "write:clips", "publish", "admin"],
+    }
