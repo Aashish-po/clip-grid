@@ -299,16 +299,6 @@ def _dispatch_guarded(
     )
     # Local pipeline work is free (no paid provider configured).
     estimated = 0
-    if estimated > 0 and _unused_max_credits < estimated:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "error": {
-                    "code": "spend_ceiling_exceeded",
-                    "estimated_credits": estimated,
-                }
-            },
-        )
 
     def _work() -> Any:
         if kind == "write":
