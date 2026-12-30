@@ -292,7 +292,6 @@ def _dispatch_guarded(
     The quote and the execution share one code path: a call whose `maxCredits`
     is below the estimate is rejected before any work happens.
     """
-    from . import credits
 
     _unused_max_credits = int(
         args.pop("maxCredits", None) or config.MCP_MAX_CREDITS_DEFAULT or 0
