@@ -309,29 +309,11 @@ def _dispatch_guarded(
             tool_name, user_id, args, approved=approved
         )
 
-    if estimated == 0:
-        # Free call: never enters the credit machine, runs directly.
-        out = _work()
-        if isinstance(out, dict):
-            out.setdefault("estimated_credits", 0)
-        return out
-
-    quote = credits.run_quote(
-        user_id,
-        tool_name,
-        estimated,
-        max_credits,
-        approved,
-        _work,
-    )
-    return {
-        "tool": tool_name,
-        "estimated_credits": quote["estimated_credits"],
-        "charged": quote["charged"],
-        "state": quote["state"],
-        "approval_required": quote["approval_required"],
-        "result": quote["result"],
-    }
+    # Free call: never enters the credit machine, runs directly.
+    out = _work()
+    if isinstance(out, dict):
+        out.setdefault("estimated_credits", estimated)
+    return out
 
 
 @router.get("/tools/{tool_name}/status")
