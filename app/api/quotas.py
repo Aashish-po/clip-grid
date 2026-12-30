@@ -56,21 +56,28 @@ class QuotaStore(Protocol):
         window_s: float,
         *,
         consume: bool = True,
-    ) -> tuple[int, int | None]: ...
+    ) -> tuple[int, int | None]:
+        raise NotImplementedError
 
-    def get_credit(self, user_id: str, period: int) -> int: ...
+    def get_credit(self, user_id: str, period: int) -> int:
+        raise NotImplementedError
 
-    def add_credit(self, user_id: str, period: int, amount: int) -> int: ...
+    def add_credit(self, user_id: str, period: int, amount: int) -> int:
+        raise NotImplementedError
 
     def try_reserve_credit(
         self, user_id: str, period: int, amount: int, cap: int
-    ) -> tuple[bool, int]: ...
+    ) -> tuple[bool, int]:
+        raise NotImplementedError
 
-    def release_credit(self, user_id: str, period: int, amount: int) -> int: ...
+    def release_credit(self, user_id: str, period: int, amount: int) -> int:
+        raise NotImplementedError
 
-    def prune_credits(self, user_id: str, before_period: int) -> None: ...
+    def prune_credits(self, user_id: str, before_period: int) -> None:
+        raise NotImplementedError
 
-    def reset_all(self) -> None: ...
+    def reset_all(self) -> None:
+        raise NotImplementedError
 
 
 class InProcessQuotaStore:
