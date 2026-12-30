@@ -208,17 +208,16 @@ def _validate_public_http_url(raw_url: str) -> str:
     default_port = 443 if parsed.scheme == "https" else 80
 
     host = parsed.hostname.lower()
-    if (
-        host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # nosec B104
-        or host.endswith((".local", ".internal"))
-    ):
+    if host in {"localhost", "::1"} or host.endswith((".local", ".internal")):
         raise HTTPException(status_code=403, detail="Upstream host is not permitted")
 
     try:
         ip_literal = ipaddress.ip_address(host)
     except ValueError:
         ip_literal = None
-    if ip_literal is not None and _is_blocked_ip(str(ip_literal)):
+    if ip_literal is not None and (
+        ip_literal.is_unspecified or _is_blocked_ip(str(ip_literal))
+    ):
         raise HTTPException(status_code=403, detail="Upstream host is not permitted")
 
     _resolve_public_host(host, port or default_port)
