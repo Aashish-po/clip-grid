@@ -12,10 +12,12 @@ from . import (
     clips,
     creators,
     jobs,
+    keys,
     schedule,
     sources,
     templates,
     usage,
+    webhooks,
 )
 
 # Default RFC 7231 / IMF-fixdate Sunset header used when a route under the v1
@@ -106,6 +108,8 @@ router.include_router(schedule.router)
 router.include_router(templates.router)
 router.include_router(usage.router)
 router.include_router(sources.router)
+router.include_router(keys.router)
+router.include_router(webhooks.router)
 
 __all__ = [
     "DEFAULT_SUNSET",
