@@ -24,6 +24,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+
+def _sanitize_for_log(value: Any) -> str:
+    """Return a single-line, control-safe representation for logging."""
+    text = str(value)
+    return "".join(ch for ch in text if ch == "\t" or (" " <= ch <= "~"))
+
 READ_TOOL_NAMES: tuple[str, ...] = (
     "jobs.get",
     "jobs.list",
@@ -211,7 +217,11 @@ def handle_read_tool(
     try:
         data = _read_data(tool_name, user_id, args)
     except Exception:  # noqa: BLE001
-        logger.exception("Read MCP tool failed: tool=%s user_id=%s", tool_name, "[redacted]")
+        logger.exception(
+            "Read MCP tool failed: tool=%s user_id=%s",
+            _sanitize_for_log(tool_name),
+            "[redacted]",
+        )
         return {
             "tool": tool_name,
             "user_id": user_id,
