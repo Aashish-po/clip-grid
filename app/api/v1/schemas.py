@@ -73,7 +73,7 @@ class TemplateOut(BaseModel):
 class TemplateListOut(BaseModel):
     templates: list[TemplateOut] = []
     default: str | None = None
-    layouts: list[str] = []
+    layouts: dict[str, str] = {}
 
 
 class ClipOut(BaseModel):
