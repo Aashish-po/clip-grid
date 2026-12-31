@@ -1057,6 +1057,18 @@ def delete(jid: str) -> bool:
     return bool(job)
 
 
+def cancel(jid: str) -> bool:
+    """Mark a queued/running job cancelled without deleting its history."""
+    job = get(jid)
+    if not job:
+        return False
+    if job.get("status") in ("done", "failed", "cancelled", "completed"):
+        return True
+    _set(job, status="cancelled", stage="Cancelled")
+    ctx.bump(job.get("user"))
+    return True
+
+
 def request_render(jid: str, cid: str, changes: dict[str, Any]) -> None:
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)

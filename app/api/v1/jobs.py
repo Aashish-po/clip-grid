@@ -37,6 +37,7 @@ async def submit_job(
     request: Request,
     p: WritePrincipal,
     idem_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    wait: int | None = None,
 ) -> JSONResponse:
     """Submit a new clipping job (async; returns job_id + poll URL)."""
     if not idem_key:
@@ -103,6 +104,16 @@ async def submit_job(
         estimated_credits=estimated,
     ).model_dump()
     idempotency.store(p.user_id, idem_key, fp, status.HTTP_202_ACCEPTED, accepted)
+    if wait:
+        import asyncio
+
+        deadline = __import__("time").time() + min(int(wait), 30)
+        while __import__("time").time() < deadline:
+            current = jobs.get(job_id)
+            if current and current.get("status") not in ("queued", "running"):
+                accepted["status"] = str(current.get("status"))
+                break
+            await asyncio.sleep(1)
     return JSONResponse(accepted, status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -113,10 +124,9 @@ async def cancel_job(jid: str, p: WritePrincipal) -> dict[str, Any]:
     if not job:
         raise errors.ApiError(404, "not_found", "No such job.")
     # Best-effort cancel: mark and leave it to the worker/cleanup path.
-    status_val = job.get("status")
-    if status_val in ("completed", "done", "failed"):
+    if job.get("status") in ("completed", "done", "failed"):
         return _job_status(job)
-    jobs.delete(jid)
+    jobs.cancel(jid)
     return _job_status({**job, "status": "cancelled"})
 
 
