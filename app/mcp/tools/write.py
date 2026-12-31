@@ -111,7 +111,7 @@ def _perform_write(
         jid = args.get("job_id")
         if not jid:
             return {"error": "jobs.cancel requires job_id"}
-        ok = _jobs.delete(jid)
+        ok = _jobs.cancel(str(jid))
         return {
             "tool": "jobs.cancel",
             "job_id": jid,
@@ -120,15 +120,17 @@ def _perform_write(
         }
 
     if tool_name == "clips.delete":
-        from ... import jobs as _jobs
+        from ... import account as _account
 
         jid = args.get("job_id")
-        if not jid:
-            return {"error": "clips.delete requires job_id"}
-        ok = _jobs.delete(jid)
+        cid = args.get("clip_id") or args.get("cid")
+        if not jid or not cid:
+            return {"error": "clips.delete requires job_id and clip_id"}
+        ok = _account.delete_clip(str(jid), str(cid))
         return {
             "tool": "clips.delete",
             "job_id": jid,
+            "clip_id": cid,
             "deleted": bool(ok),
             "state_changed": True,
         }
