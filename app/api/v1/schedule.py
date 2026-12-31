@@ -43,18 +43,26 @@ async def approve_schedule(pid: str, p: PublishPrincipal) -> dict[str, Any]:
     except ValueError:
         raise errors.invalid_request("The schedule id must be a number.", "pid")
     with db.engine.begin() as conn:
-        found = conn.execute(db.posts.select().where(db.posts.c.id == post_id)).first()
+        found = conn.execute(
+            db.posts.select().where(
+                db.posts.c.id == post_id,
+                db.posts.c.user_id == p.user_id,
+            )
+        ).first()
         if not found:
             raise errors.ApiError(404, "not_found", "Job not found")
         conn.execute(
             db.posts.update()
-            .where(db.posts.c.id == post_id)
+            .where(
+                db.posts.c.id == post_id,
+                db.posts.c.user_id == p.user_id,
+            )
             .values(state=posting.SCHEDULED)
         )
     return {"approved": pid, "status": posting.SCHEDULED}
 
 
-@router.post("/{pid}/cancel")
+@router.post("/{pid}/cancel", response_model=ScheduleActionOut)
 async def cancel_schedule(pid: str, p: PublishPrincipal) -> dict[str, Any]:
     """Cancel a scheduled job."""
     try:
@@ -62,12 +70,20 @@ async def cancel_schedule(pid: str, p: PublishPrincipal) -> dict[str, Any]:
     except ValueError:
         raise errors.invalid_request("The schedule id must be a number.", "pid")
     with db.engine.begin() as conn:
-        found = conn.execute(db.posts.select().where(db.posts.c.id == post_id)).first()
+        found = conn.execute(
+            db.posts.select().where(
+                db.posts.c.id == post_id,
+                db.posts.c.user_id == p.user_id,
+            )
+        ).first()
         if not found:
             raise errors.ApiError(404, "not_found", "Job not found")
         conn.execute(
             db.posts.update()
-            .where(db.posts.c.id == post_id)
+            .where(
+                db.posts.c.id == post_id,
+                db.posts.c.user_id == p.user_id,
+            )
             .values(state=posting.CANCELLED)
         )
-    return {"status": posting.CANCELLED}
+    return {"approved": None, "status": posting.CANCELLED}
