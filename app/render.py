@@ -80,6 +80,11 @@ FONT_FILES: dict[str, str] = {
 CAP_MAX_W = 960  # captions never run wider than this, whatever is said
 
 
+def _safe_variant_key(key: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(key)).strip("_")
+    return cleaned or "variant"
+
+
 class _Font:
     """Measures text exactly as the renderer will draw it, so every word can be placed by hand: the highlighted
     word can grow without pushing its neighbours, and the heading box fits its text."""
@@ -175,7 +180,10 @@ def install_fonts() -> None:
     for f in src.glob("*.ttf"):
         dst = config.FONTS_DIR / f.name
         if not dst.exists():
-            shutil.copyfile(f, dst)
+            try:
+                shutil.copyfile(f, dst)
+            except OSError as exc:
+                logger.warning("Failed to install font %s: %s", f.name, exc)
 
 
 LAYOUTS: dict[str, str] = {
@@ -242,6 +250,8 @@ def geometry(
     out_h: int = config.OUT_H,
 ) -> tuple[str, int, int, int]:
     """Where the video sits in the frame, and where hook and captions go."""
+    if src_w <= 0 or src_h <= 0:
+        raise ValueError(f"Invalid source dimensions: {src_w}x{src_h}")
     chosen = layout
     if src_h >= src_w and chosen != "crop":
         chosen = (
@@ -250,7 +260,7 @@ def geometry(
     if chosen not in LAYOUTS:
         chosen = "blur"
     if chosen in ("blur", "fit"):
-        fg_h = min(out_h, round(out_w * src_h / max(1, src_w) / 2.0) * 2)
+        fg_h = min(out_h, round(out_w * src_h / src_w / 2.0) * 2)
     elif chosen == "zoom":
         fg_h = out_h if out_h <= out_w else min(out_h, round(out_h * 0.52 / 2.0) * 2)
     else:
@@ -271,6 +281,16 @@ def geometry(
         max(int(230 * out_h / 1920), top - int(190 * out_h / 1920)),
         min(int(1640 * out_h / 1920), top + fg_h + int(180 * out_h / 1920)),
     )
+
+
+_HEX6_RE = re.compile(r"^[0-9A-Fa-f]{6}$")
+
+
+def _ass_hex6(value: Any, fallback: str) -> str:
+    s = str(value or "").strip().lstrip("#")
+    if s.lower().startswith("&h"):
+        s = s[2:]
+    return s.upper() if _HEX6_RE.match(s) else fallback
 
 
 def _hook_events(
@@ -295,7 +315,7 @@ def _hook_events(
     if not words:
         return []
     lines = [" ".join(words)]
-    max_w = float(HOOK["max_w"])
+    max_w = float(HOOK["max_w"]) * (out_w / 1080.0)
     if (
         f.width(lines[0], size) > max_w and len(words) > 1
     ):  # two lines, split where they come out most even
@@ -330,7 +350,8 @@ def _hook_events(
     )
     span = f"{_ts(0.0)},{_ts(dur)}"
     box_on = bool(hk.get("bg", True))
-    box_col = str(hk.get("bgc", "FFFFFF"))
+    box_col = _ass_hex6(hk.get("bgc", "FFFFFF"), "FFFFFF")
+    ink_col = _ass_hex6(hk.get("color", HOOK["ink"]), str(HOOK["ink"]))
     ev: list[str] = []
     if box_on:
         ev.append(
@@ -341,7 +362,7 @@ def _hook_events(
             line = line.upper()
         cy = y - line_h * (len(lines) - 1) / 2.0 + i * line_h - f.cap_shift(size)
         ev.append(
-            f"Dialogue: 4,{span},Hook,,0,0,0,,{{\\an5\\pos({out_w // 2},{cy:.0f})\\fad(160,0)\\fs{size}\\c&H{hk.get('color', HOOK['ink'])!s}&}}{line}"
+            f"Dialogue: 4,{span},Hook,,0,0,0,,{{\\an5\\pos({out_w // 2},{cy:.0f})\\fad(160,0)\\fs{size}\\c&H{ink_col}&}}{line}"
         )
     return ev
 
@@ -417,6 +438,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     base_size = int(st["size"])
     outline = float(st["outline"])
     pop_max = int(st["pop"])
+    drawable_fn = getattr(roman, "drawable", None)
+    max_cap_w = CAP_MAX_W * (out_w / 1080.0)
     for gi, g in enumerate(groups):
         g_start = max(0.0, float(g[0]["s"]) - start)
         next_start = float(groups[gi + 1][0]["s"]) if gi + 1 < len(groups) else end
@@ -427,7 +450,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for x in g:
             t = re.sub(r"[.,;:]+$", "", str(x["w"]))
             texts.append(t.upper() if st["upper"] else t)
-        if not all(roman.drawable(t) for t in texts):
+        can_draw_roman = (
+            all(drawable_fn(t) for t in texts) if callable(drawable_fn) else True
+        )
+        if not can_draw_roman:
             # A script the caption font cannot draw (Japanese, Thai, Chinese...): its words cannot be measured, so
             # they are not placed one by one. The line is drawn whole and centred, in a font the system has for it.
             line = " ".join(texts)
@@ -437,20 +463,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
             continue
         size = base_size
-        gap = (
+        gap = max(
+            0.0,
             f.width("n n", size)
             - 2.0 * f.width("n", size)
-            + (2.0 * outline + 6.0) * size / base_size
+            + (2.0 * outline + 6.0) * size / base_size,
         )  # a space, plus room for both outlines
         total = sum(f.width(t, size) for t in texts) + gap * (len(texts) - 1)
         if (
-            total > CAP_MAX_W and total > 0
+            total > max_cap_w and total > 0
         ):  # a long phrase: shrink it to fit, never run off the frame
-            size = max(36, int(size * CAP_MAX_W / total))
-            gap = (
+            size = max(36, int(size * max_cap_w / total))
+            gap = max(
+                0.0,
                 f.width("n n", size)
                 - 2.0 * f.width("n", size)
-                + (2.0 * outline + 6.0) * size / base_size
+                + (2.0 * outline + 6.0) * size / base_size,
             )  # a space, plus room for both outlines
             total = sum(f.width(t, size) for t in texts) + gap * (len(texts) - 1)
         cy: float = cap_y - f.cap_shift(size)
@@ -526,8 +554,16 @@ def _resolve_out_fps() -> int:
     try:
         fps = int(raw)
     except (TypeError, ValueError):
+        logger.warning(
+            "Invalid config.OUT_FPS=%r; falling back to %d", raw, DEFAULT_OUT_FPS
+        )
         return DEFAULT_OUT_FPS
-    return fps if fps > 0 else DEFAULT_OUT_FPS
+    if fps <= 0:
+        logger.warning(
+            "Non-positive config.OUT_FPS=%r; falling back to %d", raw, DEFAULT_OUT_FPS
+        )
+        return DEFAULT_OUT_FPS
+    return fps
 
 
 def _filter(
@@ -659,16 +695,26 @@ def _render_in(
 ) -> dict[str, Any]:
     # variants: platform -> its own ass text. The picture is decoded and laid out once, then each
     # variant burns its captions and encodes from the same layout output.
-    asses = {f"{name}_{p}": t for p, t in variants.items()} if variants else {name: ass}
+    safe_variants = (
+        {_safe_variant_key(p): t for p, t in variants.items()} if variants else None
+    )
+    asses = (
+        {f"{name}_{p}": t for p, t in safe_variants.items()}
+        if safe_variants
+        else {name: ass}
+    )
     for suffix, text in asses.items():
         (work / f"{suffix}.ass").write_text(text, encoding="utf-8")
     fonts_work = work / "f"
-    fonts_work.mkdir()
+    fonts_work.mkdir(parents=True, exist_ok=True)
     for font_file in config.FONTS_DIR.glob("*.ttf"):
-        shutil.copyfile(font_file, fonts_work / font_file.name)
+        try:
+            shutil.copyfile(font_file, fonts_work / font_file.name)
+        except OSError as exc:
+            logger.warning("Failed to copy font %s: %s", font_file.name, exc)
     names = list(asses)
     fps = _resolve_out_fps() if out_fps is None else max(1, int(out_fps))
-    if variants:
+    if safe_variants:
         fc = _filter(layout, fg_h, face, out_w, out_h, speaker, out_fps=fps).rstrip(";")
         fc += f";[v0]split={len(names)}" + "".join(f"[s{i}]" for i in range(len(names)))
         for i, suffix in enumerate(names):
@@ -696,7 +742,7 @@ def _render_in(
     def one_output(i: int, suffix: str, enc: list[str]) -> list[str]:
         out = [
             "-map",
-            f"[o{i}]" if variants else "[v]",
+            f"[o{i}]" if safe_variants else "[v]",
             "-map",
             "0:a:0",
             "-af",
@@ -853,9 +899,9 @@ def _render_in(
         "cover": f"{name}.jpg",
         "layout": layout,
     }
-    if variants:
-        out["variants"] = {p: f"{name}_{p}.mp4" for p in variants}
-        for platform in variants:
+    if safe_variants:
+        out["variants"] = {p: f"{name}_{p}.mp4" for p in safe_variants}
+        for platform in safe_variants:
             suffix = f"{name}_{platform}"
             _move_if_exists(work / f"{suffix}.mp4", out_dir / f"{suffix}.mp4")
             _move_if_exists(work / f"{suffix}.ass", out_dir / f"{suffix}.ass")

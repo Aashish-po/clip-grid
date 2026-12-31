@@ -1057,6 +1057,18 @@ def delete(jid: str) -> bool:
     return bool(job)
 
 
+def cancel(jid: str) -> bool:
+    """Mark a queued/running job cancelled without deleting its history."""
+    job = get(jid)
+    if not job:
+        return False
+    if job.get("status") in ("done", "failed", "cancelled", "completed"):
+        return True
+    _set(job, status="cancelled", stage="Cancelled")
+    ctx.bump(job.get("user"))
+    return True
+
+
 def request_render(jid: str, cid: str, changes: dict[str, Any]) -> None:
     job = _jobs[jid]
     clip = next(c for c in job["clips"] if c["id"] == cid)
@@ -2440,6 +2452,16 @@ def _finish_job(job: dict[str, Any], t0: float, notes: list[str]) -> None:
     _set(job, status="done", stage=stage, progress=1.0, took=round(time.time() - t0))
     tidy_source(job)
     _auto_submit_campaign_clips(job)
+    try:
+        from .api import webhooks as _webhooks
+
+        _webhooks.emit_event(
+            "job.completed",
+            {"job_id": job.get("id"), "clip_count": len(clips), "status": "done"},
+            user_id=job.get("user"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not emit job.completed webhook: %s", exc)
     try:
         from . import notices
 

@@ -571,6 +571,126 @@ def _backend_runs() -> list[TestEntry]:
             ],
             "local",
         ),
+        (
+            "public API: route inventory parity",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_inventory.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: scoped keys",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_keys.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: v1 auth and scope matrix",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_v1_auth.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: quotas and rate limits",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_quotas.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: idempotent job submission",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_idempotency.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: docs and deprecation headers",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_docs.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: usage endpoint",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_usage.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: contract fixtures",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_contract.py",
+            ],
+            "local",
+        ),
+        (
+            "public API: signed webhooks",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_webhooks.py",
+            ],
+            "local",
+        ),
+        (
+            "MCP: credit state machine",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_mcp_credits.py",
+            ],
+            "local",
+        ),
+        (
+            "MCP: tool registry conformance",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_mcp_tools.py",
+            ],
+            "local",
+        ),
+        (
+            "MCP: session conformance and negative paths",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_mcp_conformance.py",
+            ],
+            "local",
+        ),
     ]
 
 

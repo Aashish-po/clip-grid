@@ -10,6 +10,7 @@ import contextlib
 import ipaddress
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
@@ -404,6 +405,134 @@ def patch_ai(request: Request, body: schemas.AIUpdate) -> dict[str, Any]:
 def ai_usage() -> dict[str, Any]:
     creator_names = {str(c["id"]): str(c["name"]) for c in creators.all_creators()}
     return usage.summary(creator_names)
+
+
+# ---------------------------------------------------------------- API keys console
+
+
+def _api_user(request: Request) -> str:
+    user = _me(request)
+    if not user:
+        raise HTTPException(401, "Please sign in.")
+    return str(user.id)
+
+
+@router.get("/api/v1/console/keys")
+def console_list_keys(request: Request) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    return {"keys": api_keys.list_for_user(uid)}
+
+
+@router.post("/api/v1/console/keys", status_code=201)
+def console_create_key(
+    request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    name = str(body.get("name") or "").strip()
+    scopes = body.get("scopes") or ["read"]
+    if not name:
+        raise HTTPException(400, "Give the key a name.")
+    if not isinstance(scopes, list):
+        raise HTTPException(400, "scopes must be a list.")
+    try:
+        return api_keys.create(uid, name, [str(s) for s in scopes])
+    except api_keys.KeyError_ as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/v1/console/keys/{key_id}/rotate")
+def console_rotate_key(request: Request, key_id: str) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    try:
+        return api_keys.rotate(uid, key_id)
+    except api_keys.KeyError_ as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.delete("/api/v1/console/keys/{key_id}")
+def console_revoke_key(request: Request, key_id: str) -> dict[str, Any]:
+    from app.api import keys as api_keys
+
+    uid = _api_user(request)
+    ok = api_keys.revoke(uid, key_id)
+    if not ok:
+        raise HTTPException(404, "No such key")
+    return {"ok": True}
+
+
+@router.get("/api/v1/console/usage")
+def console_api_usage(request: Request) -> dict[str, Any]:
+    from app.api import quotas
+
+    uid = _api_user(request)
+    return quotas.snapshot(uid).model_dump()
+
+
+@router.get("/api/v1/console/webhooks")
+def console_list_api_webhooks(request: Request) -> dict[str, Any]:
+    import json
+
+    import sqlalchemy as sa
+
+    uid = _api_user(request)
+    with db.engine.connect() as conn:
+        rows = conn.execute(
+            sa.select(db.webhook_endpoints).where(db.webhook_endpoints.c.user_id == uid)
+        ).mappings()
+        out = [
+            {
+                "id": r["id"],
+                "url": r["url"],
+                "events": json.loads(r["events"] or "[]"),
+                "created_at": r["created_at"],
+                "disabled_at": r["disabled_at"],
+            }
+            for r in rows
+        ]
+    return {"webhooks": out}
+
+
+@router.post("/api/v1/console/webhooks", status_code=201)
+def console_create_api_webhook(
+    request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    from app.api import webhooks as api_webhooks
+
+    uid = _api_user(request)
+    url = str(body.get("url") or "").strip()
+    if not url:
+        raise HTTPException(400, "A webhook URL is required.")
+    events = body.get("events")
+    try:
+        return api_webhooks.create_endpoint(
+            uid, url, list(events) if isinstance(events, list) else None
+        )
+    except api_webhooks.WebhookError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/api/v1/console/webhooks/{endpoint_id}")
+def console_delete_api_webhook(request: Request, endpoint_id: str) -> dict[str, Any]:
+
+    uid = _api_user(request)
+    with db.engine.begin() as conn:
+        result = conn.execute(
+            db.webhook_endpoints.update()
+            .where(
+                db.webhook_endpoints.c.id == endpoint_id,
+                db.webhook_endpoints.c.user_id == uid,
+            )
+            .values(disabled_at=time.time())
+        )
+    if not result.rowcount:
+        raise HTTPException(404, "No such webhook endpoint.")
+    return {"ok": True}
 
 
 @router.post("/api/ai/models")

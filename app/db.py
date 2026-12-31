@@ -116,6 +116,10 @@ users = sa.Table(
     sa.Column("disabled", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("created_at", sa.Float, nullable=False),
     sa.Column("last_seen", sa.Float),
+    sa.Column("pw_hash", sa.String(300)),
+    sa.Column("created", sa.Float, nullable=False, server_default="0"),
+    sa.Column("verified", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("role", sa.String(32), nullable=False, server_default="user"),
 )
 
 sessions = sa.Table(
@@ -437,6 +441,70 @@ connected_accounts = sa.Table(
         "external_user_id",
         name="connected_accounts_user_provider_ext",
     ),
+)
+
+
+api_keys = sa.Table(
+    "api_keys",
+    meta,
+    sa.Column("id", sa.String(64), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("name", sa.String(120), nullable=False, server_default=""),
+    sa.Column("prefix", sa.String(32), nullable=False, index=True),
+    sa.Column("key_hash", sa.String(128), nullable=False, unique=True),
+    sa.Column("scopes", sa.Text, nullable=False, server_default="[]"),
+    sa.Column("expires_at", sa.Float, nullable=True),
+    sa.Column("revoked_at", sa.Float, nullable=True),
+    sa.Column("last_used_at", sa.Float, nullable=True),
+    sa.Column("created_at", sa.Float, nullable=False),
+)
+
+
+api_idempotency = sa.Table(
+    "api_idempotency",
+    meta,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("user_id", sa.String(40), nullable=False, index=True),
+    sa.Column("idem_key", sa.String(128), nullable=False, index=True),
+    sa.Column("status_code", sa.Integer, nullable=False),
+    sa.Column("response_json", sa.Text, nullable=False),
+    sa.Column("fingerprint", sa.String(64), nullable=False),
+    sa.Column("created_at", sa.Float, nullable=False),
+)
+
+
+webhook_endpoints = sa.Table(
+    "webhook_endpoints",
+    meta,
+    sa.Column("id", sa.String(32), primary_key=True),
+    sa.Column("user_id", sa.String(40), nullable=False, index=True),
+    sa.Column("url", sa.String(500), nullable=False),
+    sa.Column("secret_hash", sa.String(64), nullable=False),
+    sa.Column("secret_enc", sa.String(500), nullable=False, server_default=""),
+    sa.Column("events", sa.Text, nullable=False, server_default="[]"),
+    sa.Column("created_at", sa.Float, nullable=False),
+    sa.Column("disabled_at", sa.Float, nullable=True),
+)
+
+
+webhook_deliveries = sa.Table(
+    "webhook_deliveries",
+    meta,
+    sa.Column("id", sa.String(32), primary_key=True),
+    sa.Column("endpoint_id", sa.String(32), nullable=False, index=True),
+    sa.Column("event_id", sa.String(32), nullable=False),
+    sa.Column("event_type", sa.String(64), nullable=False),
+    sa.Column("payload", sa.Text, nullable=False),
+    sa.Column("attempt", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("status", sa.String(20), nullable=False, server_default="pending"),
+    sa.Column("next_attempt_at", sa.Float, nullable=False),
+    sa.Column("created_at", sa.Float, nullable=False),
 )
 
 

@@ -61,6 +61,26 @@ jobs:
       - name: Run repository audit
         run: bash -euo pipefail scripts/audit.sh --strict
 
+      - name: Export OpenAPI schema
+        env:
+          CLIPGRID_API: "1"
+          CLIPGRID_API_DOCS: "1"
+          CLIPGRID_API_KEY_PEPPER: "ci-openapi-pepper-1234567890"
+        run: |
+          python - <<'PY'
+          import json
+          from app.server import fastapi_app
+          with open("api/openapi.json", "w", encoding="utf-8") as fh:
+              json.dump(fastapi_app.openapi(), fh, indent=2)
+          PY
+
+      - name: Upload OpenAPI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: openapi-spec
+          path: api/openapi.json
+          if-no-files-found: error
+
       - name: Upload ForgeLabs CI Evidence
         id: forgelabs
         if: always()

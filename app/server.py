@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ if sys.stderr is None:
     # lifetime of the process and must remain open.
     sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
+import anyio.to_thread
 import sqlalchemy as sa
 import uvicorn
 from fastapi import (
@@ -138,10 +139,6 @@ def _quiet(fn: Callable[[], Any]) -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize thread pool limits, database schema, background workers, and models on startup."""
-    import os
-
-    import anyio.to_thread
-
     # Log code identity for stale-process detection
     jobs_path = Path(__file__).resolve().parent / "jobs.py"
     logger.info("jobs.py loaded: %s mtime=%s", jobs_path, os.path.getmtime(jobs_path))
@@ -170,6 +167,34 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     posting.start()
     threading.Thread(target=lambda: _quiet(skip_ad.ensure), daemon=True).start()
     updates.start()
+    if config.API_WEBHOOKS:
+
+        def _webhook_worker() -> None:
+            from .api import webhooks as _webhooks
+
+            while True:
+                try:
+                    _webhooks.run_due()
+                except Exception:
+                    logger.debug("webhook worker tick raised", exc_info=True)
+                time.sleep(2)
+
+        threading.Thread(target=_webhook_worker, daemon=True).start()
+    if config.API or config.MCP:
+
+        def _api_sweeps() -> None:
+            from .api import idempotency
+            from .mcp import credits
+
+            while True:
+                try:
+                    idempotency.sweep()
+                    credits.reap_expired()
+                except Exception:
+                    logger.debug("api sweep tick raised", exc_info=True)
+                time.sleep(60)
+
+        threading.Thread(target=_api_sweeps, daemon=True).start()
     yield
     # Graceful shutdown: signal modules to stop
     jobs.shutdown()
@@ -179,11 +204,15 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.debug("Ignored exception closing live proxy client: %s", exc)
 
 
+_API_DOCS_URL = f"{config.API_V1_PREFIX}/docs" if config.API_DOCS else None
+_API_REDOC_URL = f"{config.API_V1_PREFIX}/redoc" if config.API_DOCS else None
+_API_OPENAPI_URL = f"{config.API_V1_PREFIX}/openapi.json" if config.API_DOCS else None
+
 fastapi_app = FastAPI(
     title="ClipGrid",
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
+    docs_url=_API_DOCS_URL,
+    redoc_url=_API_REDOC_URL,
+    openapi_url=_API_OPENAPI_URL,
     lifespan=_lifespan,
 )
 
@@ -191,10 +220,22 @@ fastapi_app = FastAPI(
 # are registered so Uvicorn, FastAPI, httpx, and httpcore all inherit redaction.
 logging_redaction.install_logging_security(fastapi_app)
 
-fastapi_app.include_router(live_router.router)
-fastapi_app.include_router(creators_router.router)
-fastapi_app.include_router(library.router)
-fastapi_app.include_router(scheduler.router)
+if config.API:
+    from .api import api_router as _api_router
+    from .api import errors as _api_errors
+    from .api.v1 import DeprecationMiddleware as _V1DeprecationMiddleware
+
+    fastapi_app.add_exception_handler(
+        _api_errors.ApiError,
+        _api_errors.api_error_handler,
+    )
+    fastapi_app.include_router(_api_router)
+    fastapi_app.add_middleware(_V1DeprecationMiddleware)
+
+if config.MCP:
+    from .mcp.server import router as _mcp_router
+
+    fastapi_app.include_router(_mcp_router)
 
 
 @fastapi_app.exception_handler(ContractHTTPError)
@@ -282,10 +323,11 @@ class Gate:
 
     async def __call__(
         self,
-        scope: dict[str, Any],
+        scope: MutableMapping[str, Any],
         receive: Callable[[], Any],
         send: Callable[[Any], Any],
     ) -> None:
+
         if scope["type"] != "http":
             await self.inner(scope, receive, send)
             return
@@ -293,10 +335,53 @@ class Gate:
         req = Request(scope)
         path, method = req.url.path, scope["method"]
 
+        # Public API v1 (plan 07 security model 4.6.5): bearer keys are not
+        # ambient, so they bypass the session/origin machinery here and are
+        # enforced by the v1 dependencies instead. Cookie and bearer together
+        # are rejected: a stolen key must not ride a victim's cookie.
+        _bearer = (req.headers.get("authorization") or "").strip()
+        _is_bearer = (
+            _bearer[:7].lower() == "bearer " and bool(_bearer[7:].strip())
+        ) or bool((req.headers.get("x-api-key") or "").strip())
+        _has_cookie = bool(req.cookies.get(auth.COOKIE, ""))
+        if _is_bearer and path.startswith(config.API_V1_PREFIX):
+            if _has_cookie:
+                resp = JSONResponse(
+                    {
+                        "error": {
+                            "code": "invalid_key",
+                            "message": "Use either a session cookie or an API key, not both.",
+                        }
+                    },
+                    status_code=401,
+                    headers={
+                        "Cache-Control": "private, no-store",
+                        "X-ClipGrid-Api-Version": "1",
+                    },
+                )
+                await resp(scope, receive, send)
+                return
+
+            async def v1_send(message: Any) -> None:
+                if message["type"] == "http.response.start":
+                    h = message.setdefault("headers", [])
+                    if not any(
+                        name.lower() == b"x-clipgrid-api-version" for name, _ in h
+                    ):
+                        h.append((b"x-clipgrid-api-version", b"1"))
+                await send(message)
+
+            token = ctx._uid.set(None)
+            try:
+                await self.inner(scope, receive, v1_send)
+            finally:
+                ctx._uid.reset(token)
+            return
+
         # Redirect / to /app when accounts are off (default mode)
         if not config.ACCOUNTS and path == "/":
-            resp: Response = RedirectResponse("/app", status_code=303)
-            await resp(scope, receive, send)
+            root_redirect: Response = RedirectResponse("/app", status_code=303)
+            await root_redirect(scope, receive, send)
             return
 
         async def deny(status: int, msg: str, redirect: str | None = None) -> None:
@@ -359,7 +444,12 @@ class Gate:
 
             receive = http_receive
 
-        is_open = path in PAGES or any(path.startswith(p) for p in OPEN)
+        is_open = (
+            path in PAGES
+            or any(path.startswith(p) for p in OPEN)
+            or (config.API and path.startswith(config.API_V1_PREFIX))
+            or (config.MCP and path.startswith(config.API_V1_PREFIX + "/mcp"))
+        )
         admin_area = path == "/admin" or path.startswith(("/admin/", "/api/admin/"))
         host = (req.headers.get("host") or "").lower()
         if host and not _host_ok(host):
@@ -389,9 +479,9 @@ class Gate:
         # Set current user in context
         ctx.set_uid(user.id if user else None)
 
-        LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
+        local_hosts = {"127.0.0.1", "::1", "localhost"}
         is_local_poll = (
-            (_ip(req) in LOCAL_HOSTS)
+            (_ip(req) in local_hosts)
             and method in ("GET", "HEAD")
             and path.startswith(_POLLING_PREFIXES)
         )
@@ -399,8 +489,6 @@ class Gate:
         if user and not admin_area and not is_local_poll:
             # Rate limit for signed-in users (but not for auth endpoints)
             if not path.startswith("/api/auth/") and path != "/api/discover/img":
-                from . import auth as _auth
-
                 try:
                     # One page can load many chunks. Keep navigation available
                     # even when other tabs have spent the API budget.
@@ -410,12 +498,12 @@ class Gate:
                         or path.startswith(("/app/", "/assets/", "/brand/"))
                     )
                     if ui_read:
-                        _auth.throttle(f"gate:ui:user:{user.id}", 600, 60)
-                        _auth.throttle(f"gate:ui:ip:{_ip(req)}", 6000, 60)
+                        auth.throttle(f"gate:ui:user:{user.id}", 600, 60)
+                        auth.throttle(f"gate:ui:ip:{_ip(req)}", 6000, 60)
                     else:
-                        _auth.throttle(f"gate:user:{user.id}", 60, 60)
-                        _auth.throttle(f"gate:ip:{_ip(req)}", 600, 60)
-                except _auth.AuthError:
+                        auth.throttle(f"gate:user:{user.id}", 60, 60)
+                        auth.throttle(f"gate:ip:{_ip(req)}", 600, 60)
+                except auth.AuthError:
                     await deny(429, "Too many requests. Wait a moment.")
                     return
         elif not user and not is_open:
@@ -434,6 +522,10 @@ class Gate:
                 h = message.setdefault("headers", [])
                 if not any(name.lower() == b"referrer-policy" for name, _ in h):
                     h.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
+                if path.startswith(config.API_V1_PREFIX) and not any(
+                    name.lower() == b"x-clipgrid-api-version" for name, _ in h
+                ):
+                    h.append((b"x-clipgrid-api-version", b"1"))
                 h += [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"DENY"),
@@ -464,7 +556,7 @@ class Gate:
                 )
                 await err_resp(scope, receive, send)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception at app/server.py:433: %s", exc)
+                logger.debug("Ignored exception in Gate error response: %s", exc)
         finally:
             ctx._uid.reset(token)
 
@@ -924,6 +1016,10 @@ def system_update(request: Request, response: Response) -> dict[str, Any]:
         _update_lock.release()
 
 
+fastapi_app.include_router(live_router.router)
+fastapi_app.include_router(creators_router.router)
+fastapi_app.include_router(library.router)
+fastapi_app.include_router(scheduler.router)
 fastapi_app.include_router(dashboard_router.router)
 fastapi_app.include_router(inbox_router.router)
 fastapi_app.include_router(studio_router.router)

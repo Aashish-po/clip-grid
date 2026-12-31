@@ -3239,6 +3239,7 @@ CONNECTED_PROVIDERS = frozenset(
 def _hash_secret(raw: str) -> str:
     import hashlib
 
+    # Not a password hash: opaque provider tokens stored by their SHA-256 digest.
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
 

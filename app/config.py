@@ -350,6 +350,40 @@ SVIX_WEBHOOK_SECRET = env("CLIPGRID_SVIX_WEBHOOK_SECRET", "").strip()
 SVIX_WEBHOOK_TOLERANCE_SEC = max(
     0, int(env("CLIPGRID_SVIX_WEBHOOK_TOLERANCE_SEC", "300"))
 )
+# ---------------------------------------------------------------- public API v1
+# Master switch: 0 = the /api/v1 router is not mounted at all.
+API = env("CLIPGRID_API", "0") == "1"
+API_V1_PREFIX = (env("CLIPGRID_API_V1_PREFIX") or "/api/v1").rstrip("/")
+# 1 exposes /api/v1/openapi.json and the docs route.
+API_DOCS = env("CLIPGRID_API_DOCS", "0") == "1"
+MCP = env("CLIPGRID_MCP", "0") == "1"
+MCP_COMMIT = (env("CLIPGRID_MCP_COMMIT") or "ide").strip().lower()
+MCP_TOOLS = (env("CLIPGRID_MCP_TOOLS") or "read").strip().lower()
+MCP_MAX_CREDITS_DEFAULT = max(0, int(env("CLIPGRID_MCP_MAX_CREDITS_DEFAULT", "0")))
+MCP_APPROVAL = (env("CLIPGRID_MCP_APPROVAL") or "always").strip().lower()
+MCP_HOLD_TTL_S = max(1, int(env("CLIPGRID_MCP_HOLD_TTL_S", "900")))
+API_KEY_MAX_PER_USER = max(1, int(env("CLIPGRID_API_KEY_MAX_PER_USER", "25")))
+# 0 = no expiry.
+API_KEY_DEFAULT_TTL_DAYS = max(0, int(env("CLIPGRID_API_KEY_DEFAULT_TTL_DAYS", "0")))
+# Per-key request rate per minute; 0 = unlimited.
+API_RATE_PER_MIN = max(0, int(env("CLIPGRID_API_RATE_PER_MIN", "30")))
+# Monthly credit cap; 0 = unlimited (current behaviour).
+API_CREDIT_CAP_MONTHLY = max(0, int(env("CLIPGRID_API_CREDIT_CAP_MONTHLY", "0")))
+# In-flight jobs per key.
+API_CONCURRENCY = max(0, int(env("CLIPGRID_API_CONCURRENCY", "2")))
+API_IDEMPOTENCY_TTL_H = max(1, int(env("CLIPGRID_API_IDEMPOTENCY_TTL_H", "24")))
+# Outbound webhook delivery.
+API_WEBHOOKS = env("CLIPGRID_API_WEBHOOKS", "0") == "1"
+API_WEBHOOK_RETRIES = max(0, int(env("CLIPGRID_API_WEBHOOK_RETRIES", "3")))
+API_WEBHOOK_TOLERANCE_S = max(0, int(env("CLIPGRID_API_WEBHOOK_TOLERANCE_S", "300")))
+
+
+def api_key_pepper() -> str:
+    return _secret(
+        "CLIPGRID_API_KEY_PEPPER", "CLIPGRID_API_KEY_PEPPER_FILE", r"\S{16,}"
+    )
+
+
 # The largest logo a campaign may upload. The Gate allows this much (plus a little for the multipart
 # envelope) through for a campaign logo; every other request stays at its normal cap.
 MAX_LOGO_MB = max(1, min(26, int(env("CLIPGRID_MAX_LOGO_MB", "8"))))

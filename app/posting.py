@@ -705,6 +705,20 @@ def _run_post(post_id: int) -> None:
                 )
             )
             conn.commit()
+        try:
+            from .api import webhooks as _webhooks
+
+            _webhooks.emit_event(
+                "post.published",
+                {
+                    "post_id": post_id,
+                    "platform": acc["platform"],
+                    "platform_post_id": remote_id,
+                },
+                user_id=str(row.user_id),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not emit post.published webhook: %s", exc)
 
     except Exception as e:  # noqa: BLE001
         error_msg = str(e)[-300:]
@@ -739,6 +753,16 @@ def _run_post(post_id: int) -> None:
                         updated_at=now,
                     )
                 )
+                try:
+                    from .api import webhooks as _webhooks
+
+                    _webhooks.emit_event(
+                        "post.failed",
+                        {"post_id": post_id, "error": error_msg},
+                        user_id=str(row.user_id),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Could not emit post.failed webhook: %s", exc)
                 creators.log(
                     str(row.creator_id),
                     f"Post failed on {row.account_name}: {error_msg}",

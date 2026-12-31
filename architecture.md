@@ -307,3 +307,11 @@ Offload speech-to-text processing to a dedicated machine with an NVIDIA GPU:
 | | `CLIPGRID_MAX_VIDEO_HOURS` | `0` *(unlimited)* | Maximum source video duration in hours |
 | **GPU Offload** | `CLIPGRID_ASR_URL` | *(unset)* | Endpoint URL of a remote GPU ASR worker |
 | | `CLIPGRID_ASR_TOKEN` | *(unset)* | Shared authentication token for the ASR worker |
+| **Public API v1** | `CLIPGRID_API` | `0` | Set to `1` to mount the versioned `/api/v1` router (off by default) |
+| | `CLIPGRID_API_DOCS` | `0` | Set to `1` to expose `/api/v1/openapi.json`, `/api/v1/docs`, `/api/v1/redoc` |
+| | `CLIPGRID_API_KEY_PEPPER` | *(empty)* | Required when `CLIPGRID_API=1`; HMAC pepper for API key hashes |
+| | `CLIPGRID_API_RATE_PER_MIN` | `30` | Per-key request rate; `0` = unlimited |
+| | `CLIPGRID_API_WEBHOOKS` | `0` | Set to `1` to enable signed outbound webhook delivery |
+| **MCP server** | `CLIPGRID_MCP` | `0` | Set to `1` to mount the Streamable HTTP MCP surface at `/api/v1/mcp` |
+| | `CLIPGRID_MCP_TOOLS` | `read` | Tool groups allowed (`read`, `read,write`, `all`) |
+| | `CLIPGRID_MCP_COMMIT` | `ide` | Commit mode: `ide`, `none`, `all` |
