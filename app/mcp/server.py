@@ -280,6 +280,12 @@ def _enforce_quotas(auth: dict[str, Any]) -> None:
             )
 
 
+def _estimate_credits(tool_name: str) -> int:
+    """Quoted cost for a tool call; 0 when the local pipeline is free."""
+    _ = tool_name
+    return 0
+
+
 def _dispatch_guarded(
     tool_name: str,
     kind: str,
@@ -292,12 +298,22 @@ def _dispatch_guarded(
     The quote and the execution share one code path: a call whose `maxCredits`
     is below the estimate is rejected before any work happens.
     """
+    from . import credits
 
-    _unused_max_credits = int(
+    max_credits = int(
         args.pop("maxCredits", None) or config.MCP_MAX_CREDITS_DEFAULT or 0
     )
-    # Local pipeline work is free (no paid provider configured).
-    estimated = 0
+    estimated = _estimate_credits(tool_name)
+    if estimated > 0 and max_credits < estimated:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "spend_ceiling_exceeded",
+                    "estimated_credits": estimated,
+                }
+            },
+        )
 
     def _work() -> Any:
         if kind == "write":
@@ -308,11 +324,24 @@ def _dispatch_guarded(
             tool_name, user_id, args, approved=approved
         )
 
-    # Free call: never enters the credit machine, runs directly.
-    out = _work()
-    if isinstance(out, dict):
-        out.setdefault("estimated_credits", estimated)
-    return out
+    if estimated == 0:
+        # Free call: never enters the credit machine, runs directly.
+        out = _work()
+        if isinstance(out, dict):
+            out.setdefault("estimated_credits", 0)
+        return out
+
+    quote = credits.run_quote(
+        user_id, tool_name, estimated, max_credits, approved, _work
+    )
+    return {
+        "tool": tool_name,
+        "estimated_credits": quote["estimated_credits"],
+        "charged": quote["charged"],
+        "state": quote["state"],
+        "approval_required": quote["approval_required"],
+        "result": quote["result"],
+    }
 
 
 @router.get("/tools/{tool_name}/status")
