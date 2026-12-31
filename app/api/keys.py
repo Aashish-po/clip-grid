@@ -42,7 +42,10 @@ def _pepper() -> bytes:
 
 def hash_secret(secret: str) -> str:
     """HMAC-SHA256(pepper, secret) — constant-time comparison happens on digests."""
-    return hmac.new(_pepper(), secret.encode("utf-8"), hashlib.sha256).hexdigest()
+    # Not a password hash: keys are 256-bit random tokens, never user-chosen.
+    return hmac.new(
+        _pepper(), secret.encode("utf-8"), hashlib.sha256
+    ).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
 
 
 def generate() -> tuple[str, str, str]:
