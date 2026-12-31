@@ -1492,7 +1492,11 @@ def _pieces_on_disk(s: Session) -> None:
                     if float(rows[0][1]) < s.seg_clock - 5:
                         base = s.seg_clock
                 except ValueError:
-                    pass
+                    logger.debug(
+                        "Non-numeric recovered timestamp in p%02d.csv first row: %r; using default base",
+                        i,
+                        rows[0][1] if rows and len(rows[0]) > 1 else rows[0] if rows else None,
+                    )
             for row in rows:
                 name, a, b = row[:3]
                 try:
