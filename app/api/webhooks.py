@@ -200,13 +200,22 @@ def emit_event(
 
 
 def due_deliveries(now: float | None = None) -> list[dict[str, Any]]:
-    """Return pending deliveries whose next_attempt_at has been reached."""
+    """Return pending deliveries whose next_attempt_at has been reached.
+
+    Deliveries whose endpoint has been disabled are skipped.
+    """
     current = time.time() if now is None else now
     with db.engine.connect() as conn:
         rows = conn.execute(
-            sa.select(db.webhook_deliveries).where(
+            sa.select(db.webhook_deliveries)
+            .join(
+                db.webhook_endpoints,
+                db.webhook_endpoints.c.id == db.webhook_deliveries.c.endpoint_id,
+            )
+            .where(
                 db.webhook_deliveries.c.status == "pending",
                 db.webhook_deliveries.c.next_attempt_at <= current,
+                db.webhook_endpoints.c.disabled_at.is_(None),
             )
         ).mappings()
         return [dict(r) for r in rows]

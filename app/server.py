@@ -340,7 +340,9 @@ class Gate:
         # enforced by the v1 dependencies instead. Cookie and bearer together
         # are rejected: a stolen key must not ride a victim's cookie.
         _bearer = (req.headers.get("authorization") or "").strip()
-        _is_bearer = _bearer[:7].lower() == "bearer " and _bearer[7:].strip()
+        _is_bearer = (
+            _bearer[:7].lower() == "bearer " and bool(_bearer[7:].strip())
+        ) or bool((req.headers.get("x-api-key") or "").strip())
         _has_cookie = bool(req.cookies.get(auth.COOKIE, ""))
         if _is_bearer and path.startswith(config.API_V1_PREFIX):
             if _has_cookie:
