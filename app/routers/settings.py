@@ -10,6 +10,7 @@ import contextlib
 import ipaddress
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
@@ -471,6 +472,67 @@ def console_api_usage(request: Request) -> dict[str, Any]:
 
     uid = _api_user(request)
     return quotas.snapshot(uid).model_dump()
+
+
+@router.get("/api/v1/console/webhooks")
+def console_list_api_webhooks(request: Request) -> dict[str, Any]:
+    import json
+
+    import sqlalchemy as sa
+
+    uid = _api_user(request)
+    with db.engine.connect() as conn:
+        rows = conn.execute(
+            sa.select(db.webhook_endpoints).where(db.webhook_endpoints.c.user_id == uid)
+        ).mappings()
+        out = [
+            {
+                "id": r["id"],
+                "url": r["url"],
+                "events": json.loads(r["events"] or "[]"),
+                "created_at": r["created_at"],
+                "disabled_at": r["disabled_at"],
+            }
+            for r in rows
+        ]
+    return {"webhooks": out}
+
+
+@router.post("/api/v1/console/webhooks", status_code=201)
+def console_create_api_webhook(
+    request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    from app.api import webhooks as api_webhooks
+
+    uid = _api_user(request)
+    url = str(body.get("url") or "").strip()
+    if not url:
+        raise HTTPException(400, "A webhook URL is required.")
+    events = body.get("events")
+    try:
+        return api_webhooks.create_endpoint(
+            uid, url, list(events) if isinstance(events, list) else None
+        )
+    except api_webhooks.WebhookError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/api/v1/console/webhooks/{endpoint_id}")
+def console_delete_api_webhook(request: Request, endpoint_id: str) -> dict[str, Any]:
+
+    uid = _api_user(request)
+    with db.engine.begin() as conn:
+        result = conn.execute(
+            db.webhook_endpoints.update()
+            .where(
+                db.webhook_endpoints.c.id == endpoint_id,
+                db.webhook_endpoints.c.user_id == uid,
+            )
+            .values(disabled_at=time.time())
+        )
+    if not result.rowcount:
+        raise HTTPException(404, "No such webhook endpoint.")
+    return {"ok": True}
 
 
 @router.post("/api/ai/models")
