@@ -141,8 +141,10 @@ def is_api_error(exc: Exception) -> bool:
     return isinstance(exc, ApiError)
 
 
-async def api_error_handler(_request: Request, exc: ApiError) -> JSONResponse:
+async def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     """FastAPI exception handler turning ApiError into the v1 body shape."""
+    if not isinstance(exc, ApiError):
+        raise exc
     return exc.response()
 
 

@@ -227,7 +227,7 @@ if config.API:
 
     fastapi_app.add_exception_handler(
         _api_errors.ApiError,
-        _api_errors.api_error_handler,  # type: ignore[arg-type]
+        _api_errors.api_error_handler,
     )
     fastapi_app.include_router(_api_router)
     fastapi_app.add_middleware(_V1DeprecationMiddleware)
