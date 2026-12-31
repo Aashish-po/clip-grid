@@ -1,0 +1,167 @@
+{
+  "list_jobs": [],
+  "list_creators": [],
+  "list_templates": {
+    "templates": [
+      {
+        "id": "<id>",
+        "name": "Bounce",
+        "look": {
+          "auto_reframe": false,
+          "brand_overlay": "",
+          "cap": {
+            "show": true,
+            "anim": "pop",
+            "font": "Poppins ExtraBold",
+            "color": "FFFFFF",
+            "hi": "00F0FF",
+            "key": "FFFFFF",
+            "outline": 7,
+            "shadow": 0,
+            "size": 132,
+            "per": 3,
+            "upper": true,
+            "pop": 112,
+            "y": 72,
+            "platform_y": {},
+            "bg": false,
+            "bgc": "000000"
+          },
+          "hook": {
+            "show": true,
+            "y": 16,
+            "font": "Poppins ExtraBold",
+            "color": "14100E",
+            "bg": true,
+            "bgc": "FFFFFF",
+            "outline": 0,
+            "size": 96,
+            "upper": false
+          },
+          "cam": null,
+          "cam_style": {
+            "r": 12,
+            "bw": 0,
+            "bc": "FFFFFF"
+          },
+          "cam_src": null,
+          "game_src": null,
+          "layout": "blur"
+        }
+      },
+      {
+        "id": "<id>",
+        "name": "Hype",
+        "look": {
+          "auto_reframe": false,
+          "brand_overlay": "",
+          "cap": {
+            "show": true,
+            "anim": "pop",
+            "font": "Anton",
+            "color": "FFFFFF",
+            "hi": "3C3CFF",
+            "key": "00D7FF",
+            "outline": 7,
+            "shadow": 0,
+            "size": 152,
+            "per": 2,
+            "upper": true,
+            "pop": 112,
+            "y": 72,
+            "platform_y": {},
+            "bg": false,
+            "bgc": "000000"
+          },
+          "hook": {
+            "show": true,
+            "y": 16,
+            "font": "Poppins ExtraBold",
+            "color": "14100E",
+            "bg": true,
+            "bgc": "FFFFFF",
+            "outline": 0,
+            "size": 96,
+            "upper": false
+          },
+          "cam": null,
+          "cam_style": {
+            "r": 12,
+            "bw": 0,
+            "bc": "FFFFFF"
+          },
+          "cam_src": null,
+          "game_src": null,
+          "layout": "zoom"
+        }
+      },
+      {
+        "id": "<id>",
+        "name": "Clean",
+        "look": {
+          "auto_reframe": false,
+          "brand_overlay": "",
+          "cap": {
+            "show": true,
+            "anim": "pop",
+            "font": "Poppins ExtraBold",
+            "color": "FFFFFF",
+            "hi": "7BC317",
+            "key": "FFFFFF",
+            "outline": 5,
+            "shadow": 0,
+            "size": 100,
+            "per": 4,
+            "upper": false,
+            "pop": 112,
+            "y": 72,
+            "platform_y": {},
+            "bg": false,
+            "bgc": "000000"
+          },
+          "hook": {
+            "show": true,
+            "y": 16,
+            "font": "Poppins ExtraBold",
+            "color": "14100E",
+            "bg": true,
+            "bgc": "FFFFFF",
+            "outline": 0,
+            "size": 96,
+            "upper": false
+          },
+          "cam": null,
+          "cam_style": {
+            "r": 12,
+            "bw": 0,
+            "bc": "FFFFFF"
+          },
+          "cam_src": null,
+          "game_src": null,
+          "layout": "blur"
+        }
+      }
+    ],
+    "default": "bounce",
+    "layouts": {
+      "blur": "Full frame with a soft background",
+      "zoom": "Closer shot with a soft background",
+      "crop": "Fill the screen",
+      "left": "Keep the left side",
+      "right": "Keep the right side",
+      "fit": "Full frame on black",
+      "split": "Two people, split top and bottom",
+      "gameplay": "Gameplay with a facecam"
+    }
+  },
+  "usage": {
+    "requests_used": 0,
+    "requests_remaining": null,
+    "requests_reset_at": "<ts>",
+    "credits_used": 0,
+    "credits_remaining": null,
+    "credits_reset_at": null,
+    "in_flight_jobs": 0,
+    "concurrency_cap": 2
+  }
+}
