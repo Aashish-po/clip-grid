@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from ...api import errors
 from ...api import webhooks as api_webhooks
 from ...api.v1.common import AdminPrincipal
-from .schemas import WebhookListOut
+from .schemas import WebhookListOut, WebhookOut
 
 router = APIRouter(prefix="/webhooks", tags=["public_api"])
 
@@ -36,13 +36,13 @@ async def list_webhooks(p: AdminPrincipal) -> WebhookListOut:
             )
         ).mappings()
         out = [
-            {
-                "id": r["id"],
-                "url": r["url"],
-                "events": json.loads(r["events"] or "[]"),
-                "created_at": r["created_at"],
-                "disabled_at": r["disabled_at"],
-            }
+            WebhookOut(
+                id=r["id"],
+                url=r["url"],
+                events=json.loads(r["events"] or "[]"),
+                created_at=r["created_at"],
+                disabled_at=r["disabled_at"],
+            )
             for r in rows
         ]
     return WebhookListOut(webhooks=out, total=len(out))
