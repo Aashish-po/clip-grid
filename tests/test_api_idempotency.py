@@ -161,6 +161,20 @@ class TestJobSubmissionIdempotency:
         assert body["error"]["field"] == "Idempotency-Key"
         assert isolated_api["created_calls"] == []
 
+    def test_wait_long_poll_returns_same_shape(
+        self, isolated_api: dict[str, Any]
+    ) -> None:
+        client = isolated_api["client"]
+        headers = _headers(isolated_api["key_a"], "idem-wait-1")
+        resp = client.post(
+            "/api/v1/jobs?wait=1",
+            headers=headers,
+            json=_job_body(),
+        )
+        assert resp.status_code == 202
+        body = resp.json()
+        assert "job_id" in body and "status" in body and "poll" in body
+
     def test_replay_returns_stored_202_and_header_without_second_job(
         self, isolated_api: dict[str, Any]
     ) -> None:
