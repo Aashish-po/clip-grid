@@ -1,6 +1,6 @@
 """Scoped API keys: create, verify, rotate, revoke .
 
-Keys are stored as HMAC-SHA256(pepper, secret). The plaintext is returned to
+Keys are stored as PBKDF2-HMAC-SHA256(secret, pepper). The plaintext is returned to
 the caller exactly once, at creation; only the 8-character prefix may ever
 appear in a log line or a list response.
 """
@@ -22,6 +22,7 @@ from .. import config, db
 SCOPES = ("read", "write:clips", "publish", "admin")
 PREFIX_LEN = 8
 _SECRET_BYTES = 32  # 64 hex characters presented to the caller as cgk_...
+_PBKDF2_ITERATIONS = 600_000
 _DUMMY_DIGEST = "0" * 64
 _LAST_USED_INTERVAL_S = 60.0
 _last_used_written: dict[str, float] = {}
@@ -41,13 +42,11 @@ def _pepper() -> bytes:
 
 
 def hash_secret(secret: str) -> str:
-    """HMAC-SHA256(pepper, secret) — constant-time comparison happens on digests."""
-    # Not a password hash: keys are 256-bit random tokens, never user-chosen.
-    return hmac.new(
-        _pepper(),
-        secret.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
+    """PBKDF2-HMAC-SHA256(secret, pepper) for keyed API-secret verification."""
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", secret.encode("utf-8"), _pepper(), _PBKDF2_ITERATIONS
+    )
+    return digest.hex()
 
 
 def generate() -> tuple[str, str, str]:
