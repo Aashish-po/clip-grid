@@ -642,6 +642,16 @@ def _backend_runs() -> list[TestEntry]:
             "local",
         ),
         (
+            "public API: contract fixtures",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_api_contract.py",
+            ],
+            "local",
+        ),
+        (
             "public API: signed webhooks",
             [
                 "-m",
@@ -668,6 +678,16 @@ def _backend_runs() -> list[TestEntry]:
                 "pytest",
                 "-q",
                 "tests/test_mcp_tools.py",
+            ],
+            "local",
+        ),
+        (
+            "MCP: session conformance and negative paths",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_mcp_conformance.py",
             ],
             "local",
         ),
