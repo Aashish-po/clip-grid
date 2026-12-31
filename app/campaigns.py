@@ -3240,9 +3240,7 @@ def _hash_secret(raw: str) -> str:
     import hashlib
 
     # Not a password hash: opaque provider tokens stored by their SHA-256 digest.
-    return (
-        hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
-    )  # codeql[py/weak-sensitive-data-hashing]
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
 
 def _connected_account_to_dict(row: Any) -> dict[str, Any]:
