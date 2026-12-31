@@ -273,6 +273,8 @@ export default function ApiKeysCard() {
       )}
 
       <ApiUsagePanel />
+      <QuickstartSnippets />
+      <ApiWebhooksPanel />
     </section>
   );
 }
@@ -301,6 +303,167 @@ function ApiUsagePanel() {
       <span>requests used: {String(usage.requests_used ?? 0)}</span>
       <span>credits used: {String(usage.credits_used ?? 0)}</span>
       <span>in-flight jobs: {String(usage.in_flight_jobs ?? 0)}</span>
+    </div>
+  );
+}
+
+const QUICKSTART_SNIPPETS: { title: string; code: string }[] = [
+  {
+    title: "List your jobs",
+    code: `curl -H "Authorization: Bearer $CLIPGRID_API_KEY" \
+  "$CLIPGRID_URL/api/v1/jobs"`,
+  },
+  {
+    title: "Submit a clipping job",
+    code: `curl -X POST -H "Authorization: Bearer $CLIPGRID_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"source":{"url":"https://youtube.com/watch?v=..."},"count":5}' \
+  "$CLIPGRID_URL/api/v1/jobs"`,
+  },
+  {
+    title: "Check remaining quota",
+    code: `curl -H "Authorization: Bearer $CLIPGRID_API_KEY" \
+  "$CLIPGRID_URL/api/v1/usage"`,
+  },
+];
+
+export function QuickstartSnippets() {
+  return (
+    <div className="api-quickstart small">
+      <strong>Quickstart</strong>
+      {QUICKSTART_SNIPPETS.map((s) => (
+        <div key={s.title}>
+          <div className="muted">{s.title}</div>
+          <pre>
+            <code>{s.code}</code>
+          </pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface ApiWebhookRow {
+  id: string;
+  url: string;
+  events: string[];
+  disabled_at: number | null;
+}
+
+export function ApiWebhooksPanel() {
+  const [webhooks, setWebhooks] = useState<ApiWebhookRow[]>([]);
+  const [url, setUrl] = useState("");
+  const [secret, setSecret] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ webhooks: ApiWebhookRow[] }>(
+        "/api/v1/console/webhooks",
+      );
+      setWebhooks(res.webhooks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load webhooks.");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void apiFetch<{ webhooks: ApiWebhookRow[] }>("/api/v1/console/webhooks")
+      .then((res) => {
+        if (active) setWebhooks(res.webhooks);
+      })
+      .catch((err) => {
+        if (active)
+          setError(
+            err instanceof Error ? err.message : "Could not load webhooks.",
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const add = async () => {
+    if (!url.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await apiFetch<{ secret: string }>(
+        "/api/v1/console/webhooks",
+        { method: "POST", body: JSON.stringify({ url: url.trim() }) },
+      );
+      setSecret(created.secret ?? null);
+      setUrl("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add webhook.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/console/webhooks/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not remove webhook.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="api-webhooks small">
+      <strong>Event webhooks</strong>
+      {secret && (
+        <div className="notice ok" role="status">
+          Signing secret (shown once): <code>{secret}</code>
+        </div>
+      )}
+      {error && (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="row gap-2">
+        <input
+          className="input"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://example.com/hook"
+        />
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!url.trim() || busy}
+          onClick={() => void add()}
+        >
+          Add
+        </button>
+      </div>
+      {(webhooks ?? []).map((w) => (
+        <div key={w.id} className="row gap-2">
+          <span>{w.url}</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={() => void remove(w.id)}
+          >
+            Remove
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

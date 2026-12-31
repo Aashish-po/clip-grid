@@ -85,6 +85,8 @@ function mockSettings(
           credits_used: 0,
           in_flight_jobs: 0,
         };
+      case "/api/v1/console/webhooks":
+        return { webhooks: [] };
       default:
         throw new Error(`Unexpected request: ${path}`);
     }
