@@ -7,7 +7,7 @@
       "path": "/api/app/capabilities",
       "endpoint": "app_capabilities",
       "kind": "internal_api",
-      "source": "app/server.py:595",
+      "source": "app/server.py:623",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -17,7 +17,7 @@
       "path": "/api/app/launch",
       "endpoint": "app_launch",
       "kind": "internal_api",
-      "source": "app/server.py:607",
+      "source": "app/server.py:635",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -27,7 +27,7 @@
       "path": "/api/app/quit",
       "endpoint": "app_quit",
       "kind": "internal_api",
-      "source": "app/server.py:620",
+      "source": "app/server.py:648",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -37,7 +37,7 @@
       "path": "/robots.txt",
       "endpoint": "robots",
       "kind": "html",
-      "source": "app/server.py:635",
+      "source": "app/server.py:663",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -47,7 +47,7 @@
       "path": "/sitemap.xml",
       "endpoint": "sitemap",
       "kind": "html",
-      "source": "app/server.py:645",
+      "source": "app/server.py:673",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -57,7 +57,7 @@
       "path": "/healthz",
       "endpoint": "healthz",
       "kind": "html",
-      "source": "app/server.py:673",
+      "source": "app/server.py:701",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -67,7 +67,7 @@
       "path": "/brand/{name}",
       "endpoint": "brand",
       "kind": "html",
-      "source": "app/server.py:701",
+      "source": "app/server.py:729",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -77,7 +77,7 @@
       "path": "/assets/{name}",
       "endpoint": "asset",
       "kind": "html",
-      "source": "app/server.py:716",
+      "source": "app/server.py:744",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -87,7 +87,7 @@
       "path": "/favicon.ico",
       "endpoint": "favicon",
       "kind": "html",
-      "source": "app/server.py:732",
+      "source": "app/server.py:760",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -97,7 +97,7 @@
       "path": "/api/public",
       "endpoint": "public_config",
       "kind": "internal_api",
-      "source": "app/server.py:740",
+      "source": "app/server.py:768",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -107,7 +107,7 @@
       "path": "/api/auth/me",
       "endpoint": "me",
       "kind": "auth",
-      "source": "app/server.py:753",
+      "source": "app/server.py:781",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -117,7 +117,7 @@
       "path": "/api/status",
       "endpoint": "status",
       "kind": "internal_api",
-      "source": "app/server.py:762",
+      "source": "app/server.py:790",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -127,7 +127,7 @@
       "path": "/api/sync",
       "endpoint": "sync",
       "kind": "internal_api",
-      "source": "app/server.py:829",
+      "source": "app/server.py:857",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -137,7 +137,7 @@
       "path": "/media/{job_id}/{filename}",
       "endpoint": "serve_media",
       "kind": "media",
-      "source": "app/server.py:849",
+      "source": "app/server.py:877",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -147,7 +147,7 @@
       "path": "/pub/{token}.mp4",
       "endpoint": "public_clip",
       "kind": "media",
-      "source": "app/server.py:887",
+      "source": "app/server.py:915",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -157,7 +157,7 @@
       "path": "/api/notifications",
       "endpoint": "notifications_list",
       "kind": "internal_api",
-      "source": "app/server.py:908",
+      "source": "app/server.py:936",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -167,7 +167,7 @@
       "path": "/api/notifications/read",
       "endpoint": "notifications_read",
       "kind": "internal_api",
-      "source": "app/server.py:916",
+      "source": "app/server.py:944",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -177,7 +177,7 @@
       "path": "/api/system/version",
       "endpoint": "system_version",
       "kind": "internal_api",
-      "source": "app/server.py:924",
+      "source": "app/server.py:952",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -187,7 +187,7 @@
       "path": "/api/system/update",
       "endpoint": "system_update",
       "kind": "internal_api",
-      "source": "app/server.py:953",
+      "source": "app/server.py:981",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
