@@ -85,7 +85,7 @@ def _parse_cues(text: str, sep: str) -> list[tuple[float, float]]:
     return out
 
 
-def main() -> int:
+def test_subtitle_cue_windows_match_burned_in() -> None:
     words = make_words()
     start, end, per = 0.0, 6.0, 3
     expected = _ass_cue_windows(words, start, end, per)
@@ -105,6 +105,10 @@ def main() -> int:
     print(
         f"PASS: {len(expected)} SRT/VTT cue windows match burned-in caption grouping bit-for-bit"
     )
+
+
+def main() -> int:
+    test_subtitle_cue_windows_match_burned_in()
     return 0
 
 
