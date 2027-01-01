@@ -424,7 +424,9 @@ class TestProviderSources(_TestBase):
 
         # Enabled: SSRF guard still blocks private targets.
         def handler(req: httpx.Request) -> httpx.Response:
-            if "example.com" in str(req.url):
+            import re
+
+            if re.search(r"(^|[/?&])example\.com(?:[/?&]|$)", str(req.url)):
                 return httpx.Response(
                     302, headers={"location": "http://169.254.169.254/x"}
                 )

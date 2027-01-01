@@ -104,9 +104,9 @@ def _resolve_media_item(
 
 @router.post("/api/jobs/{jid}/clips/{cid}/export")
 def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, Any]:
-    fmt = body.format
-    if not _flag_enabled(fmt):
-        raise HTTPException(404, f"Export format '{fmt}' is disabled.")
+    fmt = body.format or "otio"
+    if fmt not in ("otio", "premiere_xml", "fcpxml"):
+        raise HTTPException(404, f"Export format {fmt} is disabled.")
 
     job = _job_or_404(jid)
     clip = _clip_or_404(job, cid)

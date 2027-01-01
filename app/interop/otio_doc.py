@@ -208,7 +208,8 @@ def _resolve_media_url(
         return relative_media_url(str(job["source_path"]), export_dir)
     meta_file = timeline.meta.get("file") or clip.get("file")
     if meta_file and job.get("dir"):
-        candidate = Path(str(job["dir"])) / "clips" / str(meta_file)
+        job_dir = job.get("dir", "")
+        candidate = Path(str(job_dir)) / "clips" / str(meta_file)
         return relative_media_url(candidate, export_dir)
     return str(meta_file or "")
 
