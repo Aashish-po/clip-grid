@@ -696,9 +696,7 @@ def _run_post(post_id: int) -> None:
             raise RuntimeError(
                 f"No publish adapter registered for platform {platform_name!r}."
             )
-        adapter: PublishAdapter = (
-            adapter_entry() if isinstance(adapter_entry, type) else adapter_entry
-        )
+        adapter = cast(PublishAdapter, adapter_entry())
 
         publish_result: PublishResult = adapter.publish(
             acc,
