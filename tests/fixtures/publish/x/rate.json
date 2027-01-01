@@ -1,0 +1,6 @@
+{
+  "scenario": "rate",
+  "expected_error": "RATE",
+  "status_code": 429,
+  "body": {"title": "Too Many Requests", "detail": "Too Many Requests"}
+}

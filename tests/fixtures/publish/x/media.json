@@ -1,0 +1,6 @@
+{
+  "scenario": "media",
+  "expected_error": "MEDIA",
+  "status_code": 400,
+  "body": {"title": "Invalid Request", "detail": "Unsupported video codec."}
+}

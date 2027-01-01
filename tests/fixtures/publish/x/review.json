@@ -1,0 +1,9 @@
+{
+  "scenario": "review",
+  "expected_error": "REVIEW",
+  "status_code": 403,
+  "body": {
+    "title": "Client Forbidden",
+    "detail": "When authenticating requests to the X API v2 endpoints, you must use keys and tokens from a developer App at the required access level tier."
+  }
+}

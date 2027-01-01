@@ -1,0 +1,39 @@
+{
+  "scenario": "success",
+  "expected_error": null,
+  "expected_remote_id": "1889000111222333444",
+  "expected_url": "https://x.com/i/web/status/1889000111222333444",
+  "expected_mode": "direct",
+  "requests": [
+    {
+      "method": "POST",
+      "url": "https://upload.x.com/i/media/upload.json",
+      "command": "INIT",
+      "status_code": 202,
+      "body": {"media_id_string": "998877665544332211"}
+    },
+    {
+      "method": "POST",
+      "url": "https://upload.x.com/i/media/upload.json",
+      "command": "APPEND",
+      "status_code": 204,
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "url": "https://upload.x.com/i/media/upload.json",
+      "command": "FINALIZE",
+      "status_code": 201,
+      "body": {
+        "media_id_string": "998877665544332211",
+        "processing_info": {"state": "succeeded"}
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://api.x.com/2/tweets",
+      "status_code": 201,
+      "body": {"data": {"id": "1889000111222333444", "text": "Clip caption"}}
+    }
+  ]
+}
