@@ -7,10 +7,10 @@ so a new platform is added by writing one adapter module and registering it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 class Platform(str, Enum):
@@ -68,11 +68,13 @@ class PublishResult(dict[str, Any]):
 class Capabilities(dict[str, Any]):
     """What a target supports. Preflight and the pipeline key off these."""
 
-    DEFAULTS: ClassVar[dict[str, Any]] = {}
+    DEFAULT_CAPABILITIES: dict[str, Any] = {
+        "api": True,
+        "publish": True,
+    }
 
     def __init__(self, **overrides: Any) -> None:
-        data = dict(self.DEFAULTS)
-        data.update(overrides)
+        data: dict[str, Any] = {**self.DEFAULT_CAPABILITIES, **overrides}
         super().__init__(data)
 
 
@@ -109,13 +111,13 @@ class PublishAdapter(Protocol):
         self,
         acc: dict[str, Any],
         *,
-        path: Path,
+        path: Any,
         title: str,
         caption: str,
         mode: str,
-        publish_at: float | None = None,
-        board: str | None = None,
-        on_progress: Callable[[float], None] | None = None,
+        publish_at: Any = None,
+        board: Any = None,
+        on_progress: Any = None,
         tags: Sequence[str] = (),
         job_id: str = "",
     ) -> PublishResult: ...

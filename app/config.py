@@ -340,7 +340,7 @@ ALLOWED_SITES = tuple(
 # ---------------------------------------------------------------- ingestion adapters
 # Enabled source kinds, comma-separated. Default: the four yt-dlp/upload kinds.
 # Provider kinds (drive,vimeo,zoom,dropbox,loom,riverside,frameio,public_mp4) are opt-in.
-INGEST_SOURCES = tuple(
+INGEST_SOURCES: tuple[str, ...] = tuple(
     s.strip().lower()
     for s in (env("CLIPGRID_INGEST_SOURCES") or "youtube,twitch,kick,upload").split(",")
     if s.strip()
