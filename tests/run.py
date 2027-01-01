@@ -691,6 +691,27 @@ def _backend_runs() -> list[TestEntry]:
             ],
             "local",
         ),
+        (
+            "publish: X and LinkedIn adapters and contract",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_publish_x_linkedin.py",
+            ],
+            "local",
+        ),
+        (
+            "interop: OTIO document and NLE exporters contract",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_interop_otio.py",
+                "tests/test_interop_export.py",
+            ],
+            "local",
+        ),
     ]
 
 
