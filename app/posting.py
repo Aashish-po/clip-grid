@@ -22,7 +22,6 @@ from sqlalchemy import exc
 
 from app.publish.base import PublishResult
 
-
 from . import accounts, alerts, creators, ctx, db, jobs
 from .publish import registry as _publish_registry
 

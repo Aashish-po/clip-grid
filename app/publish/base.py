@@ -71,15 +71,7 @@ _DEFAULT_CAPABILITIES: dict[str, Any] = {
 
 class Capabilities(dict[str, Any]):
     def __init__(self, **overrides: Any) -> None:
-        base = (
-            dict(DEFAULT_CAPABILITIES)
-            if "DEFAULT_CAPABILITIES" in globals()
-            else dict(_DEFAULT_CAPABILITIES)
-        )
-        super().__init__({**base, **overrides})
-
-
-DEFAULT_CAPABILITIES = Capabilities()
+        super().__init__({**_DEFAULT_CAPABILITIES, **overrides})
 
 
 class PublishError(Exception):
