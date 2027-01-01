@@ -29,7 +29,7 @@ def sha256_file(path: Path) -> str:
 
 def _rel_or_abs(path: Path, export_dir: Path) -> str:
     try:
-        return Path(os.path.relpath(path.resolve(), export_dir.resolve())).as_posix()
+        return Path(os.path.relpath(str(path), str(export_dir))).as_posix()
     except (OSError, ValueError):
         return str(path)
 
