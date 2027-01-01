@@ -2,7 +2,7 @@
 
 A technical overview of ClipGrid's system design, processing pipelines, storage architecture, and deployment topology for developers and researchers.
 
-Last verified against the code: 2026-12-21.
+Last verified against the code: 2027-01-01.
 
 ---
 
