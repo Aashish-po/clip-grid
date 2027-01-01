@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 from app import templates
 
 from . import config, roman
+from .interop import subtitles as _subtitles
 from .media import NO_WINDOW, run
 from .presentation import aspects
 
@@ -222,24 +223,7 @@ def _key(word: str) -> str:
 
 
 def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str, Any]]]:
-    out: list[list[dict[str, Any]]] = []
-    cur: list[dict[str, Any]] = []
-    for w in words:
-        item = dict(w)
-        w_str = str(item.get("w", ""))
-        w_start = float(item.get("s", 0.0))
-        if cur and (
-            len(cur) >= per
-            or sum(len(str(x.get("w", ""))) for x in cur) + len(w_str) > 16
-            or w_start - float(cur[-1].get("e", 0.0)) > 0.45
-            or str(cur[-1].get("w", ""))[-1:] in ".?!"
-        ):
-            out.append(cur)
-            cur = []
-        cur.append(item)
-    if cur:
-        out.append(cur)
-    return out
+    return _subtitles._groups(words, per)
 
 
 def geometry(

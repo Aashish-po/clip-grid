@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from defusedxml import ElementTree as DefusedET  # type: ignore[import-untyped]
+
 from app.interop import otio_doc
 
 logger = logging.getLogger(__name__)
@@ -41,17 +43,21 @@ def apply_fcpxml_fixups(
     handles: list[dict[str, float]] | None = None,
 ) -> str:
     """Validate XML well-formedness and apply minimal ClipGrid FCPXML fixups."""
-    root = ET.fromstring(xml_text)
+    parsed = DefusedET.fromstring(xml_text)
+    # Round-trip through stdlib ElementTree so Comment/tostring stay strictly typed
+    # while DefusedET guards external entities/DTDs during parsing.
+    root = ET.fromstring(ET.tostring(parsed, encoding="unicode"))  # nosec B314
     if media_url:
         for asset in root.iter("asset"):
             if asset.get("src"):
                 asset.set("src", media_url)
     if handles:
         comment = ET.Comment(
-            f" clipgrid handles: {len(handles)} clip(s); head={handles[0].get('head', 0):.3f}s tail={handles[0].get('tail', 0):.3f}s "
+            f" clipgrid handles: {len(handles)} clip(s); "
+            f"head={handles[0].get('head', 0):.3f}s tail={handles[0].get('tail', 0):.3f}s "
         )
         root.insert(0, comment)
-    return ET.tostring(root, encoding="unicode", xml_declaration=True)
+    return str(ET.tostring(root, encoding="unicode", xml_declaration=True))
 
 
 def export_fcpxml(

@@ -27,6 +27,11 @@ _load_dotenv()
 env = os.environ.get
 
 
+def _env_bool(key: str, default: bool = False) -> bool:
+    raw = (env(key) or ("1" if default else "0")).strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 _kept: dict[Any, Any] = {}
 
 
@@ -127,7 +132,7 @@ def _data_folder() -> tuple[Path, str]:
             f"\n  ClipGrid's folder is set to {new}, and that can't be reached right now.\n"
             f"  Connect that drive and start ClipGrid again, or delete {STORAGE_FILE} to go back to the\n"
             f"  folder inside ClipGrid (your videos and clips stay where they are).\n"
-        )
+        ) from None
     if chosen.get("move_from") and _move_folder(Path(chosen["move_from"]), new):
         STORAGE_FILE.write_text(
             json.dumps({"path": str(new)}, indent=1), encoding="utf-8"
@@ -332,6 +337,19 @@ ALLOWED_SITES = tuple(
     if s.strip()
 )
 
+# ---------------------------------------------------------------- ingestion adapters
+# Enabled source kinds, comma-separated. Default: the four yt-dlp/upload kinds.
+# Provider kinds (drive,vimeo,zoom,dropbox,loom,riverside,frameio,public_mp4) are opt-in.
+INGEST_SOURCES = tuple(
+    s.strip().lower()
+    for s in (env("CLIPGRID_INGEST_SOURCES") or "youtube,twitch,kick,upload").split(",")
+    if s.strip()
+)
+# Public MP4 URLs are allowed only when this opt-in flag is 1.
+INGEST_ALLOW_PUBLIC_MP4 = _env_bool("CLIPGRID_INGEST_ALLOW_PUBLIC_MP4", False)
+# Per-source cap in GB; 0 = unlimited.
+INGEST_MAX_GB_PER_SOURCE = float(env("CLIPGRID_INGEST_MAX_GB_PER_SOURCE", "10") or "10")
+
 # ---------------------------------------------------------------- Live now and Campaigns
 # Both pages are on by default. They can be switched off per deployment, because a service they read from
 # being unavailable must never take the rest of the dashboard down with it.
@@ -495,7 +513,7 @@ KEEP_SOURCE = env("CLIPGRID_KEEP_SOURCE", "1") == "1"
 MAX_SOURCE_HEIGHT = int(env("CLIPGRID_MAX_SOURCE_HEIGHT", "2160"))
 OUT_W, OUT_H, _unused_out_fps = 1080, 1920, 30
 
-# ---------------------------------------------------------------- scoring & AI budgets (plan 04)
+# ---------------------------------------------------------------- scoring & AI budgets
 # The named weight set for app/scoring (only "default" exists; a change needs an eval delta).
 SCORING_WEIGHTS = (env("CLIPGRID_SCORING_WEIGHTS") or "default").strip()
 # The self-contained boundary check is on unless explicitly switched off.
@@ -613,5 +631,26 @@ EDIT_INTENT_STRICT = env("CLIPGRID_EDIT_INTENT_STRICT", "1") == "1"
 EDIT_CHAT = env("CLIPGRID_EDIT_CHAT", "0") == "1"
 # Retained versions per clip (first, last and posts-referenced always kept).
 CLIP_VERSIONS = max(3, int(env("CLIPGRID_CLIP_VERSIONS", "20")))
-# Total budget for version artefacts.
-VERSION_GB = max(0.0, float(env("CLIPGRID_VERSION_GB", "8")))
+
+# ------------------------------------------------------------------------------
+# Distribution & Interop
+# ------------------------------------------------------------------------------
+PUBLISH_ADAPTERS = tuple(
+    s.strip().lower()
+    for s in (env("CLIPGRID_PUBLISH_ADAPTERS") or "youtube,instagram,tiktok").split(",")
+    if s.strip()
+)
+PUBLISH_MODE_DEFAULT = (env("CLIPGRID_PUBLISH_MODE_DEFAULT") or "auto").strip().lower()
+PUBLISH_HANDLE_S = int(env("CLIPGRID_PUBLISH_HANDLE_S") or "30")
+PUBLISH_HANDLE_MAX_S = int(env("CLIPGRID_PUBLISH_HANDLE_MAX_S") or "120")
+PUBLISH_KEEP_DRAFT_DEFAULT = _env_bool("CLIPGRID_PUBLISH_KEEP_DRAFT_DEFAULT", True)
+PUBLISH_X_BUDGET_USD = float(env("CLIPGRID_PUBLISH_X_BUDGET_USD") or "0")
+
+LIVE_GATEWAY = (env("CLIPGRID_LIVE_GATEWAY") or "off").strip().lower()
+LIVE_RTMP_PORT = int(env("CLIPGRID_LIVE_RTMP_PORT") or "1936")
+LIVE_SRT_PORT = int(env("CLIPGRID_LIVE_SRT_PORT") or "8890")
+
+INTEROP_OTIO = _env_bool("CLIPGRID_INTEROP_OTIO", True)
+INTEROP_PREMIERE_XML = _env_bool("CLIPGRID_INTEROP_PREMIERE_XML", True)
+INTEROP_FCPXML = _env_bool("CLIPGRID_INTEROP_FCPXML", False)
+SUBTITLE_SIDECAR = _env_bool("CLIPGRID_SUBTITLE_SIDECAR", False)

@@ -8,6 +8,7 @@ Gate checks sign-in, request rates and payload sizes for the frontend and API.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ipaddress
 import logging
 import os
@@ -140,34 +141,44 @@ def _quiet(fn: Callable[[], Any]) -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize thread pool limits, database schema, background workers, and models on startup."""
-    # Log code identity for stale-process detection
     jobs_path = Path(__file__).resolve().parent / "jobs.py"
     logger.info("jobs.py loaded: %s mtime=%s", jobs_path, os.path.getmtime(jobs_path))
 
-    # Increase default worker threads so blocking endpoint calls do not starve requests.
-    anyio.to_thread.current_default_thread_limiter().total_tokens = int(
-        config.env("CLIPGRID_REQUEST_THREADS", "64")
-    )
+    request_threads = max(1, int(config.env("CLIPGRID_REQUEST_THREADS") or "64"))
+    anyio.to_thread.current_default_thread_limiter().total_tokens = request_threads
+
     db.init()
     uploads_dir = config.TMP_DIR / "uploads"
     if uploads_dir.is_dir():
-        for f in uploads_dir.glob("*"):
-            try:
-                f.unlink()
-            except OSError:
-                pass
+        for f in uploads_dir.iterdir():
+            if f.is_file():
+                with contextlib.suppress(OSError):
+                    f.unlink()
+
     render.install_fonts()
     if _tools.missing():
         print("\n  " + _tools.HELP + "\n", flush=True)
+
     if not transcribe.REMOTE and config.env("CLIPGRID_FETCH_MODEL", "1") != "0":
         from . import fetch_model
 
-        threading.Thread(target=lambda: _quiet(fetch_model.ensure), daemon=True).start()
+        threading.Thread(
+            target=lambda: _quiet(fetch_model.ensure),
+            name="fetch-model",
+            daemon=True,
+        ).start()
+
     jobs.start()
     live.start()
     posting.start()
-    threading.Thread(target=lambda: _quiet(skip_ad.ensure), daemon=True).start()
+
+    threading.Thread(
+        target=lambda: _quiet(skip_ad.ensure),
+        name="skip-ad-ensure",
+        daemon=True,
+    ).start()
     updates.start()
+
     if config.API_WEBHOOKS:
 
         def _webhook_worker() -> None:
@@ -180,7 +191,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     logger.debug("webhook worker tick raised", exc_info=True)
                 time.sleep(2)
 
-        threading.Thread(target=_webhook_worker, daemon=True).start()
+        threading.Thread(
+            target=_webhook_worker,
+            name="webhook-worker",
+            daemon=True,
+        ).start()
+
     if config.API or config.MCP:
 
         def _api_sweeps() -> None:
@@ -195,14 +211,22 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     logger.debug("api sweep tick raised", exc_info=True)
                 time.sleep(60)
 
-        threading.Thread(target=_api_sweeps, daemon=True).start()
+        threading.Thread(
+            target=_api_sweeps,
+            name="api-sweeps",
+            daemon=True,
+        ).start()
+
     yield
-    # Graceful shutdown: signal modules to stop
+
     jobs.shutdown()
-    try:
-        await live_router._proxy_client.aclose()
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Ignored exception closing live proxy client: %s", exc)
+    live.shutdown()
+    posting.shutdown()
+
+    proxy_client = getattr(live_router, "_proxy_client", None)
+    if proxy_client is not None:
+        with contextlib.suppress(Exception):
+            await proxy_client.aclose()
 
 
 _API_DOCS_URL = f"{config.API_V1_PREFIX}/docs" if config.API_DOCS else None
@@ -336,10 +360,6 @@ class Gate:
         req = Request(scope)
         path, method = req.url.path, scope["method"]
 
-        # Public API v1 (plan 07 security model 4.6.5): bearer keys are not
-        # ambient, so they bypass the session/origin machinery here and are
-        # enforced by the v1 dependencies instead. Cookie and bearer together
-        # are rejected: a stolen key must not ride a victim's cookie.
         _bearer = (req.headers.get("authorization") or "").strip()
         _is_bearer = (
             _bearer[:7].lower() == "bearer " and bool(_bearer[7:].strip())
@@ -379,7 +399,6 @@ class Gate:
                 ctx._uid.reset(token)
             return
 
-        # Redirect / to /app when accounts are off (default mode)
         if not config.ACCOUNTS and path == "/":
             root_redirect: Response = RedirectResponse("/app", status_code=303)
             await root_redirect(scope, receive, send)
@@ -462,22 +481,17 @@ class Gate:
         else:
             user = auth.local_user()
 
-        # Admin area: only admins allowed, same "not found" for everyone else
         if admin_area:
             if not user or not user.is_admin:
                 await deny(404, "Not Found")
                 return
-            # Admin mutations must come from our own pages
             if method not in ("GET", "HEAD", "OPTIONS") and not _from_here(
                 req, must_say=True
             ):
                 await deny(403, "Cross-site requests are not allowed.")
                 return
 
-        # Attach user to request state for route access
         scope.setdefault("state", {})["user"] = user
-
-        # Set current user in context
         ctx.set_uid(user.id if user else None)
 
         local_hosts = {"127.0.0.1", "::1", "localhost"}
@@ -488,11 +502,8 @@ class Gate:
         )
 
         if user and not admin_area and not is_local_poll:
-            # Rate limit for signed-in users (but not for auth endpoints)
             if not path.startswith("/api/auth/") and path != "/api/discover/img":
                 try:
-                    # One page can load many chunks. Keep navigation available
-                    # even when other tabs have spent the API budget.
                     ui_read = method in ("GET", "HEAD") and (
                         path in PAGES
                         or path in ("/app", "/favicon.ico")
@@ -517,7 +528,6 @@ class Gate:
             await deny(303, "", redirect="/app")
             return
 
-        # Security headers on every response
         async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
                 h = message.setdefault("headers", [])
@@ -654,7 +664,6 @@ def app_quit(request: Request) -> dict[str, Any]:
     reason = _quit_reason()
     if reason or server is None:
         raise HTTPException(409, reason)
-    # Uvicorn drains the response and runs lifespan cleanup.
     server.should_exit = True
     return {"ok": True}
 
@@ -878,12 +887,10 @@ def sync(v: str = "") -> dict[str, Any]:
 
 @fastapi_app.get("/media/{job_id}/{filename}")
 def serve_media(job_id: str, filename: str, download: str = "") -> FileResponse:
-    # Guard against path traversal in the filename parameter
     filename = os.path.basename(filename)
     if not _SAFE_FILENAME_RE.fullmatch(filename) or filename in (".", ".."):
         raise HTTPException(400, "Invalid filename")
     job = _job_or_404(job_id)
-    # the clip's video, or the still picture taken from it (used by the editor's preview)
     clip = next(
         (
             c
@@ -912,6 +919,31 @@ def serve_media(job_id: str, filename: str, download: str = "") -> FileResponse:
         dl_name = re.sub(r"[^\w\s.\-]", "", dl_name[:200])[:200]
         return FileResponse(resolved, filename=dl_name, media_type="video/mp4")
     return FileResponse(resolved, media_type="video/mp4")
+
+
+@fastapi_app.get("/api/jobs/{job_id}/clips/{clip_id}/subtitle")
+def subtitle_sidecar(job_id: str, clip_id: str, format: str = "srt") -> Response:
+    """Generate an SRT or VTT subtitle sidecar for a clip on demand."""
+    from app.interop.subtitles import export_subtitles
+
+    if format not in ("srt", "vtt"):
+        raise HTTPException(400, "format must be srt or vtt")
+    job = _job_or_404(job_id)
+    clip = next((c for c in job.get("clips", []) if c.get("id") == clip_id), None)
+    if clip is None:
+        raise HTTPException(404, "No such clip")
+    text = export_subtitles(job=job, clip=clip, fmt=format)
+    media_type = (
+        "text/vtt; charset=utf-8" if format == "vtt" else "text/plain; charset=utf-8"
+    )
+    name = re.sub(r"[^\w\s.\-]", "", f"{clip.get('title') or clip_id}.{format}"[:200])[
+        :200
+    ]
+    return Response(
+        content=text,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 @fastapi_app.get("/pub/{token}.mp4")
@@ -993,7 +1025,6 @@ def system_update(request: Request, response: Response) -> dict[str, Any]:
         _check_update_idle()
         result = updates.install()
         ctx.bump()
-        # New work may have started during dependency installation.
         _check_update_idle()
         updates.clear_bytecode()
         response.headers["Clear-Site-Data"] = '"cache"'
@@ -1037,7 +1068,6 @@ fastapi_app.include_router(landing_router.router)
 fastapi_app.include_router(legal_router.router)
 fastapi_app.include_router(not_found_router.router)
 
-# Apply Gate middleware after all routes are defined
 app: Any = Gate(fastapi_app)
 
 
@@ -1046,8 +1076,6 @@ app: Any = Gate(fastapi_app)
 
 def main() -> None:
     global _server
-    # Launched from the desktop icon: reuse a running server, or open the
-    # browser once this one is up instead of dying silently on the port.
     if config.env("CLIPGRID_OPEN_BROWSER") == "1" and shortcut.open_clipgrid_when_ready(
         config.PORT, f"http://{shortcut.loopback()}:{config.PORT}/app"
     ):
@@ -1091,8 +1119,6 @@ def main() -> None:
     finally:
         _server = None
     if _restart_requested:
-        # Uvicorn has drained the update response and released the listening port.
-        # Launch arguments were already applied to the environment at startup.
         env = {**os.environ, "CLIPGRID_OPEN_BROWSER": "0"}
         args = [sys.executable, "-m", "app.server"]
         if os.name == "nt":

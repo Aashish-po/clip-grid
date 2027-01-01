@@ -148,8 +148,28 @@ def create_from_link(
     _quota()
     _throttle("newjob:" + ctx.uid(), 30, 600)
     url = str(body.get("url", "")).strip()[:500]
-    if not media.site_allowed(url):
-        raise HTTPException(400, "Paste a full link.")
+    # Resolve through the DS-07 source registry first. An unknown scheme/URL
+    # still falls back to the site_allowed check with the original refusal.
+    resolved_source = None
+    resolved_ref: dict[str, Any] | None = None
+    try:
+        from app.ingest import registry as ingest_registry
+
+        resolved_source = ingest_registry.resolve(url)
+    except (KeyError, ValueError, TypeError, OSError):
+        resolved_source = None
+    if resolved_source is None:
+        if not media.site_allowed(url):
+            raise HTTPException(400, "Paste a full link.")
+    else:
+        # Provider kinds need their value/auth fields; URLs use the value as-is.
+        resolved_ref = {
+            "kind": getattr(resolved_source, "kind", ""),
+            "value": url,
+            "auth": body.get("auth"),
+        }
+        if resolved_ref["kind"] == "public_mp4" and not config.INGEST_ALLOW_PUBLIC_MP4:
+            raise HTTPException(400, "Paste a full link.")
     creator = str(body.get("creator") or "") or None
     if creator and not creators.get(creator):
         raise HTTPException(404, "No such creator")

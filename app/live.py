@@ -519,10 +519,6 @@ class Session:
                         self.samples += len(data) // 2
                         self.db.append(level)
                     if self.samples / SR - self.seg_clock > STALL_SEC:
-                        # The sound is still arriving but no picture has been written for a while: Twitch
-                        # does this around an ad break or a stream hiccup, and ffmpeg can stay stuck on it
-                        # for the rest of the stream, leaving a recording with sound and no video. Start
-                        # again from the live edge; the break in the picture shows up as a gap in the buffer.
                         with self.lock:
                             self.stalled += 1
                         proc.terminate()
@@ -552,8 +548,6 @@ class Session:
                 ]
                 fresh = rows[self.csv_seen.get(i, 0) :]
                 if fresh and i not in self.part_base:
-                    # Where this part's own list starts: a list that carries on from where the last one
-                    # stopped needs no shift, one that begins again at zero is shifted to the stream clock.
                     first = fresh[0]
                     try:
                         self.part_base[i] = (
@@ -575,10 +569,6 @@ class Session:
                         continue
                     if end <= start:
                         continue
-                    # The list ffmpeg writes says where in the stream each piece sits. Adding the lengths
-                    # up instead loses the whole of every piece that went missing (a Twitch stream drops
-                    # some), so the buffer slowly fell behind the clock clips ask for, until a moment still
-                    # in the buffer looked long gone.
                     self.segments.append((self.buf / name, start, end))
                     self.seg_clock = max(self.seg_clock, end)
                 self.listed.update(r[0] for r in rows if len(r) > 2)
@@ -588,18 +578,13 @@ class Session:
             while self.segments and self.segments[0][2] < keep_from:
                 self.segments.pop(0)[0].unlink(missing_ok=True)
             if time.time() - self.swept > 60:
-                # A recording that is stopped in the middle of a piece leaves that piece behind with no line
-                # in ffmpeg's list: no clip is ever cut from it, and it would sit in the buffer for ever. Every
-                # restart of the recorder used to leave one behind: about forty megabytes each time.
                 self.swept = time.time()
                 now = time.time()
                 for p in self.buf.glob("p*.ts"):
                     try:
                         if p.name not in self.listed and now - p.stat().st_mtime > 60:
                             p.unlink(missing_ok=True)
-                    except (
-                        OSError
-                    ):  # already gone: a finished recording clears the buffer
+                    except OSError:
                         pass
 
     # ---------------------------------------------------------------- chat (Twitch only)
@@ -632,8 +617,6 @@ class Session:
                                 second = int(self.samples / SR)
                                 self.chat[second] += 1
                                 self.chat_total += 1
-                                # how many different people, not how many messages: a wave of the same
-                                # emotes is not a crowd getting excited
                                 who = _NICK.findall(line.decode("utf-8", "replace"))
                                 if who:
                                     self.chat_users.setdefault(second, set()).add(
@@ -650,10 +633,7 @@ class Session:
             self.stop_flag.wait(5)
 
     def _chat_spike(self, s: float, e: float) -> bool:
-        """True if chat was at least 3x busier than usual during (and just after) these seconds.
-
-        The crowd is counted as people, not messages: ten people saying "GG" is a reaction, one
-        person saying "GG" ten times is a bot."""
+        """True if chat was at least 3x busier than usual during (and just after) these seconds."""
         elapsed = self.samples / SR
         if not self.chat_total or elapsed < 60:
             return False
@@ -670,9 +650,7 @@ class Session:
         return p_rate >= max(2.0, 1.5 * p_avg)
 
     def chat_people(self) -> dict[int, set[str]]:
-        """Second -> how many different people were talking, where that is known.
-
-        A copy is taken under the lock: the chat reader thread adds to it as it goes."""
+        """Second -> how many different people were talking, where that is known."""
         with self.lock:
             return {t: set(names) for t, names in self.chat_users.items()}
 
@@ -681,16 +659,13 @@ class Session:
         with self.lock:
             n = len(self.pending) // 2
             hurry = self.ended or bool(self.manual)
-            if n < (
-                SR if hurry else SR * 7
-            ):  # about every 7 s, so "what was just said" really is live
+            if n < (SR if hurry else SR * 7):
                 return False
             audio = np.frombuffer(bytes(self.pending[: n * 2]), dtype=np.int16)
             base = self.pending_base
             lang = str(self.job.get("lang") or "en")
         cut = n
         if not hurry or n > SR * 24:
-            # cut at the quietest moment between 4 and 6.5 s, so no word is split; the rest waits for the next pass
             chunk = next(transcribe._chunks(audio, 4.0, 6.5), None)
             if chunk is not None:
                 _, cut = chunk
@@ -713,17 +688,11 @@ class Session:
         )
         return True
 
-    AUTO_BEFORE, AUTO_AFTER, AUTO_GAP = (
-        30,
-        20,
-        60,
-    )  # seconds of stream sent around a jump; least time between jumps
-    JUMP = 0.6  # 60% louder or busier than the last three minutes
+    AUTO_BEFORE, AUTO_AFTER, AUTO_GAP = 30, 20, 60
+    JUMP = 0.6
 
     def _watch_spikes(self) -> None:
-        """Always on. Keep a running average of loudness and chat over the last three minutes (leaving out the
-        last few seconds), and mark a moment when the last five seconds jump a set percentage above it. Nothing is
-        sent yet: the AI gets that moment once its transcript is ready, with the half minute before it."""
+        """Always on. Keep a running average of loudness and chat over the last three minutes."""
         with self.lock:
             n = len(self.db)
             if n < 60:
@@ -740,9 +709,7 @@ class Session:
                     if (self.chat_on or self.chat_total)
                     else None
                 )
-        amp = 10 ** (
-            db / 20
-        )  # loudness as plain level, so a percentage means something
+        amp = 10 ** (db / 20)
         base, cur = float(amp[:-10].mean()), float(amp[-5:].mean())
         loud_jump = cur / max(base, 1e-6) - 1
         pct = self.JUMP
@@ -753,9 +720,7 @@ class Session:
         chat_now: float | None = None
         if chat is not None:
             chat_base = sum(chat[:-10]) / max(1, len(chat) - 10)
-            chat_now = (
-                sum(chat[-8:]) / 8.0
-            )  # chat is bursty, so look at a slightly longer stretch
+            chat_now = sum(chat[-8:]) / 8.0
             if chat_now >= max(1.5, chat_base * (1 + pct)):
                 why.append(
                     f"chat +{round((chat_now / max(chat_base, 0.01) - 1) * 100)}%"
@@ -775,17 +740,14 @@ class Session:
     def _ai_check(
         self, window: tuple[float, float] | None = None, why: str | None = None
     ) -> None:
-        """Judge 1 reads only the words. If it finds a moment, judge 2 reads only the loudness and chat activity
-        for the same stretch, without seeing the words. A clip is made when both say yes (or as set in Setup)."""
+        """Judge 1 reads only the words; judge 2 reads loudness and chat activity."""
         st = self.settings
         every = int(st.get("ai_every_min", 3)) or 3
-        if window:  # just the stretch around a jump, or around someone saying "clip"
+        if window:
             ws, now = max(0.0, float(window[0])), float(window[1])
         else:
             now = self.t_done
-            ws = max(
-                0.0, now - max(every, 3) * 60 - 90
-            )  # each check overlaps the last by 90 s, so nothing falls between
+            ws = max(0.0, now - max(every, 3) * 60 - 90)
         self.last_check = self.t_done
         win = [w for w in self.words if ws <= float(w["s"]) <= now]
         recent = [
@@ -836,7 +798,7 @@ class Session:
                 must=must,
                 game=self._game(),
                 timeout=config.LIVE_AI_TIMEOUT,
-            )  # Auto (0) asks for one
+            )
         except Exception as e:  # noqa: BLE001
             self.job["ai"]["last_error"] = str(e)[-200:]
             self._verdict(verdict, "AI error: " + str(e)[-80:])
@@ -935,9 +897,7 @@ class Session:
     SAID_BEFORE, SAID_AFTER, SAID_GAP = 60, 15, 30
 
     def _triggers(self, new_words: list[dict[str, Any]]) -> None:
-        """Built in: when someone says "clip" ("clip it", "clip that"), the AI looks at that moment as soon as its
-        transcript is ready; people say it right after something worth clipping. Then the creator's own trigger
-        phrases from Setup, which clip straight away with no AI check."""
+        """Detect built-in and creator-configured live clip trigger phrases."""
         for w in new_words or []:
             w_start = float(w["s"])
             w_text = str(w["w"])
@@ -994,7 +954,6 @@ class Session:
                     timeout=config.LIVE_AI_TIMEOUT,
                 )
             except Exception as e:  # noqa: BLE001
-                # Someone asked for this clip by hand. A slow or broken AI costs it its hook, not the clip.
                 self.job["ai"]["last_error"] = str(e)[-200:]
                 c = {
                     "score": 0,
@@ -1013,7 +972,6 @@ class Session:
             )
             if req.get("why"):
                 c["reason"] = req["why"]
-            # Apply aspect_ratio from the request if provided
             if req.get("aspect_ratio"):
                 c["aspectRatio"] = req["aspect_ratio"]
             request_id = str(req.get("request_id") or "")
@@ -1051,9 +1009,7 @@ class Session:
             version=0,
             made_at=time.time(),
         )
-        if self.job["options"].get(
-            "hook_text"
-        ):  # the person's own big text, in place of the AI's
+        if self.job["options"].get("hook_text"):
             c["hook"] = self.job["options"]["hook_text"]
         if self.job["options"].get("description_text"):
             c["description"], c["fixed_description"] = (
@@ -1435,7 +1391,9 @@ class Session:
         )
         jobs.save(self.job)
         if not failed:
-            jobs._auto_submit_campaign_clips(self.job)
+            auto_submit = getattr(jobs, "_auto_submit_campaign_clips", None)
+            if callable(auto_submit):
+                auto_submit(self.job)
         creators.log(
             cid,
             f"Recording finished ({self.end_note.lower()}): {len(self.job['clips'])} clips, "
@@ -1495,7 +1453,11 @@ def _pieces_on_disk(s: Session) -> None:
                     logger.debug(
                         "Non-numeric recovered timestamp in p%02d.csv first row: %r; using default base",
                         i,
-                        rows[0][1] if rows and len(rows[0]) > 1 else rows[0] if rows else None,
+                        rows[0][1]
+                        if rows and len(rows[0]) > 1
+                        else rows[0]
+                        if rows
+                        else None,
                     )
             for row in rows:
                 name, a, b = row[:3]
@@ -1778,3 +1740,12 @@ def start() -> None:
     if paused:
         threading.Thread(target=_resume_recordings, args=(paused,), daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
+
+
+def shutdown() -> None:
+    """Stop all active live recording sessions on app shutdown."""
+    for session in list(SESSIONS.values()):
+        try:
+            session.shutdown()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Ignored exception shutting down live session: %s", exc)

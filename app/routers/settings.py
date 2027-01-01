@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
+import httpx
 from fastapi import (
     APIRouter,
     Body,
@@ -45,6 +46,7 @@ from app import (
     media,
     posting,
     safe,
+    safe_outbound,
     schemas,
     usage,
 )
@@ -963,3 +965,39 @@ def shared_safe_outbound_url(url: str) -> str:
         )
     )
     return clean
+
+
+def fetch_with_hop_validation(
+    client: httpx.Client,
+    url: str,
+    *,
+    method: str = "GET",
+    **kwargs: Any,
+) -> httpx.Response:
+    """Fetch *url* following redirects, validating every hop against private/reserved ranges.
+
+    Unlike `shared_safe_outbound_url`, this follows redirects and checks each
+    destination hostname/port before sending data.
+    """
+    initial = safe_outbound.validate_outbound_url(url)
+
+    hops: list[tuple[str, str]] = [(initial, "initial")]
+
+    def _on_response(response: httpx.Response) -> None:
+        loc = response.headers.get("location")
+        if loc and response.is_redirect:
+            hops.append((loc, str(response.url)))
+
+    with (
+        httpx.Client(
+            transport=client._transport,  # or pass a client configured with event_hooks={"response": [_on_response]}
+            follow_redirects=True,
+            event_hooks={"response": [_on_response]},
+        ) as hook_client
+    ):
+        response = hook_client.request(method, initial, **kwargs)
+
+    for hop_url, location in hops:
+        safe_outbound.validate_outbound_hop(hop_url, location)
+
+    return response

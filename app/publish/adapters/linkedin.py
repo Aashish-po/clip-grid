@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -267,7 +266,7 @@ class LinkedInAdapter(PublishAdapter):
         title: str,
         caption: str,
         mode: str,
-        publish_at: datetime | str | None = None,
+        publish_at: float | None = None,
         board: str | None = None,
         on_progress: Callable[[float], None] | None = None,
         tags: Sequence[str] = (),

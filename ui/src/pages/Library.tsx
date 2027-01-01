@@ -36,6 +36,25 @@ interface LibraryResponse {
   unaddressableCount: number;
 }
 
+type TimelineExportFormat = "otio" | "premiere_xml" | "fcpxml";
+type SubtitleExportFormat = "srt" | "vtt";
+type ExportFormat = TimelineExportFormat | SubtitleExportFormat;
+
+function isSubtitleFormat(
+  format: ExportFormat,
+): format is SubtitleExportFormat {
+  return format === "srt" || format === "vtt";
+}
+
+function triggerDownload(url: string, filename: string): void {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export default function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -161,16 +180,24 @@ export default function LibraryPage() {
     );
   };
 
-  const handleExport = async (
-    item: LibraryClip,
-    format: "otio" | "premiere_xml" | "fcpxml",
-  ) => {
+  const handleExport = async (item: LibraryClip, format: ExportFormat) => {
     const key = clipKey(item.jobId, item.clipId);
     setExportMenuKey(null);
     setActionLoading(`${key}-export`);
     setErrorMsg("");
     setStatusMsg("");
     try {
+      if (isSubtitleFormat(format)) {
+        const safeBase =
+          (item.title || item.clipId).replace(/[^\w.\- ]+/g, "").trim() ||
+          item.clipId;
+        const filename = `${safeBase}.${format}`;
+        const url = `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/subtitle?format=${encodeURIComponent(format)}`;
+        triggerDownload(url, filename);
+        setStatusMsg(`Exported ${filename}.`);
+        return;
+      }
+
       const res = await apiFetch<{
         filename: string;
         url: string;
@@ -187,12 +214,7 @@ export default function LibraryPage() {
           ? `Exported ${res.filename} with ${res.handleS}s handles.`
           : `Exported ${res.filename}.`,
       );
-      const link = document.createElement("a");
-      link.href = res.url;
-      link.download = res.filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      triggerDownload(res.url, res.filename);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Could not export this clip.",
@@ -599,6 +621,8 @@ export default function LibraryPage() {
                                       ["otio", "OTIO timeline"],
                                       ["premiere_xml", "Premiere XML"],
                                       ["fcpxml", "FCPXML"],
+                                      ["srt", "SRT sidecar"],
+                                      ["vtt", "VTT sidecar"],
                                     ] as const
                                   ).map(([fmt, label]) => (
                                     <button

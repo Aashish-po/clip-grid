@@ -146,19 +146,23 @@ def caption_cues(
         g_end = min(float(grp[-1]["e"]) + 0.25, next_start) - cut_start
         if g_end - g_start < 0.02:
             continue
-        word_marks = [
-            {
-                "text": re.sub(r"[.,;:]+$", "", str(w["w"])),
-                "start": max(g_start, float(w["s"]) - cut_start),
-                "end": max(g_start, min(g_end, float(w["e"]) - cut_start)),
-            }
-            for w in grp
-        ]
+        word_marks: list[dict[str, Any]] = []
+        texts: list[str] = []
+        for w in grp:
+            cleaned = re.sub(r"[.,;:]+$", "", str(w["w"]))
+            texts.append(cleaned)
+            word_marks.append(
+                {
+                    "text": cleaned,
+                    "start": max(g_start, float(w["s"]) - cut_start),
+                    "end": max(g_start, min(g_end, float(w["e"]) - cut_start)),
+                }
+            )
         cues.append(
             {
                 "start": g_start,
                 "end": g_end,
-                "text": " ".join(m["text"] for m in word_marks).strip(),
+                "text": " ".join(texts).strip(),
                 "words": word_marks,
             }
         )

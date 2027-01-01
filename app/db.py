@@ -289,6 +289,8 @@ posts = sa.Table(  # posting outbox with exactly-once guarantees
     sa.Column("posted_at", sa.Float),
     sa.Column("created_at", sa.Float, nullable=False),
     sa.Column("updated_at", sa.Float, nullable=False),
+    sa.Column("publish_mode", sa.String(20)),  # persisted publish mode
+    sa.Column("remote_url", sa.String(500)),  # platform-reported URL
     sa.Index("posts_user_state", "user_id", "state"),
     sa.Index("posts_due", "state", "scheduled_at"),
     sa.Index("posts_idempotency", "idempotency_key", unique=True),
@@ -444,6 +446,35 @@ connected_accounts = sa.Table(
 )
 
 
+ingest_connections = sa.Table(
+    "ingest_connections",
+    meta,
+    sa.Column("id", sa.String(40), primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.String(40),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("provider", sa.String(32), nullable=False),
+    sa.Column("external_user_id", sa.String(128), nullable=False),
+    sa.Column("handle", sa.String(120), server_default=""),
+    sa.Column("access_token_enc", sa.Text, server_default=""),
+    sa.Column("refresh_token_enc", sa.Text, server_default=""),
+    sa.Column("scopes", sa.Text, server_default="[]"),
+    sa.Column("status", sa.String(20), nullable=False, server_default="active"),
+    sa.Column("created_at", sa.Float, nullable=False),
+    sa.Column("updated_at", sa.Float, nullable=False),
+    sa.UniqueConstraint(
+        "user_id",
+        "provider",
+        "external_user_id",
+        name="ingest_connections_user_provider_ext",
+    ),
+)
+
+
 api_keys = sa.Table(
     "api_keys",
     meta,
@@ -558,6 +589,20 @@ def init() -> None:
                     "ALTER TABLE posts ADD COLUMN manual BOOLEAN NOT NULL DEFAULT FALSE"
                 )
             )
+
+    #  publish_mode / remote_url columns (additive migration)
+    _insp = sa.inspect(engine)
+    if _insp.has_table("posts"):
+        _pc = {str(c["name"]) for c in _insp.get_columns("posts")}
+        with engine.begin() as conn:
+            if "publish_mode" not in _pc:
+                conn.execute(
+                    sa.text("ALTER TABLE posts ADD COLUMN publish_mode VARCHAR(20)")
+                )
+            if "remote_url" not in _pc:
+                conn.execute(
+                    sa.text("ALTER TABLE posts ADD COLUMN remote_url VARCHAR(500)")
+                )
 
     insp = sa.inspect(engine)
     with engine.begin() as conn:
