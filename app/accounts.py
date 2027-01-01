@@ -21,6 +21,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from . import config, ctx
+from .publish import registry as _publish_registry
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +72,26 @@ IG_UPLOAD = "https://rupload.facebook.com/ig-api-upload/v21.0"
 IG_GRAPH = "https://graph.facebook.com/v27.0"
 TT = "https://open.tiktokapis.com/v2"
 TT_SCOPES = "user.info.basic,video.publish"
-PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}
 MAX_ACCOUNTS_PER_PLATFORM = 5
+
+# Derive PLATFORM_NAMES and APP_FOR from the publish adapter registry.
+_DISPLAY = {
+    "youtube": "YouTube",
+    "instagram": "Instagram",
+    "tiktok": "TikTok",
+    "x": "X",
+    "linkedin": "LinkedIn",
+}
+_APP_MAP = {
+    "youtube": "google",
+    "instagram": "instagram",
+    "tiktok": "tiktok",
+    "x": "x",
+    "linkedin": "linkedin",
+}
+_PUBLISH_ADAPTERS = _publish_registry.all()
+PLATFORM_NAMES = {p: _DISPLAY.get(p, p.title()) for p in _PUBLISH_ADAPTERS}
+APP_FOR = {p: _APP_MAP.get(p, p) for p in _PUBLISH_ADAPTERS}
 
 
 def _dir() -> Path:
@@ -127,8 +146,19 @@ APPS = {
         "CLIPGRID_TIKTOK_CLIENT_KEY",
         "CLIPGRID_TIKTOK_CLIENT_SECRET",
     ),
+    "x": (
+        "Client ID",
+        "Client secret",
+        "CLIPGRID_X_CLIENT_ID",
+        "CLIPGRID_X_CLIENT_SECRET",
+    ),
+    "linkedin": (
+        "Client ID",
+        "Client secret",
+        "CLIPGRID_LINKEDIN_CLIENT_ID",
+        "CLIPGRID_LINKEDIN_CLIENT_SECRET",
+    ),
 }
-APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok"}
 _apps_seen: dict[str, Any] = {"at": None, "data": {}}
 
 

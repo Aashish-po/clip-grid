@@ -1,0 +1,55 @@
+{
+  "scenario": "success_org",
+  "expected_error": null,
+  "expected_remote_id": "urn:li:ugcPost:7999888777666555444",
+  "expected_url": "https://www.linkedin.com/feed/update/urn:li:ugcPost:7999888777666555444",
+  "expected_target_type": "organization",
+  "account": {
+    "id": "li-org-1",
+    "platform": "linkedin",
+    "access_token": "tok_li_org",
+    "target_type": "organization",
+    "organization_id": "987654321",
+    "scopes": ["w_member_social", "w_organization_social"]
+  },
+  "requests": [
+    {
+      "method": "POST",
+      "url": "https://api.linkedin.com/rest/videos?action=initializeUpload",
+      "status_code": 200,
+      "body": {
+        "value": {
+          "video": "urn:li:video:C5605AQF99999",
+          "uploadToken": "ut_org_1",
+          "uploadInstructions": [
+            {
+              "uploadUrl": "https://www.linkedin.com/dms-uploads/sp/org-part0",
+              "firstByte": 0,
+              "lastByte": 99999
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "https://www.linkedin.com/dms-uploads/sp/org-part0",
+      "status_code": 201,
+      "headers": {"ETag": "\"etag-org-0\""},
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "url": "https://api.linkedin.com/rest/videos?action=finalizeUpload",
+      "status_code": 200,
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "url": "https://api.linkedin.com/rest/posts",
+      "status_code": 201,
+      "headers": {"x-restli-id": "urn:li:ugcPost:7999888777666555444"},
+      "body": {}
+    }
+  ]
+}

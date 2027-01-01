@@ -1,0 +1,9 @@
+{
+  "scenario": "rate",
+  "expected_error": "RATE",
+  "status_code": 429,
+  "body": {
+    "serviceErrorCode": 101,
+    "message": "Resource level throttle limit for calls to this resource is reached."
+  }
+}

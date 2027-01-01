@@ -1,0 +1,14 @@
+{
+  "scenario": "scope_missing_org",
+  "expected_error": "SCOPE",
+  "account": {
+    "id": "li-org-missing-scope",
+    "platform": "linkedin",
+    "access_token": "tok_li_member_only",
+    "target_type": "organization",
+    "organization_id": "987654321",
+    "scopes": ["w_member_social"]
+  },
+  "expected_preflight_substring": "w_organization_social",
+  "expected_network_calls": 0
+}
