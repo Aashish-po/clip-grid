@@ -691,12 +691,14 @@ def _run_post(post_id: int) -> None:
         cap = _caption(clip, creator)
 
         platform_name = str(acc.get("platform") or "")
-        raw_adapter = _publish_registry.get(platform_name)
-        adapter = raw_adapter() if isinstance(raw_adapter, type) else raw_adapter
-        if not isinstance(adapter, PublishAdapter):
-            raise TypeError(
+        adapter_entry = _publish_registry.get(platform_name)
+        if adapter_entry is None:
+            raise RuntimeError(
                 f"No publish adapter registered for platform {platform_name!r}."
             )
+        adapter: PublishAdapter = (
+            adapter_entry() if isinstance(adapter_entry, type) else adapter_entry
+        )
 
         publish_result: PublishResult = adapter.publish(
             acc,
@@ -958,5 +960,7 @@ def _run() -> None:
                 )
                 worker.start()
                 active[key] = worker
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception in posting loop: %s", exc)
+            except Exception:
+                logger.exception(
+                    "Could not schedule upload worker for delivery %s", row.id
+                )
