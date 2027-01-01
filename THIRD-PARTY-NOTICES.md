@@ -35,6 +35,12 @@ and must indicate that changes were made.
 Development tools (not shipped): bandit Apache-2.0, mypy MIT, pip-audit Apache-2.0,
 playwright Apache-2.0, pytest MIT, pyyaml MIT, ruff MIT.
 
+Optional NLE interop dependency (`[interop]` extra in `pyproject.toml`):
+
+| Component | Version | Licence | Source | Obligation | Modified |
+| --- | --- | --- | --- | --- | --- |
+| opentimelineio | >=0.17,<0.18 | Apache-2.0 | <https://github.com/AcademySoftwareFoundation/OpenTimelineIO> | NOTICE, attribution | no |
+
 ## JavaScript dependencies (`ui/`)
 
 | Component | Version | Licence | Source | Obligation | Modified |

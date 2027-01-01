@@ -7,6 +7,9 @@ name = "clipgrid"
 version = "1.0.0"
 description = "AI video clipping web application"
 
+[project.optional-dependencies]
+interop = ["opentimelineio>=0.17,<0.18"]
+
 [project.scripts]
 clipgrid = "src.clipgrid.__init__:main"
 

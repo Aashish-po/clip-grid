@@ -42,3 +42,8 @@ Anton, Archivo Black, Poppins (caption fonts)
 Copyright (c) their respective foundries
 License: SIL Open Font License 1.1
 Note: the OFL licence text for each font is bundled in app/fonts/.
+
+OpenTimelineIO (optional `[interop]` NLE export extra)
+Copyright (c) Academy Software Foundation / OpenTimelineIO contributors
+License: Apache-2.0
+URL: <https://github.com/AcademySoftwareFoundation/OpenTimelineIO>
