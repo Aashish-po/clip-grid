@@ -20,7 +20,8 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy import exc
 
-from app.publish.base import PublishAdapter, PublishResult
+from app.publish.base import PublishResult
+
 
 from . import accounts, alerts, creators, ctx, db, jobs
 from .publish import registry as _publish_registry
@@ -696,7 +697,7 @@ def _run_post(post_id: int) -> None:
             raise RuntimeError(
                 f"No publish adapter registered for platform {platform_name!r}."
             )
-        adapter = cast(PublishAdapter, adapter_entry())
+        adapter = adapter_entry()
 
         publish_result: PublishResult = adapter.publish(
             acc,
