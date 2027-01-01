@@ -1,0 +1,96 @@
+"""Media manifest and cut-window SRT helper for NLE export bundles .
+
+Every export writes ``media_manifest.json`` beside the exported timeline so a
+missing original media file is detected immediately rather than silently showing
+"media offline" in Premiere or Resolve.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from app.interop import otio_doc
+
+
+def sha256_file(path: Path) -> str:
+    """Compute SHA-256 hex digest of *path* in bounded memory."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _rel_or_abs(path: Path, export_dir: Path) -> str:
+    try:
+        return Path(os.path.relpath(path.resolve(), export_dir.resolve())).as_posix()
+    except (OSError, ValueError):
+        return str(path)
+
+
+def manifest_item(path: Path | str, *, export_dir: Path, kind: str) -> dict[str, Any]:
+    """Build one manifest item entry for ``media_manifest.json``."""
+    p = Path(path)
+    exists = p.is_file()
+    return {
+        "path": str(p.resolve()) if p.exists() else str(p),
+        "relative_path": _rel_or_abs(p, export_dir),
+        "size": p.stat().st_size if exists else 0,
+        "sha256": sha256_file(p) if exists else "",
+        "kind": kind,
+    }
+
+
+def write_manifest(
+    export_dir: Path,
+    *,
+    timeline_digest: str,
+    items: Sequence[dict[str, Any]],
+    filename: str = "media_manifest.json",
+) -> Path:
+    """Write ``media_manifest.json`` atomically inside *export_dir*."""
+    export_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "exported_at": datetime.now(UTC).isoformat(),
+        "timeline_digest": str(timeline_digest),
+        "items": list(items),
+    }
+    dest = export_dir / filename
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(dest)
+    return dest
+
+
+def _srt_ts(seconds: float) -> str:
+    ms_total = max(0, round(float(seconds) * 1000.0))
+    h, rem = divmod(ms_total, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def cut_window_srt(
+    words: Sequence[Mapping[str, Any]],
+    cut_start: float,
+    cut_end: float,
+    *,
+    per: int = 3,
+) -> str:
+    """Render cut-window SRT cues using the exact ``otio_doc.caption_cues`` timings.
+
+    Handles are media-only; SRT timings are never shifted by handle padding.
+    """
+    cues = otio_doc.caption_cues(words, cut_start, cut_end, per=per)
+    blocks: list[str] = []
+    for idx, cue in enumerate(cues, start=1):
+        blocks.append(
+            f"{idx}\n{_srt_ts(cue['start'])} --> {_srt_ts(cue['end'])}\n{cue['text']}\n"
+        )
+    return "\n".join(blocks)
