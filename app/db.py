@@ -608,6 +608,29 @@ def init() -> None:
     with engine.begin() as conn:
         if insp.has_table("users"):
             ucols = {str(c["name"]) for c in insp.get_columns("users")}
+            if "role" not in ucols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'user'"
+                    )
+                )
+            if "created" not in ucols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE users ADD COLUMN created FLOAT NOT NULL DEFAULT 0"
+                    )
+                )
+            if "verified" not in ucols:
+                conn.execute(
+                    sa.text(
+                        "ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 0"
+                    )
+                )
+            if "pw_hash" not in ucols:
+                conn.execute(
+                    sa.text("ALTER TABLE users ADD COLUMN pw_hash VARCHAR(300)")
+                )
+
             if "github_sub" not in ucols:
                 conn.execute(
                     sa.text("ALTER TABLE users ADD COLUMN github_sub VARCHAR(64)")

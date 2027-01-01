@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 
 class Platform(str, Enum):
@@ -64,14 +64,17 @@ class PublishResult(dict[str, Any]):
         super().__init__(data)
 
 
-_DEFAULT_CAPABILITIES: dict[str, Any] = {
-    # copy your existing default capability keys/values here
-}
-
-
 class Capabilities(dict[str, Any]):
+    """What a target supports. Preflight and the pipeline key off these."""
+
+    DEFAULT_CAPABILITIES: ClassVar[dict[str, Any]] = {
+        "api": True,
+        "publish": True,
+    }
+
     def __init__(self, **overrides: Any) -> None:
-        super().__init__({**_DEFAULT_CAPABILITIES, **overrides})
+        data: dict[str, Any] = {**self.DEFAULT_CAPABILITIES, **overrides}
+        super().__init__(data)
 
 
 class PublishError(Exception):
