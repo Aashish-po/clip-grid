@@ -47,6 +47,7 @@ export default function LibraryPage() {
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<LibraryClip[] | null>(null);
   const [previewClip, setPreviewClip] = useState<LibraryClip | null>(null);
+  const [exportMenuKey, setExportMenuKey] = useState<string | null>(null);
   const filters: FilterState = readFilters(searchParams);
   const {
     data: pollData,
@@ -158,6 +159,47 @@ export default function LibraryPage() {
     setSelectedIds((prev) =>
       prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key],
     );
+  };
+
+  const handleExport = async (
+    item: LibraryClip,
+    format: "otio" | "premiere_xml" | "fcpxml",
+  ) => {
+    const key = clipKey(item.jobId, item.clipId);
+    setExportMenuKey(null);
+    setActionLoading(`${key}-export`);
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      const res = await apiFetch<{
+        filename: string;
+        url: string;
+        handleS?: number;
+      }>(
+        `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/export`,
+        {
+          method: "POST",
+          body: JSON.stringify({ format }),
+        },
+      );
+      setStatusMsg(
+        res.handleS && res.handleS > 0
+          ? `Exported ${res.filename} with ${res.handleS}s handles.`
+          : `Exported ${res.filename}.`,
+      );
+      const link = document.createElement("a");
+      link.href = res.url;
+      link.download = res.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not export this clip.",
+      );
+    } finally {
+      setActionLoading(null);
+    }
   };
 
   const handleAction = async (
@@ -532,6 +574,48 @@ export default function LibraryPage() {
                             >
                               →
                             </button>
+                            <div className="relative">
+                              <button
+                                type="button"
+                                aria-label={`Export ${item.title || "clip"}`}
+                                aria-expanded={exportMenuKey === key}
+                                disabled={actionLoading === `${key}-export`}
+                                onClick={() =>
+                                  setExportMenuKey((cur) =>
+                                    cur === key ? null : key,
+                                  )
+                                }
+                                className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                              >
+                                Export
+                              </button>
+                              {exportMenuKey === key && (
+                                <div
+                                  role="menu"
+                                  className="absolute bottom-full left-0 mb-1 min-w-36 rounded-md border border-line bg-surface-2 py-1 z-20"
+                                >
+                                  {(
+                                    [
+                                      ["otio", "OTIO timeline"],
+                                      ["premiere_xml", "Premiere XML"],
+                                      ["fcpxml", "FCPXML"],
+                                    ] as const
+                                  ).map(([fmt, label]) => (
+                                    <button
+                                      key={fmt}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() =>
+                                        void handleExport(item, fmt)
+                                      }
+                                      className="block w-full px-3 py-1.5 text-left text-xs text-fg hover:bg-surface-1 transition-colors"
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </ClipMediaPreview>
 

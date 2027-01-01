@@ -113,6 +113,7 @@ from .routers import creators as creators_router
 from .routers import dashboard as dashboard_router
 from .routers import discover as discover_router
 from .routers import inbox as inbox_router
+from .routers import interop as interop_router
 from .routers import landing as landing_router
 from .routers import legal as legal_router
 from .routers import library, scheduler
@@ -1022,6 +1023,7 @@ fastapi_app.include_router(library.router)
 fastapi_app.include_router(scheduler.router)
 fastapi_app.include_router(dashboard_router.router)
 fastapi_app.include_router(inbox_router.router)
+fastapi_app.include_router(interop_router.router)
 fastapi_app.include_router(studio_router.router)
 fastapi_app.include_router(discover_router.router)
 fastapi_app.include_router(campaigns_router.router)
