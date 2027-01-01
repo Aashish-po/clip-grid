@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -100,13 +101,51 @@ def test_x_recorded_success_fixture(tmp_path: Path) -> None:
     fx = _load_fixture("x", "success")
     seq = iter(fx["requests"])
     seen: list[tuple[str, str]] = []
+    _, media = _make_clip(tmp_path)
+    media_bytes = media.read_bytes()
+    media_id = fx["requests"][0]["body"]["media_id_string"]
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append((request.method, str(request.url)))
         step = next(seq)
+        seen.append((request.method, str(request.url)))
+        assert request.method == step["method"]
+        assert str(request.url) == step["url"]
+
+        command = step.get("command", "TWEET")
+        if command == "APPEND":
+            assert request.headers["content-type"].startswith("multipart/form-data;")
+            assert b'name="command"' in request.content
+            assert b"APPEND" in request.content
+            assert b'name="media_id"' in request.content
+            assert media_id.encode() in request.content
+            assert b'name="segment_index"' in request.content
+            assert b'name="segment_index"\r\n\r\n0\r\n' in request.content
+            assert media_bytes in request.content
+        else:
+            form = {
+                key: values[0]
+                for key, values in parse_qs(request.content.decode("utf-8")).items()
+            }
+            if command == "INIT":
+                assert form == {
+                    "command": "INIT",
+                    "total_bytes": str(len(media_bytes)),
+                    "media_type": "video/mp4",
+                    "media_category": "tweet_video",
+                }
+            elif command == "FINALIZE":
+                assert form == {
+                    "command": "FINALIZE",
+                    "media_id": media_id,
+                }
+            else:
+                assert command == "TWEET"
+                assert json.loads(request.content.decode("utf-8")) == {
+                    "text": "Clip caption",
+                    "media": {"media_ids": [media_id]},
+                }
         return httpx.Response(step["status_code"], json=step["body"])
 
-    _, media = _make_clip(tmp_path)
     client = httpx.Client(transport=httpx.MockTransport(handler))
     adapter = XAdapter(client=client)
     res = adapter.publish(
@@ -120,6 +159,7 @@ def test_x_recorded_success_fixture(tmp_path: Path) -> None:
     assert res["url"] == fx["expected_url"]
     assert res["mode"] == fx["expected_mode"]
     assert len(seen) == 4
+    assert next(seq, None) is None
 
 
 @pytest.mark.parametrize("name", ["auth", "scope", "rate", "media", "review"])
@@ -390,19 +430,81 @@ def test_linkedin_recorded_success_fixtures(tmp_path: Path, name: str) -> None:
     fx = _load_fixture("linkedin", name)
     seq = iter(fx["requests"])
     authors: list[str] = []
+    _, media = _make_clip(tmp_path)
+    media_bytes = media.read_bytes()
+    instructions = fx["requests"][0]["body"]["value"]["uploadInstructions"]
+    uploaded_parts = [
+        (step["headers"]["ETag"] or "").strip('"')
+        for step in fx["requests"]
+        if step["method"] == "PUT"
+    ]
+    author = (
+        f"urn:li:person:{fx['account']['member_id']}"
+        if fx["expected_target_type"] == "member"
+        else f"urn:li:organization:{fx['account']['organization_id']}"
+    )
+    upload_index = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal upload_index
+        step = next(seq)
+        assert request.method == step["method"]
+        assert str(request.url) == step["url"]
+
         if request.url.path.endswith("/posts"):
             body = json.loads(request.content.decode("utf-8"))
+            assert body == {
+                "author": author,
+                "commentary": "Clip commentary",
+                "visibility": "PUBLIC",
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "content": {
+                    "media": {
+                        "id": fx["requests"][0]["body"]["value"]["video"],
+                        "title": "Clip title",
+                    }
+                },
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+            }
             authors.append(body["author"])
-        step = next(seq)
+        elif request.method == "PUT":
+            instruction = instructions[upload_index]
+            upload_index += 1
+            first, last = instruction["firstByte"], instruction["lastByte"]
+            assert request.headers["content-type"] == "application/octet-stream"
+            assert request.content == media_bytes[first : last + 1]
+        elif step["url"].endswith("initializeUpload"):
+            assert json.loads(request.content.decode("utf-8")) == {
+                "initializeUploadRequest": {
+                    "owner": author,
+                    "fileSizeBytes": len(media_bytes),
+                    "uploadCaptions": False,
+                    "uploadThumbnail": False,
+                }
+            }
+        elif step["url"].endswith("finalizeUpload"):
+            assert json.loads(request.content.decode("utf-8")) == {
+                "finalizeUploadRequest": {
+                    "video": fx["requests"][0]["body"]["value"]["video"],
+                    "uploadToken": fx["requests"][0]["body"]["value"]["uploadToken"],
+                    "uploadedPartIds": uploaded_parts,
+                }
+            }
+        else:
+            raise AssertionError(
+                f"Unexpected LinkedIn request: {request.method} {request.url}"
+            )
         return httpx.Response(
             step["status_code"],
             headers=step.get("headers") or {},
             json=step["body"],
         )
 
-    _, media = _make_clip(tmp_path)
     adapter = LinkedInAdapter(
         client=httpx.Client(transport=httpx.MockTransport(handler))
     )
@@ -416,6 +518,8 @@ def test_linkedin_recorded_success_fixtures(tmp_path: Path, name: str) -> None:
     assert res["remote_id"] == fx["expected_remote_id"]
     assert res["url"] == fx["expected_url"]
     assert res["target_type"] == fx["expected_target_type"]
+    assert upload_index == len(instructions)
+    assert next(seq, None) is None
     expected_prefix = (
         "urn:li:person:"
         if fx["expected_target_type"] == "member"

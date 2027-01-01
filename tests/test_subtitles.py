@@ -1,17 +1,14 @@
-"""Subtitle sidecar contract: SRT/VTT windows match the burned-in caption grouping.
-
-Compares cue windows produced by the shared grouping rule against the
-word-clamping/grouping logic inside ``app.render.build_ass``.
-"""
+"""Subtitle sidecar cue windows match the serialized ASS caption timings."""
 
 from __future__ import annotations
 
 import re
 import sys
 from typing import TypedDict
+from unittest.mock import patch
 
+from app import render
 from app.interop.subtitles import build_cues, render_srt, render_vtt
-from app.render import CAPTION_LEAD, _clean, _groups
 
 
 class WordEntry(TypedDict):
@@ -22,53 +19,16 @@ class WordEntry(TypedDict):
 
 def make_words() -> list[WordEntry]:
     return [
-        {"w": "Hello", "s": 0.0, "e": 0.4},
-        {"w": "world", "s": 0.5, "e": 0.9},
-        {"w": "this", "s": 1.0, "e": 1.3},
-        {"w": "is", "s": 1.4, "e": 1.6},
-        {"w": "a", "s": 1.7, "e": 1.9},
-        {"w": "test.", "s": 2.0, "e": 2.4},
-        {"w": "Long", "s": 2.6, "e": 3.0},
-        {"w": "gap", "s": 3.1, "e": 3.4},
-        {"w": "before", "s": 3.5, "e": 3.8},
-        {"w": "next?", "s": 3.9, "e": 4.2},
+        {"w": "outside", "s": 2.2, "e": 2.3},
+        {"w": "Hello", "s": 2.51, "e": 2.73},
+        {"w": "there", "s": 2.79, "e": 3.03},
+        {"w": "world!", "s": 3.09, "e": 3.31},
+        {"w": "Next", "s": 4.1, "e": 4.32},
+        {"w": "one?", "s": 4.39, "e": 4.61},
+        {"w": "Final", "s": 5.35, "e": 5.58},
+        {"w": "words", "s": 5.66, "e": 5.89},
+        {"w": "done.", "s": 5.97, "e": 6.2},
     ]
-
-
-def _ass_cue_windows(
-    words: list[WordEntry], start: float, end: float, per: int
-) -> list[tuple[float, float]]:
-    """Replicate build_ass's group extraction: shift, filter, clamp, group."""
-    inside: list[WordEntry] = [
-        {
-            "w": w["w"],
-            "s": float(w["s"]) - CAPTION_LEAD,
-            "e": float(w["e"]) - CAPTION_LEAD,
-        }
-        for w in words
-    ]
-    filtered: list[WordEntry] = [
-        {
-            "w": _clean(w["w"]),
-            "s": float(w["s"]),
-            "e": float(w["e"]),
-        }
-        for w in inside
-        if float(w["s"]) >= start - 0.05 and float(w["s"]) < end
-    ]
-    ordered = sorted((w for w in filtered if w["w"]), key=lambda w: float(w["s"]))
-    for i, w in enumerate(ordered[:-1]):
-        w["e"] = max(float(w["s"]), min(float(w["e"]), float(ordered[i + 1]["s"])))
-    groups = _groups(ordered, per)
-    out: list[tuple[float, float]] = []
-    for gi, g in enumerate(groups):
-        g_start = max(0.0, float(g[0]["s"]) - start)
-        next_start = float(groups[gi + 1][0]["s"]) if gi + 1 < len(groups) else end
-        g_end = min(float(g[-1]["e"]) + 0.25, next_start) - start
-        if g_end - g_start < 0.02:
-            continue
-        out.append((round(g_start, 3), round(g_end, 3)))
-    return out
 
 
 def _parse_cues(text: str, sep: str) -> list[tuple[float, float]]:
@@ -85,10 +45,52 @@ def _parse_cues(text: str, sep: str) -> list[tuple[float, float]]:
     return out
 
 
+def _parse_ass_cue_windows(text: str) -> list[tuple[float, float]]:
+    pattern = re.compile(
+        r"Dialogue: [12],(\d+:\d{2}:\d{2}\.\d{2}),"
+        r"(\d+:\d{2}:\d{2}\.\d{2}),Cap,"
+    )
+    intervals = [
+        tuple(_ass_seconds(value) for value in match) for match in pattern.findall(text)
+    ]
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _ass_seconds(value: str) -> float:
+    hours, minutes, seconds = value.split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
 def test_subtitle_cue_windows_match_burned_in() -> None:
+    class StubFont:
+        @staticmethod
+        def width(text: str, size: float) -> float:
+            return len(text) * size * 0.5
+
+        @staticmethod
+        def cap_shift(_size: float) -> float:
+            return 0.0
+
     words = make_words()
-    start, end, per = 0.0, 6.0, 3
-    expected = _ass_cue_windows(words, start, end, per)
+    start, end, per = 2.37, 7.125, 3
+    with patch.object(render._Font, "get", staticmethod(lambda _name: StubFont())):
+        ass = render.build_ass(
+            words,
+            start,
+            end,
+            hook="",
+            style_name={"per": per},
+            highlight=(),
+            hook_y=0.0,
+            cap_y=500.0,
+        )
+    expected = _parse_ass_cue_windows(ass)
     cues = build_cues(words, start, end, per)
     srt = render_srt(cues)
     vtt = render_vtt(cues)
@@ -96,14 +98,13 @@ def test_subtitle_cue_windows_match_burned_in() -> None:
     vtt_windows = _parse_cues(vtt, ".")
 
     assert expected, "expected at least one cue window"
-    assert srt_windows == expected, f"SRT mismatch: {srt_windows} vs {expected}"
-    assert vtt_windows == expected, f"VTT mismatch: {vtt_windows} vs {expected}"
+    assert [tuple(round(t, 2) for t in window) for window in srt_windows] == expected
+    assert [tuple(round(t, 2) for t in window) for window in vtt_windows] == expected
     assert vtt.startswith("WEBVTT\n\n")
 
-    # t=0, gap greater than 0.45s, and terminal punctuation produce distinct groups.
     assert len(expected) >= 3, f"expected multiple groups, got {expected}"
     print(
-        f"PASS: {len(expected)} SRT/VTT cue windows match burned-in caption grouping bit-for-bit"
+        f"PASS: {len(expected)} SRT/VTT cue windows match ASS timing at centisecond precision"
     )
 
 
