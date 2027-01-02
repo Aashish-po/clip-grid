@@ -250,7 +250,7 @@ class LinkedInAdapter(PublishAdapter):
                 if int(size_bytes) > int(max_bytes):
                     reasons.append("clip exceeds LinkedIn maximum file size")
             except (TypeError, ValueError):
-                pass
+                reasons.append("invalid clip size metadata")
         if acc is not None:
             try:
                 _urn, target_type = resolve_author_urn(acc)
