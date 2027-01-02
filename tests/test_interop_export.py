@@ -233,6 +233,7 @@ def test_export_premiere_xml_and_fcpxml_adapters(
 def test_export_route_extended_render_manifest_and_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pytest.importorskip("opentimelineio")
     app = FastAPI()
     app.include_router(interop_router.router)
     client = TestClient(app)
