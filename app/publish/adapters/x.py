@@ -178,7 +178,11 @@ class XAdapter(PublishAdapter):
                 if int(size_bytes) > int(max_bytes):
                     reasons.append("clip exceeds X maximum file size")
             except (TypeError, ValueError):
-                pass
+                logger.debug(
+                    "Skipping X size limit preflight check due to invalid values: size_bytes=%r, max_bytes=%r",
+                    size_bytes,
+                    max_bytes,
+                )
         if acc is not None and self.requires_reauth(acc):
             reasons.append("X account needs reconnection")
         return reasons
