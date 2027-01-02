@@ -88,6 +88,7 @@ _APP_MAP = {
     "tiktok": "tiktok",
     "x": "x",
     "linkedin": "linkedin",
+    "facebook": "facebook",
 }
 _PUBLISH_ADAPTERS = _publish_registry.all()
 PLATFORM_NAMES = {p: _DISPLAY.get(p, p.title()) for p in _PUBLISH_ADAPTERS}

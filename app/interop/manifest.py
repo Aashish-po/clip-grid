@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from app.interop import otio_doc
+from app.interop.path_guard import resolve_within
 
 
 def sha256_file(path: Path) -> str:
@@ -34,12 +35,19 @@ def _rel_or_abs(path: Path, export_dir: Path) -> str:
         return str(path)
 
 
-def manifest_item(path: Path | str, *, export_dir: Path, kind: str) -> dict[str, Any]:
-    """Build one manifest item entry for ``media_manifest.json``."""
+def manifest_item(
+    path: Path | str, *, export_dir: Path, kind: str, allowed_root: Path | None = None
+) -> dict[str, Any]:
+    """Build one manifest item entry for ``media_manifest.json``.
+
+    If *allowed_root* is given, resolve *path* inside it before inspecting.
+    """
     p = Path(path)
+    if allowed_root is not None:
+        p = resolve_within(allowed_root, p)
     exists = p.is_file()
     return {
-        "path": str(p.resolve()) if p.exists() else str(p),
+        "path": str(p) if p.exists() else str(p),  # noqa: RUF034
         "relative_path": _rel_or_abs(p, export_dir),
         "size": p.stat().st_size if exists else 0,
         "sha256": sha256_file(p) if exists else "",
@@ -53,6 +61,7 @@ def write_manifest(
     timeline_digest: str,
     items: Sequence[dict[str, Any]],
     filename: str = "media_manifest.json",
+    allowed_root: Path | None = None,
 ) -> Path:
     """Write ``media_manifest.json`` atomically inside *export_dir*."""
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +71,8 @@ def write_manifest(
         "items": list(items),
     }
     dest = export_dir / filename
+    if allowed_root is not None:
+        dest = resolve_within(allowed_root, dest)
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp.replace(dest)

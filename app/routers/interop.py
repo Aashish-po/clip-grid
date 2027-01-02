@@ -23,6 +23,7 @@ from app import config, ctx
 from app.api_contracts import _clip_or_404, _job_or_404
 from app.edit import service as edit_service
 from app.interop import fcpxml, handles, manifest, otio_doc, premiere_xml
+from app.interop.path_guard import resolve_within, validate_id
 
 router = APIRouter(tags=["interop"])
 
@@ -85,10 +86,18 @@ def _resolve_media_item(
             ext_path = Path(ext_info["path"])
             return (
                 ext_path,
-                otio_doc.relative_media_url(ext_path, export_dir),
+                otio_doc.relative_media_url(
+                    ext_path, export_dir, allowed_root=config.DATA_DIR
+                ),
                 "extended",
             )
-        return src_path, otio_doc.relative_media_url(src_path, export_dir), "source"
+        return (
+            src_path,
+            otio_doc.relative_media_url(
+                src_path, export_dir, allowed_root=config.DATA_DIR
+            ),
+            "source",
+        )
 
     clip_file = clip.get("file")
     if clip_file and job.get("dir"):
@@ -96,7 +105,9 @@ def _resolve_media_item(
         if candidate.is_file():
             return (
                 candidate,
-                otio_doc.relative_media_url(candidate, export_dir),
+                otio_doc.relative_media_url(
+                    candidate, export_dir, allowed_root=config.DATA_DIR
+                ),
                 "source",
             )
     return None, "", "source"
@@ -109,6 +120,8 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
         raise HTTPException(404, f"Export format {fmt} is disabled.")
 
     job = _job_or_404(jid)
+    validate_id(jid, "jid")
+    validate_id(cid, "cid")
     clip = _clip_or_404(job, cid)
     if clip.get("status") not in ("done", None):
         raise HTTPException(409, "Clip is not finished yet.")
@@ -120,7 +133,8 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
     )
     max_s = float(getattr(config, "PUBLISH_HANDLE_MAX_S", 120))
     timeline = edit_service.timeline_for(job, clip)
-    export_dir = handles.exports_dir(str(job["dir"]), cid)
+    job_dir = resolve_within(config.DATA_DIR, str(job["dir"]))
+    export_dir = handles.exports_dir(str(job_dir), cid).resolve()
     export_dir.mkdir(parents=True, exist_ok=True)
 
     media_path, media_url, media_kind = _resolve_media_item(
@@ -155,14 +169,22 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
         with tempfile.TemporaryDirectory(prefix="exp_", dir=str(tmp_root)) as tmp:
             staged = Path(tmp) / out_filename
             if fmt == "otio":
-                otio_doc.write_otio(doc, staged)
+                otio_doc.write_otio(doc, staged, allowed_root=tmp_root)
             elif fmt == "premiere_xml":
                 premiere_xml.export_premiere_xml(
-                    doc, staged, media_url=media_url, handles=spec_handles
+                    doc,
+                    staged,
+                    media_url=media_url,
+                    handles=spec_handles,
+                    allowed_root=tmp_root,
                 )
             else:
                 fcpxml.export_fcpxml(
-                    doc, staged, media_url=media_url, handles=spec_handles
+                    doc,
+                    staged,
+                    media_url=media_url,
+                    handles=spec_handles,
+                    allowed_root=tmp_root,
                 )
             dest = export_dir / out_filename
             shutil.move(str(staged), str(dest))
@@ -176,7 +198,12 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
     manifest_items: list[dict[str, Any]] = []
     if media_path is not None:
         manifest_items.append(
-            manifest.manifest_item(media_path, export_dir=export_dir, kind=media_kind)
+            manifest.manifest_item(
+                media_path,
+                export_dir=export_dir,
+                kind=media_kind,
+                allowed_root=config.DATA_DIR,
+            )
         )
 
     srt_filename: str | None = None
@@ -192,11 +219,14 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
             )
             if srt_text:
                 srt_filename = f"{cid}.srt"
-                srt_path = export_dir / srt_filename
+                srt_path = resolve_within(export_dir, srt_filename)
                 srt_path.write_text(srt_text, encoding="utf-8")
                 manifest_items.append(
                     manifest.manifest_item(
-                        srt_path, export_dir=export_dir, kind="sidecar"
+                        srt_path,
+                        export_dir=export_dir,
+                        kind="sidecar",
+                        allowed_root=export_dir,
                     )
                 )
 
@@ -204,6 +234,7 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
         export_dir,
         timeline_digest=timeline.digest(),
         items=manifest_items,
+        allowed_root=config.DATA_DIR,
     )
     ctx.bump()
 
@@ -229,8 +260,10 @@ def download_clip_export(jid: str, cid: str, filename: str) -> FileResponse:
     if not _SAFE_EXPORT_NAME_RE.fullmatch(safe_name) or safe_name in (".", ".."):
         raise HTTPException(400, "Invalid filename")
     job = _job_or_404(jid)
-    _clip_or_404(job, cid)
-    export_dir = handles.exports_dir(str(job["dir"]), cid).resolve()
+    validate_id(jid, "jid")
+    validate_id(cid, "cid")
+    job_dir = resolve_within(config.DATA_DIR, str(job["dir"]))
+    export_dir = handles.exports_dir(str(job_dir), cid).resolve()
     target = (export_dir / safe_name).resolve()
     if not target.is_relative_to(export_dir) or not target.is_file():
         raise HTTPException(404, "Export file not found")

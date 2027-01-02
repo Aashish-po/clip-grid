@@ -51,8 +51,9 @@ class DriveSource:
 
     def _api_urls(self, file_id: str) -> tuple[str, str]:
         """Return (metadata_url, download_url) for the Drive file."""
-        meta = f"https://www.googleapis.com/drive/v3/files/{file_id}?fields=name,duration,size,videoMediaMetadata"
-        dl = f"https://www.googleapis.com/upload/drive/v3/files/{file_id}?alt=media"
+        meta = f"https://www.googleapis.com/drive/v3/files/{file_id}?fields=name,size,videoMediaMetadata"
+        # Drive v3 download URL (no /upload prefix).
+        dl = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
         return meta, dl
 
     def probe(self, ref: SourceRef) -> SourceProbe:

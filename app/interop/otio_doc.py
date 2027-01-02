@@ -19,10 +19,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from app import render
+from app import config, render
 from app.edit import service as edit_service
 from app.edit.timeline import Timeline
 from app.interop import handles
+from app.interop.path_guard import resolve_within
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ class OtioUnavailableError(RuntimeError):
 def require_otio() -> Any:
     """Import and return ``opentimelineio``, or raise ``OtioUnavailableError``."""
     try:
-        import opentimelineio as otio  # type: ignore[import-not-found]
+        import opentimelineio as otio  # type: ignore[import-untyped]
     except ImportError as exc:
         raise OtioUnavailableError(
             "OpenTimelineIO is not installed. Install opentimelineio>=0.17,<0.18 "
@@ -84,7 +85,9 @@ def to_frames(seconds: float, rate: float) -> int:
     return round(float(seconds) * float(rate))
 
 
-def relative_media_url(target: Path | str, export_dir: Path | None) -> str:
+def relative_media_url(
+    target: Path | str, export_dir: Path | None, allowed_root: Path | None = None
+) -> str:
     """Prefer a relative POSIX path when *target* and *export_dir* share a root."""
     if not target:
         return ""
@@ -94,12 +97,26 @@ def relative_media_url(target: Path | str, export_dir: Path | None) -> str:
     if export_dir is None:
         return raw
     try:
-        t_path = Path(raw).resolve()
+        if allowed_root is not None:
+            t_path = resolve_within(allowed_root, Path(raw))
+        else:
+            t_path = Path(raw).resolve()
         e_path = Path(export_dir).resolve()
-        rel = os.path.relpath(t_path, e_path)
-        return Path(rel).as_posix()
+        # Path traversal guard: resolved target must stay within export_dir
+        if not _is_within(t_path, e_path):
+            return raw
+        return os.path.relpath(t_path, e_path).replace(os.sep, "/")
     except (OSError, ValueError):
         return raw
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    """Return True if *path* resolves inside *parent*."""
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
 
 def _caption_per(style_id: str) -> int:
@@ -203,14 +220,16 @@ def _resolve_media_url(
     export_dir: Path | None,
 ) -> str:
     if media_url is not None:
-        return relative_media_url(media_url, export_dir)
+        return relative_media_url(media_url, export_dir, allowed_root=config.DATA_DIR)
     if job.get("source_path"):
-        return relative_media_url(str(job["source_path"]), export_dir)
+        return relative_media_url(
+            str(job["source_path"]), export_dir, allowed_root=config.DATA_DIR
+        )
     meta_file = timeline.meta.get("file") or clip.get("file")
     if meta_file and job.get("dir"):
         job_dir = job.get("dir", "")
         candidate = Path(str(job_dir)) / "clips" / str(meta_file)
-        return relative_media_url(candidate, export_dir)
+        return relative_media_url(candidate, export_dir, allowed_root=config.DATA_DIR)
     return str(meta_file or "")
 
 
@@ -623,10 +642,14 @@ def build(
     return doc
 
 
-def write_otio(doc: Any, out_path: Path | str) -> Path:
+def write_otio(
+    doc: Any, out_path: Path | str, allowed_root: Path | None = None
+) -> Path:
     """Serialize *doc* using OTIO's ``otio_json`` adapter."""
     otio = require_otio()
     dest = Path(out_path)
+    if allowed_root is not None:
+        dest = resolve_within(allowed_root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     otio.adapters.write_to_file(doc, str(dest), adapter_name="otio_json")
     return dest

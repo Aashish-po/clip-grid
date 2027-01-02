@@ -1,4 +1,4 @@
-"""Riverside.fm ingestion source ."""
+"""Riverside.fm ingestion source."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class RiversideSource:
     def _meta(self, ref: SourceRef) -> dict[str, Any]:
         token = resolve_access_token(ref)
         rec_id = self._recording_id(ref)
-        url = f"https://api.riverside.fm/v1/recordings/{rec_id}"
+        url = f"https://platform.riverside.com/api/v3/recordings/{rec_id}"
         headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(timeout=30.0) as client:
             resp = safe_get(client, url, headers=headers)
@@ -53,15 +53,46 @@ class RiversideSource:
             data: Any = resp.json()
         return data if isinstance(data, dict) else {}
 
+    def _download_url(self, data: dict[str, Any]) -> str:
+        # v3 response: tracks[].files[] with url + type
+        tracks = data.get("tracks")
+        if isinstance(tracks, list):
+            for track in tracks:
+                if not isinstance(track, dict):
+                    continue
+                files = track.get("files")
+                if not isinstance(files, list):
+                    continue
+                for file_ in files:
+                    if not isinstance(file_, dict):
+                        continue
+                    url = str(file_.get("url") or "")
+                    if not url:
+                        continue
+                    file_type = str(file_.get("type") or "").lower()
+                    # Prefer video files
+                    if file_type == "video":
+                        return url
+            for track in tracks:
+                if not isinstance(track, dict):
+                    continue
+                files = track.get("files")
+                if isinstance(files, list):
+                    for file_ in files:
+                        if isinstance(file_, dict) and file_.get("url"):
+                            return str(file_["url"])
+        raise ValueError("Riverside returned no download link.")
+
     def probe(self, ref: SourceRef) -> SourceProbe:
         data = self._meta(ref)
+        duration = float(data.get("duration") or 0.0)
         return SourceProbe(
-            duration_s=float(data.get("duration") or 0.0),
+            duration_s=duration,
             width=int(data.get("width") or 0),
             height=int(data.get("height") or 0),
             fps=None,
             has_audio=True,
-            size_bytes=int(data.get("size") or 0),
+            size_bytes=0,
             title=str(data.get("name") or ""),
             thumbnail_url=str(data.get("thumbnail_url") or ""),
         )
@@ -69,9 +100,7 @@ class RiversideSource:
     def fetch(self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720) -> Path:
         token = resolve_access_token(ref)
         data = self._meta(ref)
-        download_url = str(data.get("download_url") or "")
-        if not download_url:
-            raise ValueError("Riverside returned no download link.")
+        download_url = self._download_url(data)
         dest = short_dest(dest_dir, "source.mp4")
         return stream_download(
             download_url, dest, headers={"Authorization": f"Bearer {token}"}

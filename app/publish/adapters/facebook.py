@@ -56,12 +56,41 @@ def _error_text(resp: httpx.Response) -> str:
     return (resp.text or "").strip()[:300]
 
 
+def _graph_error_code(data: dict[str, Any]) -> int | None:
+    """Extract the Graph API numeric error code from a response body, if present."""
+    err = data.get("error") if isinstance(data, dict) else None
+    if isinstance(err, dict):
+        code = err.get("code")
+        if isinstance(code, int):
+            return code
+    return None
+
+
 def _raise_for_response(resp: httpx.Response, context: str) -> None:
     code = resp.status_code
     if 200 <= code < 300:
         return
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    graph_code = _graph_error_code(body) if isinstance(body, dict) else None
     msg = _error_text(resp) or f"HTTP {code}"
     low = msg.lower()
+    # Graph error code takes precedence for recovery routing.
+    if graph_code == 190:
+        raise PublishError(
+            f"Facebook auth failed ({context}): invalid OAuth token; reconnect the account.",
+            code="AUTH",
+        )
+    if graph_code in (4, 17, 368, 190):
+        if graph_code in (4, 17):
+            raise PublishError(
+                f"Facebook rate limit reached ({context}): {msg}", code="RATE"
+            )
+        raise PublishError(
+            f"Facebook permission denied ({context}): {msg}", code="SCOPE"
+        )
     if code == 401:
         raise PublishError(f"Facebook auth failed ({context}): {msg}", code="AUTH")
     if code == 403:
@@ -216,60 +245,87 @@ class FacebookAdapter(PublishAdapter):
 
         token = str(acc.get("access_token") or acc.get("token") or "")
         auth_headers = {"Authorization": f"Bearer {token}"}
-        upload_url = GRAPH_REELS.format(page_id=page_id)
 
-        form_data: dict[str, str] = {
-            "media_type": "REELS",
-            "caption": caption[:2200],
-            "privacy": json.dumps({"value": privacy}),
-        }
-        files: dict[str, Any] | None = None
+        # Use the documented /{page_id}/video_reels endpoint with init/append/finish
+        graph_reels = f"{GRAPH_API}/{{page_id}}/video_reels"
+        upload_url = graph_reels.format(page_id=page_id)
 
-        if total_bytes <= 64 * 1024 * 1024:
-            files = {"video": (file_path.name, data, "video/mp4")}
-        else:
-            chunk_size = 64 * 1024 * 1024
-            form_data["upload"] = json.dumps(
-                {
-                    "chunk_size": str(chunk_size),
-                    "total_bytes": str(total_bytes),
-                    "upload_phase": "start",
-                }
+        # 1. INIT
+        init_resp = httpx.post(
+            upload_url,
+            headers=auth_headers,
+            json={
+                "media_type": "REELS",
+                "caption": caption[:2200],
+                "privacy": json.dumps({"value": privacy}),
+                "upload": json.dumps(
+                    {
+                        "chunk_size": str(64 * 1024 * 1024),
+                        "total_bytes": str(total_bytes),
+                        "upload_phase": "start",
+                    }
+                ),
+            },
+            timeout=30,
+        )
+        _raise_for_response(init_resp, "video_reels init")
+        init_body = init_resp.json() if init_resp.content else {}
+        video_id = str(init_body.get("video_id") or init_body.get("media_id") or "")
+        upload_url = str(init_body.get("upload_url") or "")
+        chunk_size = int(init_body.get("chunk_size") or 64 * 1024 * 1024)
+        total_chunks = int(init_body.get("total_chunks") or -(-total_bytes // chunk_size))
+
+        if not video_id and not upload_url:
+            raise PublishError(
+                f"Facebook video_reels init did not return video_id or upload_url: {init_resp.text[:300]}",
+                code="MEDIA",
             )
 
-        try:
-            resp = httpx.post(
+        # 2. APPEND chunks
+        for n in range(total_chunks):
+            first = n * chunk_size
+            last = min(first + chunk_size - 1, total_bytes - 1)
+            chunk = data[first : last + 1]
+            append_resp = httpx.post(
                 upload_url,
                 headers=auth_headers,
-                data=form_data,
-                files=files,
+                json={
+                    "command": "APPEND",
+                    "video_id": video_id,
+                    "chunk_index": str(n),
+                    "data": chunk.hex(),
+                },
                 timeout=300,
             )
-        except httpx.HTTPError as exc:
-            raise PublishError(
-                f"Facebook upload network error: {exc}", code="TRANSIENT"
-            ) from exc
+            _raise_for_response(append_resp, f"video_reels append {n}")
+            if on_progress is not None:
+                on_progress(min(1.0, (n + 1) / total_chunks))
 
-        _raise_for_response(resp, "media upload")
+        # 3. FINISH
+        fin_resp = httpx.post(
+            upload_url,
+            headers=auth_headers,
+            json={
+                "command": "FINISH",
+                "video_id": video_id,
+            },
+            timeout=30,
+        )
+        _raise_for_response(fin_resp, "video_reels finish")
+        fin_body = fin_resp.json() if fin_resp.content else {}
+        status = str(fin_body.get("status") or "")
 
-        if on_progress is not None:
-            on_progress(1.0)
-
-        resp_data = resp.json() if resp.content else {}
-        media_id = resp_data.get("id") or resp_data.get("media_id")
-        if not media_id:
-            raise PublishError(
-                f"Facebook did not return a media_id: {resp.text[:300]}", code="MEDIA"
-            )
-
-        reel_url = f"https://www.facebook.com/{page_id}/reels/{media_id}"
+        final_url = ""
+        if status in ("PUBLISHED", "PROCESSED"):
+            # Graph returns the permalink/publication info
+            final_url = f"https://www.facebook.com/{page_id}/reels/{video_id}"
 
         return PublishResult(
-            remote_id=str(media_id),
-            url=reel_url,
-            remote_handle=str(media_id),
+            remote_id=video_id,
+            url=final_url,
+            remote_handle=video_id,
             mode=mode,
-            state="published",
+            state=status if status else "published",
         )
 
     def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
@@ -294,12 +350,20 @@ class FacebookAdapter(PublishAdapter):
         _raise_for_response(resp, "remote_state")
 
         resp_data = resp.json() if resp.content else {}
-        status = resp_data.get("status", {})
+        status = resp_data.get("video_status", {})
         state = (
             status.get("state", "unknown") if isinstance(status, dict) else "unknown"
         )
 
-        return {"exists": True, "state": state}
+        # Normalize documented video_status values to the adapter contract.
+        norm = {
+            "READY": "published",
+            "PUBLISHED": "published",
+            "FAILED": "failed",
+            "IN_PROGRESS": "processing",
+            "UPLOADING": "processing",
+        }.get(state, state)
+        return {"exists": True, "state": norm}
 
     def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
         """Fetch reel insights (impressions, engagement) for the given media IDs."""
@@ -314,14 +378,12 @@ class FacebookAdapter(PublishAdapter):
         auth_headers = {"Authorization": f"Bearer {token}"}
 
         out: dict[str, Any] = {}
-        for i in range(0, len(ids), 100):
-            batch = ids[i : i + 100]
+        for media_id in ids:
             try:
                 resp = httpx.get(
-                    GRAPH_INSIGHTS.format(page_id=page_id),
+                    f"{GRAPH_API}/{media_id}/insights",
                     params={
                         "metric": "reel_impressions,reel_engagement",
-                        "ids": ",".join(batch),
                     },
                     headers=auth_headers,
                     timeout=30,
@@ -333,17 +395,16 @@ class FacebookAdapter(PublishAdapter):
 
             resp_data = resp.json() if resp.content else {}
             for entry in resp_data.get("data", []) or []:
-                entry_id = str(entry.get("id", ""))
-                if entry_id and entry_id in batch:
-                    values = entry.get("values") or [{}]
-                    metrics = (
-                        values[0].get("metric_data", {})
-                        if isinstance(values[0], dict)
-                        else {}
-                    ) or {}
-                    out[entry_id] = {
-                        "impressions": metrics.get("reel_impressions", 0),
-                        "engagement": metrics.get("reel_engagement", 0),
+                metric_name = entry.get("name", "")
+                values = entry.get("values") or [{}]
+                if metric_name and values:
+                    out[media_id] = {
+                        "impressions": values[0].get("value", 0)
+                        if metric_name == "reel_impressions"
+                        else out.get(media_id, {}).get("impressions", 0),
+                        "engagement": values[0].get("value", 0)
+                        if metric_name == "reel_engagement"
+                        else out.get(media_id, {}).get("engagement", 0),
                     }
 
         return out or None

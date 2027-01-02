@@ -29,13 +29,25 @@ class SourceKind(str, Enum):
     FRAMEIO = "frameio"
     PUBLIC_MP4 = "public_mp4"
 
-    # Kinds that arrive through the media/yt-dlp path (no auth cookie needed by
-    # ClipGrid itself; the provider handles credentials).
-    YTDLP_KINDS = frozenset({YOUTUBE, TWITCH, KICK, UPLOAD})
-    # Kinds that speak a provider REST API directly.
-    PROVIDER_KINDS = frozenset(
-        {DRIVE, VIMEO, ZOOM, DROPBOX, LOOM, RIVERSIDE, FRAMEIO, PUBLIC_MP4}
-    )
+
+# Kinds that arrive through the media/yt-dlp path (no auth cookie needed by
+# ClipGrid itself; the provider handles credentials).
+YTDLP_KINDS: frozenset[SourceKind] = frozenset(
+    {SourceKind.YOUTUBE, SourceKind.TWITCH, SourceKind.KICK, SourceKind.UPLOAD}
+)
+# Kinds that speak a provider REST API directly.
+PROVIDER_KINDS: frozenset[SourceKind] = frozenset(
+    {
+        SourceKind.DRIVE,
+        SourceKind.VIMEO,
+        SourceKind.ZOOM,
+        SourceKind.DROPBOX,
+        SourceKind.LOOM,
+        SourceKind.RIVERSIDE,
+        SourceKind.FRAMEIO,
+        SourceKind.PUBLIC_MP4,
+    }
+)
 
 
 class SourceRef(TypedDict, total=False):

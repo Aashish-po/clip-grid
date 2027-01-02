@@ -38,7 +38,7 @@ def _check_user_quota() -> None:
 
     root = config.user_dir(ctx.uid())
     used = storage._size(root)
-    if used > int(config.MAX_USER_GB * 1e9):
+    if used >= int(config.MAX_USER_GB * 1e9):
         raise ValueError("Your storage is full. Delete some older videos to make room.")
 
 
@@ -107,6 +107,7 @@ def stream_download(
     * Rejects early when Content-Length exceeds CLIPGRID_INGEST_MAX_GB_PER_SOURCE.
     * Aborts mid-stream when bytes read exceed the cap.
     * Writes to a temp ``.part`` file and renames atomically.
+    * Strips provider bearer tokens on cross-origin redirects.
     """
     _check_user_quota()
     cap = _max_source_bytes()
@@ -137,6 +138,11 @@ def stream_download(
         # GET with hop validation: follow up to 5 redirects, each validated.
         hops = 0
         current = url
+        bearer_token = None
+        if headers and isinstance(headers, dict) and headers.get("Authorization"):
+            # Capture the initial bearer token to strip it on cross-origin redirects.
+            bearer_token = headers["Authorization"]
+
         while True:
             resp = client.stream("GET", current, headers=dict(headers or {}))
             with resp as r:
@@ -147,11 +153,18 @@ def stream_download(
                     if hops > 5:
                         raise ValueError("Too many redirects while fetching source.")
                     loc = r.headers["location"]
+                    # Resolve relative redirect targets.
                     if loc.startswith("/"):
                         from urllib.parse import urlparse
 
                         p = urlparse(current)
                         loc = f"{p.scheme}://{p.netloc}{loc}"
+                    # Strip bearer token on cross-origin redirects.
+                    if bearer_token and urlparse(current).netloc and urlparse(loc).netloc and urlparse(current).netloc != urlparse(loc).netloc:
+                        # Remove Authorization header for this hop
+                        new_headers = {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
+                        headers = new_headers
+                        bearer_token = None
                     current = validate_outbound_url(loc)
                     continue
                 r.raise_for_status()
@@ -180,11 +193,21 @@ def stream_download(
 
 
 def short_dest(dest_dir: Path, name: str = "source.mp4") -> Path:
-    """Short-path destination inside *dest_dir* (keeps Windows MAX_PATH safe)."""
+    """Short-path destination inside *dest_dir* (keeps Windows MAX_PATH safe).
+
+    Caps the output filename so it fits within dest_dir + ".mp4" + optional ".part" suffix.
+    """
     dest = dest_dir / name
-    if len(str(dest)) > 240:
+    # Estimate remaining path length after adding the target filename.
+    remaining = len(str(dest_dir)) + len(".mp4")
+    if len(str(dest)) > remaining:
         stem = re.sub(r"[^\w.\-]", "_", Path(name).stem)[:80]
-        dest = dest_dir / f"{stem}.mp4"
+        candidate = f"{stem}.mp4"
+        new_len = len(str(dest_dir)) + len(candidate)
+        if new_len <= remaining:
+            dest = dest_dir / candidate
+        else:
+            dest = dest_dir / f"{stem}.mp4"
     return dest
 
 

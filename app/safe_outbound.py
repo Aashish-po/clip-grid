@@ -6,7 +6,7 @@ import ipaddress
 import socket
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -28,6 +28,7 @@ _BLOCKED_NETWORKS_V4 = [
     ipaddress.ip_network("240.0.0.0/4"),
 ]
 _BLOCKED_NETWORKS_V6 = [
+    ipaddress.ip_network("::/128"),
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
@@ -78,6 +79,8 @@ def validate_outbound_url(url: str) -> str:
         return url
     # Hostname: DNS resolution is a hint; the hop guard below re-validates.
     addrs = _resolve_host(hostname)
+    if not addrs:
+        raise SSRFUnsafeError(f"Hostname {hostname!r} could not be resolved")
     for addr in addrs:
         if _is_ip_blocked(addr):
             raise SSRFUnsafeError(
@@ -111,8 +114,10 @@ def fetch_with_hop_validation(
         on_hop(url)
     hops = 0
     current_url = url
+    initial_netloc = urlparse(url).netloc
     while True:
         if not follow_redirects:
+            # Single request — no redirects; still validate the initial URL.
             resp = client.request(method, current_url, **kwargs)
             return resp
         resp = client.request(method, current_url, follow_redirects=False, **kwargs)
@@ -124,6 +129,24 @@ def fetch_with_hop_validation(
         hops += 1
         if hops > max_redirects:
             raise SSRFUnsafeError("Too many redirects")
+        # Resolve relative redirect targets against the source URL.
+        if location.startswith("/"):
+            parsed = urlparse(current_url)
+            location = f"{parsed.scheme}://{parsed.netloc}{location}"
+        else:
+            location = urljoin(current_url, location)
+        # Strip credentials (Authorization, cookies) when the redirect changes origin.
+        hop_netloc = urlparse(location).netloc
+        if hop_netloc != initial_netloc:
+            headers = kwargs.get("headers") or {}
+            if isinstance(headers, dict):
+                clean = {
+                    k: v
+                    for k, v in headers.items()
+                    if k.lower()
+                    not in ("authorization", "cookie", "proxy-authorization")
+                }
+                kwargs["headers"] = clean
         current_url = validate_outbound_hop(current_url, location)
         if on_hop:
             on_hop(current_url)

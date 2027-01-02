@@ -18,6 +18,12 @@ router = APIRouter(prefix="/sources", tags=["public_api"])
 logger = logging.getLogger(__name__)
 
 
+def sanitize_log(value: object, max_len: int = 200) -> str:
+    text = str(value)
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in text)
+    return cleaned[:max_len]
+
+
 @router.get("/probe", response_model=SourceProbeOut)
 async def probe_source(url: str, p: ReadPrincipal) -> dict[str, Any]:
     """Probe a media URL for title, duration and kind."""
@@ -43,9 +49,9 @@ async def probe_source(url: str, p: ReadPrincipal) -> dict[str, Any]:
                 "kind": "video",
             }
         except TypeError:
-            logger.debug("probe source %s type error: skipped", url)
+            logger.debug("probe source %s type error: skipped", sanitize_log(url))
         except (OSError, ValueError, RuntimeError, KeyError):
-            logger.debug("probe source %s skipped: falling back", url)
+            logger.debug("probe source %s skipped: falling back", sanitize_log(url))
     try:
         info = media.preview(url)
     except ValueError as exc:

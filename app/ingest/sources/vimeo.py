@@ -29,7 +29,7 @@ class VimeoSource:
             return False
 
     def requires_auth(self) -> bool:
-        return False  # Vimeo public videos work without auth; private need a token.
+        return True  # Vimeo requires auth for all video access
 
     def live_url(self, ref: SourceRef) -> str | None:
         return None
@@ -38,10 +38,13 @@ class VimeoSource:
         value = str(ref.get("value") or "").strip()
         if not value:
             raise ValueError("Missing Vimeo video id.")
-        # Could be a URL or a numeric id.
+        # Could be a URL (including channel/player URLs) or a numeric id.
         import re
 
-        m = re.search(r"vimeo\.com/(?:video/)?(\d+)", value)
+        m = re.search(r"vimeo\.com/(?:channels/[^/]+/|video/|)(\d+)", value)
+        if m:
+            return m.group(1)
+        m = re.search(r"player\.vimeo\.com/video/(\d+)", value)
         if m:
             return m.group(1)
         return value
@@ -49,12 +52,8 @@ class VimeoSource:
     def probe(self, ref: SourceRef) -> SourceProbe:
         vid = self._video_id(ref)
         url = f"https://api.vimeo.com/videos/{vid}"
-        headers: dict[str, str] = {}
-        try:
-            token = resolve_access_token(ref)
-            headers["Authorization"] = f"Bearer {token}"
-        except SourceAuthError:
-            pass  # public probe (paginated view) still works for public videos
+        token = resolve_access_token(ref)
+        headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(timeout=30.0) as client:
             resp = safe_get(client, url, headers=headers)
             if resp.status_code in (401, 403):
@@ -77,12 +76,8 @@ class VimeoSource:
     def fetch(self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720) -> Path:
         vid = self._video_id(ref)
         url = f"https://api.vimeo.com/videos/{vid}"
-        headers: dict[str, str] = {}
-        try:
-            token = resolve_access_token(ref)
-            headers["Authorization"] = f"Bearer {token}"
-        except SourceAuthError:
-            pass
+        token = resolve_access_token(ref)
+        headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(timeout=30.0) as client:
             resp = safe_get(client, url, headers=headers)
             if resp.status_code in (401, 403):
@@ -91,14 +86,20 @@ class VimeoSource:
             data: Any = resp.json()
         download_url = ""
         if isinstance(data, dict):
-            # Prefer download links if present; fallback to the player config.
+            # Prefer download links if present.
             for dl in data.get("download") or []:
                 link = dl.get("link") if isinstance(dl, dict) else None
                 if link:
                     download_url = str(link)
                     break
+            # Fallback to progressive files (mp4).
             if not download_url:
-                download_url = str(data.get("link") or "")
+                for f in data.get("files") or []:
+                    if isinstance(f, dict):
+                        link = f.get("link")
+                        if link and str(link).endswith(".mp4"):
+                            download_url = str(link)
+                            break
         if not download_url:
             raise ValueError("Vimeo returned no downloadable video link.")
         dest = short_dest(dest_dir, "source.mp4")

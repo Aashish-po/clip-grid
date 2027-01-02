@@ -69,7 +69,13 @@ class FrameioSource:
     def fetch(self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720) -> Path:
         token = resolve_access_token(ref)
         data = self._meta(ref)
-        download_url = str(data.get("original_file_url") or "")
+        # Frame.io v2 asset: the downloadable file lives under "original".
+        raw = data.get("original")
+        download_url = ""
+        if isinstance(raw, dict):
+            download_url = str(raw.get("url") or "")
+        elif isinstance(raw, str):
+            download_url = raw
         if not download_url:
             raise ValueError("Frame.io returned no download link.")
         dest = short_dest(dest_dir, "source.mp4")

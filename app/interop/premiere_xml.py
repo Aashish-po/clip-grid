@@ -15,6 +15,7 @@ from typing import Any
 from defusedxml import ElementTree as DefusedET  # type: ignore[import-untyped]
 
 from app.interop import otio_doc
+from app.interop.path_guard import resolve_within
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +66,14 @@ def export_premiere_xml(
     *,
     media_url: str = "",
     handles: list[dict[str, float]] | None = None,
+    allowed_root: Path | None = None,
 ) -> Path:
     """Write *doc* to Premiere-compatible FCP7 XML with ClipGrid fixups."""
     otio = otio_doc.require_otio()
     adapter = _pick_adapter(otio)
     dest = Path(out_path)
+    if allowed_root is not None:
+        dest = resolve_within(allowed_root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     raw = otio.adapters.write_to_string(doc, adapter_name=adapter)
     fixed = apply_premiere_fixups(raw, media_url=media_url, handles=handles)
