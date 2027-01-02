@@ -104,7 +104,8 @@ class PublishAdapter(Protocol):
 
     def capabilities(self) -> Capabilities: ...
 
-    def preflight(self, clip: dict[str, Any], caps: Capabilities) -> list[str]: ...
+    def preflight(self, clip: dict[str, Any], caps: Capabilities) -> list[str]:
+        raise NotImplementedError
 
     def publish(
         self,
