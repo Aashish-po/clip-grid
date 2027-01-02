@@ -123,7 +123,8 @@ class PublishAdapter(Protocol):
         raise NotImplementedError
 
     def remote_state(
-        self, acc: dict[str, Any], remote_handle: str
+    ) -> dict[str, Any]:
+        pass
     ) -> dict[str, Any]: ...
 
     def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
