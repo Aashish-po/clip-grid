@@ -427,7 +427,14 @@ class LinkedInAdapter(PublishAdapter):
             author_urn=author_urn,
         )
 
-    def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+    def remote_state(
+        self,
+        acc: dict[str, Any] | None = None,
+        remote_handle: str | None = None,
+    ) -> dict[str, Any]:
+        if acc is None or not remote_handle:
+            return {"exists": None, "state": "unavailable"}
+
         headers = _headers(acc)
         encoded = quote(str(remote_handle), safe="")
         resp = _request(
