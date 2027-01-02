@@ -351,8 +351,14 @@ class FacebookAdapter(PublishAdapter):
             state=status.lower() if status else "published",
         )
 
-    def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+    def remote_state(
+        self,
+        acc: dict[str, Any] | None = None,
+        remote_handle: str | None = None,
+    ) -> dict[str, Any]:
         """Check the publishing status of a Facebook reel by its media_id."""
+        acc = acc or {}
+        remote_handle = str(remote_handle or "")
         if not remote_handle:
             return {"exists": False, "state": "unknown"}
 
