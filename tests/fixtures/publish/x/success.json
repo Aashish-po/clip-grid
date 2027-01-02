@@ -7,26 +7,28 @@
   "requests": [
     {
       "method": "POST",
-      "url": "https://upload.x.com/i/media/upload.json",
+      "url": "https://api.x.com/2/media/upload/initialize",
       "command": "INIT",
       "status_code": 202,
-      "body": {"media_id_string": "998877665544332211"}
+      "body": {"data": {"id": "998877665544332211"}}
     },
     {
       "method": "POST",
-      "url": "https://upload.x.com/i/media/upload.json",
+      "url": "https://api.x.com/2/media/upload/998877665544332211/append",
       "command": "APPEND",
       "status_code": 204,
       "body": {}
     },
     {
       "method": "POST",
-      "url": "https://upload.x.com/i/media/upload.json",
+      "url": "https://api.x.com/2/media/upload/998877665544332211/finalize",
       "command": "FINALIZE",
       "status_code": 201,
       "body": {
-        "media_id_string": "998877665544332211",
-        "processing_info": {"state": "succeeded"}
+        "data": {
+          "id": "998877665544332211",
+          "processing_info": {"state": "succeeded"}
+        }
       }
     },
     {

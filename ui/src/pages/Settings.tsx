@@ -2760,7 +2760,9 @@ export default function SettingsPage() {
               ...Object.keys(OPTIONAL_PLATFORM_LABEL).filter(
                 (p) =>
                   (apps.status === "ready" && Boolean(apps.data[p])) ||
-                  Boolean(status.data.connect?.[p]),
+                  Boolean(status.data.connect?.[p]) ||
+                  (accounts.status === "ready" &&
+                    accounts.data.some((a) => a.platform === p)),
               ),
             ].map((platform) => {
               const info =
