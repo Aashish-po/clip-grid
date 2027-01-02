@@ -119,7 +119,8 @@ class PublishAdapter(Protocol):
         on_progress: Any = None,
         tags: Sequence[str] = (),
         job_id: str = "",
-    ) -> PublishResult: ...
+    ) -> PublishResult:
+        raise NotImplementedError
 
     def remote_state(
         self, acc: dict[str, Any], remote_handle: str
