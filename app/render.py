@@ -227,10 +227,20 @@ def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str,
     current: list[dict[str, Any]] = []
 
     for word in words:
-        current.append(dict(word))
-        if len(current) >= step:
+        item = dict(word)
+        word_text = str(item.get("w", ""))
+        word_start = float(item.get("s", 0.0))
+        if current and (
+            len(current) >= step
+            or sum(len(str(entry.get("w", ""))) for entry in current) + len(word_text)
+            > config.CAPTION_GROUP_CHARS
+            or word_start - float(current[-1].get("e", 0.0))
+            > config.CAPTION_GROUP_GAP_S
+            or str(current[-1].get("w", ""))[-1:] in ".?!"
+        ):
             grouped.append(current)
             current = []
+        current.append(item)
 
     if current:
         grouped.append(current)

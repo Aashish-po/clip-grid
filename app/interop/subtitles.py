@@ -29,28 +29,6 @@ def _key(word: str) -> str:
     return re.sub(r"[^a-z0-9']", "", word.lower())
 
 
-def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str, Any]]]:
-    """Replicate ``render._groups`` rules exactly."""
-    out: list[list[dict[str, Any]]] = []
-    cur: list[dict[str, Any]] = []
-    for w in words:
-        item = dict(w)
-        w_str = str(item.get("w", ""))
-        w_start = float(item.get("s", 0.0))
-        if cur and (
-            len(cur) >= per
-            or sum(len(str(x.get("w", ""))) for x in cur) + len(w_str) > 16
-            or w_start - float(cur[-1].get("e", 0.0)) > 0.45
-            or str(cur[-1].get("w", ""))[-1:] in ".?!"
-        ):
-            out.append(cur)
-            cur = []
-        cur.append(item)
-    if cur:
-        out.append(cur)
-    return out
-
-
 def build_cues(
     words: Sequence[Mapping[str, Any]],
     cut_start: float,
@@ -81,7 +59,7 @@ def build_cues(
     inside = sorted((w for w in inside if w["w"]), key=lambda w: float(w["s"]))
     for i, w in enumerate(inside[:-1]):
         w["e"] = max(float(w["s"]), min(float(w["e"]), float(inside[i + 1]["s"])))
-    groups = _groups(inside, max(1, int(per)))
+    groups = render._groups(inside, max(1, int(per)))
     cues: list[dict[str, Any]] = []
     for gi, grp in enumerate(groups):
         g_start = max(0.0, float(grp[0]["s"]) - cut_start)
