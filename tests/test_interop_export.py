@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import config, ctx, render
-from app.interop import fcpxml, handles, manifest, otio_doc, premiere_xml
+from app.interop import fcpxml, handles, manifest, otio_doc, path_guard, premiere_xml
 from app.publish import handles as publish_handles
 from app.routers import interop as interop_router
 
@@ -142,7 +142,7 @@ def test_export_route_flags_and_traversal(
     app.include_router(interop_router.router)
     client = TestClient(app)
 
-    job = {
+    job: dict[str, Any] = {
         "id": "job-1",
         "dir": str(tmp_path),
         "clips": [
@@ -152,11 +152,18 @@ def test_export_route_flags_and_traversal(
 
     # FCPXML disabled by default -> 404.
     monkeypatch.setattr(config, "INTEROP_FCPXML", False)
-    r_off = client.post("/api/jobs/job-1/clips/c1/export", json={"format": "fcpxml"})
+    with (
+        ctx.as_user("owner"),
+        patch.object(interop_router, "_job_or_404", return_value=job),
+    ):
+        r_off = client.post(
+            "/api/jobs/job-1/clips/c1/export", json={"format": "fcpxml"}
+        )
     assert r_off.status_code == 404
 
     # When OTIO isn't installed in the environment, return 501 cleanly.
     monkeypatch.setattr(config, "INTEROP_OTIO", True)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     with (
         ctx.as_user("owner"),
         patch.object(interop_router, "_job_or_404", return_value=job),
@@ -247,7 +254,7 @@ def test_export_route_extended_render_manifest_and_download(
         ),
         encoding="utf-8",
     )
-    job = {
+    job: dict[str, Any] = {
         "id": "job-ext",
         "dir": str(tmp_path),
         "source_path": str(src),
@@ -271,24 +278,26 @@ def test_export_route_extended_render_manifest_and_download(
         out.write_bytes(b"EXTENDED_RENDER_DATA")
         return out
 
-    class _FakeDoc:
-        def __init__(self) -> None:
-            self.metadata = {"clipgrid": {"handles": [{"head": 10.0, "tail": 30.0}]}}
-
-    def fake_write_otio(_doc: object, out_path: Path) -> Path:
-        target = Path(out_path)
-        target.write_text('{"OTIO_SCHEMA":"Timeline.1"}', encoding="utf-8")
-        return target
+    job["clips"][0]["start"] = 60.0
+    job["clips"][0]["end"] = 70.0
+    (tmp_path / "words.json").write_text(
+        json.dumps(
+            [
+                {"w": "Hello", "s": 60.5, "e": 61.0},
+                {"w": "world.", "s": 61.1, "e": 61.5},
+            ]
+        ),
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(config, "INTEROP_OTIO", True)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     with (
         ctx.as_user("owner"),
         patch.object(interop_router, "_job_or_404", return_value=job),
         patch.object(
             render, "render_extended_clip", side_effect=fake_ext_render
         ) as mock_ext,
-        patch.object(otio_doc, "build", return_value=_FakeDoc()),
-        patch.object(otio_doc, "write_otio", side_effect=fake_write_otio),
     ):
         resp = client.post(
             "/api/jobs/job-ext/clips/c1/export",
@@ -306,13 +315,29 @@ def test_export_route_extended_render_manifest_and_download(
         m_resp = client.get(data["manifestUrl"])
         assert m_resp.status_code == 200
         m_json = m_resp.json()
-        kinds = {item["kind"] for item in m_json["items"]}
-        assert kinds == {"extended", "sidecar"}
-        for item in m_json["items"]:
-            assert item["sha256"] == manifest.sha256_file(Path(item["path"]))
+        assert isinstance(m_json, dict)
+        raw_items = m_json.get("items")
+        assert isinstance(raw_items, list)
+        items: list[dict[str, Any]] = [
+            item for item in raw_items if isinstance(item, dict)
+        ]
+        assert len(items) == len(raw_items)
+        assert {item["kind"] for item in items} == {"extended", "sidecar"}
+        for item in items:
+            assert item["sha256"] == manifest.sha256_file(Path(str(item["path"])))
 
-        # Verify exported OTIO and unshifted SRT download cleanly.
-        assert client.get(data["url"]).status_code == 200
+        # Verify real OTIO document selects rebased cut (30-40s) inside 70s extended file.
+        otio_resp = client.get(data["url"])
+        assert otio_resp.status_code == 200
+        otio_data = otio_resp.json()
+        vclip = otio_data["tracks"]["children"][0]["children"][0]
+        src_range = vclip["source_range"]
+        avail_range = vclip["media_references"]["DEFAULT_MEDIA"]["available_range"]
+        rate = float(src_range["start_time"]["rate"])
+        assert src_range["start_time"]["value"] / rate == pytest.approx(30.0, abs=0.1)
+        assert src_range["duration"]["value"] / rate == pytest.approx(10.0, abs=0.1)
+        assert avail_range["duration"]["value"] / rate == pytest.approx(70.0, abs=0.1)
+
         srt_resp = client.get(data["subtitleUrl"])
         assert srt_resp.status_code == 200
         assert "00:00:00," in srt_resp.text
@@ -348,3 +373,125 @@ def test_render_extended_clip_uses_layout_filter_when_src_dims_given(
     assert out.is_file()
     assert "-filter_complex" in captured[0]
     assert "-map" in captured[0]
+
+
+def test_resolve_within_blocks_escapes(tmp_path: Path) -> None:
+    root = tmp_path / "app"
+    sibling = tmp_path / "app_evil"
+    root.mkdir()
+    sibling.mkdir()
+
+    ok = path_guard.resolve_within(root, Path("exports/media_manifest.json"))
+    assert ok == (root / "exports" / "media_manifest.json").resolve()
+
+    # Traversal via ../
+    with pytest.raises(ValueError):
+        path_guard.resolve_within(root, Path("../outside.json"))
+
+    # Sibling-prefix bypass (/app vs /app_evil)
+    with pytest.raises(ValueError):
+        path_guard.resolve_within(root, Path("../app_evil/manifest.json"))
+    with pytest.raises(ValueError):
+        path_guard.resolve_within(root, sibling / "manifest.json")
+
+    # Absolute path outside root
+    with pytest.raises(ValueError):
+        path_guard.resolve_within(root, tmp_path / "abs.json")
+
+    # Symlinked directory escaping root (skip if OS disallows symlinks)
+    escape_link = root / "link_out"
+    try:
+        escape_link.symlink_to(sibling, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks not permitted in this environment")
+    with pytest.raises(ValueError):
+        path_guard.resolve_within(root, Path("link_out/manifest.json"))
+
+
+def test_write_manifest_containment_and_cleanup(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    export_dir = root / "exports"
+    sibling = tmp_path / "root_evil"
+    root.mkdir()
+    sibling.mkdir()
+
+    # Rejects escapes before creating export_dir
+    for bad_name in ("../escape.json", "../other/escape.json", str(sibling / "x.json")):
+        with pytest.raises(ValueError):
+            manifest.write_manifest(
+                export_dir,
+                timeline_digest="abc",
+                items=[],
+                filename=bad_name,
+                allowed_root=root,
+            )
+    assert not export_dir.exists()
+
+    # Also enforces export_dir containment when allowed_root is None
+    with pytest.raises(ValueError):
+        manifest.write_manifest(
+            export_dir,
+            timeline_digest="abc",
+            items=[],
+            filename="../escape.json",
+        )
+    assert not export_dir.exists()
+
+    # Rejects export_dir outside allowed_root without creating it
+    with pytest.raises(ValueError):
+        manifest.write_manifest(
+            sibling / "exports",
+            timeline_digest="abc",
+            items=[],
+            allowed_root=root,
+        )
+    assert not (sibling / "exports").exists()
+
+    # Successful atomic write leaves no leftover .tmp files
+    dest = manifest.write_manifest(
+        export_dir,
+        timeline_digest="abc123",
+        items=[],
+        allowed_root=root,
+    )
+    assert dest == (export_dir / "media_manifest.json").resolve()
+    assert json.loads(dest.read_text(encoding="utf-8"))["timeline_digest"] == "abc123"
+    assert list(export_dir.glob("*.tmp")) == []
+
+    # Failed replace cleans up temp file
+    with (
+        patch("app.interop.manifest.os.replace", side_effect=OSError("boom")),
+        pytest.raises(OSError, match="boom"),
+    ):
+        manifest.write_manifest(
+            export_dir,
+            timeline_digest="fail",
+            items=[],
+            allowed_root=root,
+        )
+    assert list(export_dir.glob("*.tmp")) == []
+    assert json.loads(dest.read_text(encoding="utf-8"))["timeline_digest"] == "abc123"
+
+
+def test_write_manifest_rejects_symlink_escape(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    export_dir = root / "exports"
+    outside = tmp_path / "outside"
+    export_dir.mkdir(parents=True)
+    outside.mkdir()
+
+    link_dir = export_dir / "sub"
+    try:
+        link_dir.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks not permitted in this environment")
+
+    with pytest.raises(ValueError):
+        manifest.write_manifest(
+            export_dir,
+            timeline_digest="abc",
+            items=[],
+            filename="sub/manifest.json",
+            allowed_root=root,
+        )
+    assert not (outside / "manifest.json").exists()

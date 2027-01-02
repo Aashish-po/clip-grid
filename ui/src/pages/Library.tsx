@@ -62,6 +62,9 @@ export default function LibraryPage() {
   const [grouped, setGrouped] = useState(true);
   const [removedKeys, setRemovedKeys] = useState<string[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [exportingKeys, setExportingKeys] = useState<Record<string, boolean>>(
+    {},
+  );
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<LibraryClip[] | null>(null);
@@ -182,8 +185,9 @@ export default function LibraryPage() {
 
   const handleExport = async (item: LibraryClip, format: ExportFormat) => {
     const key = clipKey(item.jobId, item.clipId);
+    if (exportingKeys[key]) return;
     setExportMenuKey(null);
-    setActionLoading(`${key}-export`);
+    setExportingKeys((prev) => ({ ...prev, [key]: true }));
     setErrorMsg("");
     setStatusMsg("");
     try {
@@ -193,7 +197,24 @@ export default function LibraryPage() {
           item.clipId;
         const filename = `${safeBase}.${format}`;
         const url = `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/subtitle?format=${encodeURIComponent(format)}`;
-        triggerDownload(url, filename);
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) {
+          let detail = "";
+          try {
+            const body = (await resp.json()) as { detail?: string };
+            detail = body?.detail ? String(body.detail) : "";
+          } catch {
+            detail = "";
+          }
+          throw new Error(detail || `Could not export ${filename} (${resp.status}).`);
+        }
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          triggerDownload(blobUrl, filename);
+        } finally {
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        }
         setStatusMsg(`Exported ${filename}.`);
         return;
       }
@@ -220,7 +241,12 @@ export default function LibraryPage() {
         err instanceof Error ? err.message : "Could not export this clip.",
       );
     } finally {
-      setActionLoading(null);
+      setExportingKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
   };
 
@@ -601,7 +627,7 @@ export default function LibraryPage() {
                                 type="button"
                                 aria-label={`Export ${item.title || "clip"}`}
                                 aria-expanded={exportMenuKey === key}
-                                disabled={actionLoading === `${key}-export`}
+                                disabled={Boolean(exportingKeys[key])}
                                 onClick={() =>
                                   setExportMenuKey((cur) =>
                                     cur === key ? null : key,

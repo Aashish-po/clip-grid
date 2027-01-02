@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+import app.publish.adapters.x as x_adapter
 from app.publish import capabilities, registry
 from app.publish.adapters.linkedin import (
     LinkedInAdapter,
@@ -103,7 +103,7 @@ def test_x_recorded_success_fixture(tmp_path: Path) -> None:
     seen: list[tuple[str, str]] = []
     _, media = _make_clip(tmp_path)
     media_bytes = media.read_bytes()
-    media_id = fx["requests"][0]["body"]["media_id_string"]
+    media_id = fx["requests"][0]["body"]["data"]["id"]
 
     def handler(request: httpx.Request) -> httpx.Response:
         step = next(seq)
@@ -114,36 +114,23 @@ def test_x_recorded_success_fixture(tmp_path: Path) -> None:
         command = step.get("command", "TWEET")
         if command == "APPEND":
             assert request.headers["content-type"].startswith("multipart/form-data;")
-            assert b'name="command"' in request.content
-            assert b"APPEND" in request.content
-            assert b'name="media_id"' in request.content
-            assert media_id.encode() in request.content
             assert b'name="segment_index"' in request.content
             assert b'name="segment_index"\r\n\r\n0\r\n' in request.content
             assert media_bytes in request.content
-        else:
-            form = {
-                key: values[0]
-                for key, values in parse_qs(request.content.decode("utf-8")).items()
+        elif command == "INIT":
+            assert json.loads(request.content.decode("utf-8")) == {
+                "total_bytes": len(media_bytes),
+                "media_type": "video/mp4",
+                "media_category": "tweet_video",
             }
-            if command == "INIT":
-                assert form == {
-                    "command": "INIT",
-                    "total_bytes": str(len(media_bytes)),
-                    "media_type": "video/mp4",
-                    "media_category": "tweet_video",
-                }
-            elif command == "FINALIZE":
-                assert form == {
-                    "command": "FINALIZE",
-                    "media_id": media_id,
-                }
-            else:
-                assert command == "TWEET"
-                assert json.loads(request.content.decode("utf-8")) == {
-                    "text": "Clip caption",
-                    "media": {"media_ids": [media_id]},
-                }
+        elif command == "FINALIZE":
+            assert request.url.path.endswith(f"/{media_id}/finalize")
+        else:
+            assert command == "TWEET"
+            assert json.loads(request.content.decode("utf-8")) == {
+                "text": "Clip caption",
+                "media": {"media_ids": [media_id]},
+            }
         return httpx.Response(step["status_code"], json=step["body"])
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -160,6 +147,64 @@ def test_x_recorded_success_fixture(tmp_path: Path) -> None:
     assert res["mode"] == fx["expected_mode"]
     assert len(seen) == 4
     assert next(seq, None) is None
+
+
+def test_x_uploads_media_in_ordered_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(x_adapter, "CHUNK_BYTES", 4)
+    _, media = _make_clip(tmp_path)
+    media.write_bytes(b"abcdefghij")
+    chunks: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == x_adapter.UPLOAD_INIT_URL:
+            return httpx.Response(202, json={"data": {"id": "m42"}})
+        if url == f"{x_adapter.UPLOAD_URL}/m42/append":
+            body = request.content
+            segment = len(chunks)
+            chunk = b"abcdefghij"[segment * 4 : (segment + 1) * 4]
+            assert f'name="segment_index"\r\n\r\n{segment}\r\n'.encode() in body
+            assert chunk in body
+            chunks.append(chunk)
+            return httpx.Response(204)
+        if url == f"{x_adapter.UPLOAD_URL}/m42/finalize":
+            return httpx.Response(201, json={"data": {"id": "m42"}})
+        return httpx.Response(201, json={"data": {"id": "tw99"}})
+
+    adapter = XAdapter(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    result = adapter.publish(
+        {"access_token": "tok_x"},
+        path=media,
+        title="Clip title",
+        caption="Clip caption",
+        mode="direct",
+    )
+
+    assert chunks == [b"abcd", b"efgh", b"ij"]
+    assert result["remote_id"] == "tw99"
+
+
+def test_x_rejects_oversized_file_without_reading_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, media = _make_clip(tmp_path)
+    adapter = XAdapter()
+    monkeypatch.setattr(adapter, "capabilities", lambda: {"max_bytes": 3})
+
+    def fail_read_bytes(_path: Path) -> bytes:
+        raise AssertionError("oversized file contents must not be loaded")
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+    with pytest.raises(PublishError, match="exceeds X maximum size"):
+        adapter.publish(
+            {"access_token": "tok_x"},
+            path=media,
+            title="Clip title",
+            caption="Clip caption",
+            mode="direct",
+        )
 
 
 @pytest.mark.parametrize("name", ["auth", "scope", "rate", "media", "review"])
@@ -230,24 +275,30 @@ def test_x_status_polling_pending_then_succeeded(tmp_path: Path) -> None:
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        cmd = request.url.params.get("command") or ""
-        if not cmd and request.method == "POST" and "upload.json" in str(request.url):
-            body_text = request.content.decode("utf-8", errors="ignore")
-            for k in ("INIT", "APPEND", "FINALIZE"):
-                if k in body_text:
-                    cmd = k
-                    break
+        path = request.url.path
+        if path.endswith("/initialize"):
+            cmd = "INIT"
+        elif path.endswith("/append"):
+            cmd = "APPEND"
+        elif path.endswith("/finalize"):
+            cmd = "FINALIZE"
+        elif request.url.params.get("command") == "STATUS":
+            cmd = "STATUS"
+        else:
+            cmd = ""
         calls.append(f"{request.method}:{cmd}")
         if cmd == "INIT":
-            return httpx.Response(202, json={"media_id_string": "m42"})
+            return httpx.Response(202, json={"data": {"id": "m42"}})
         if cmd == "APPEND":
             return httpx.Response(204)
         if cmd == "FINALIZE":
             return httpx.Response(
                 201,
                 json={
-                    "media_id_string": "m42",
-                    "processing_info": {"state": "pending", "check_after_secs": 2},
+                    "data": {
+                        "id": "m42",
+                        "processing_info": {"state": "pending", "check_after_secs": 2},
+                    }
                 },
             )
         if cmd == "STATUS":
@@ -270,16 +321,18 @@ def test_x_status_polling_pending_then_succeeded(tmp_path: Path) -> None:
 
 def test_x_status_polling_timeout_raises_transient(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        body_text = request.content.decode("utf-8", errors="ignore")
-        if "INIT" in body_text:
-            return httpx.Response(202, json={"media_id_string": "m1"})
-        if "APPEND" in body_text:
+        path = request.url.path
+        if path.endswith("/initialize"):
+            return httpx.Response(202, json={"data": {"id": "m1"}})
+        if path.endswith("/append"):
             return httpx.Response(204)
         return httpx.Response(
             200,
             json={
-                "media_id_string": "m1",
-                "processing_info": {"state": "pending", "check_after_secs": 0},
+                "data": {
+                    "id": "m1",
+                    "processing_info": {"state": "pending", "check_after_secs": 0},
+                }
             },
         )
 
@@ -351,20 +404,33 @@ def test_x_rate_limit_outbox_retries_once(tmp_path: Path) -> None:
             ).first()
         assert row1 is not None and row1.state == posting.RETRY_WAIT
         assert row1.attempt == 1
-        # Simulate retry worker re-scheduling attempt 1 -> attempt 2.
+        # Use production retry scheduler after the backoff delay without mutating attempt.
         with engine.connect() as conn:
             conn.execute(
                 db.posts.update()
                 .where(db.posts.c.id == post["id"])
-                .values(state=posting.SCHEDULED, attempt=2)
+                .values(
+                    updated_at=float(row1.updated_at or 0.0)
+                    - posting._retry_delay_s(1)
+                    - 1.0
+                )
             )
             conn.commit()
+        moved = posting.reschedule_retries()
+        assert moved == 1
+        with engine.connect() as conn:
+            row_sched = conn.execute(
+                db.posts.select().where(db.posts.c.id == post["id"])
+            ).first()
+        assert row_sched is not None and row_sched.state == posting.SCHEDULED
+        assert row_sched.attempt == 1
         posting._run_post(post["id"])
         with engine.connect() as conn:
             row2 = conn.execute(
                 db.posts.select().where(db.posts.c.id == post["id"])
             ).first()
-        assert row2 is not None and row2.state == posting.FAILED
+        assert row2 is not None and row2.state == posting.RETRY_WAIT
+        assert row2.attempt == 2
         assert request_count == 2
 
 

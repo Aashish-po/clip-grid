@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -71,17 +71,21 @@ class _TestBase(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="ingest_test_"))
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
         self._orig_engine = None
         try:
             from app import ctx, db
 
             self._orig_engine = db.engine
+            self.addCleanup(setattr, db, "engine", self._orig_engine)
             engine = sa.create_engine(f"sqlite:///{self.tmp_dir / 'test.db'}")
+            self.addCleanup(engine.dispose)
             db.engine = engine
             db.meta.create_all(engine)
             # Provide a real user id for ctx.uid().
             self.uid = "u_testuser"
             ctx.set_uid(self.uid)
+            self.addCleanup(ctx.set_uid, None)
         except (
             RuntimeError,
             OSError,
@@ -91,14 +95,6 @@ class _TestBase(unittest.TestCase):
             raise unittest.SkipTest(f"ingest test env unavailable: {exc}") from exc
 
     def tearDown(self) -> None:
-        with suppress(RuntimeError, OSError, AttributeError, SQLAlchemyError):
-            from app import ctx, db
-
-            ctx.set_uid(None)
-            if self._orig_engine is not None:
-                db.engine = self._orig_engine
-
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)
         super().tearDown()
 
     def _source(self, name: str) -> SourceProtocol:
@@ -253,28 +249,35 @@ class TestProviderSources(_TestBase):
     # ---- vimeo ----
     def test_vimeo_probe_and_fetch(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
+            url = str(req.url)
             if req.method == "HEAD":
                 return httpx.Response(200, headers={"content-length": "100"})
-            return httpx.Response(
-                200,
-                json={
-                    "name": "Vimeo demo",
-                    "duration": 42,
-                    "width": 1920,
-                    "height": 1080,
-                    "fps": 30,
-                    "download": [{"link": "https://cdn.example.com/v.mp4"}],
-                },
-            )
+            if "/videos/123456789" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "name": "Vimeo demo",
+                        "duration": 42,
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 30,
+                        "download": [{"link": "https://cdn.example.com/v.mp4"}],
+                    },
+                )
+            if "cdn.example.com" in url:
+                return httpx.Response(200, content=_FIXTURE_BYTES)
+            return httpx.Response(404)
 
         src = self._source("vimeo")
-        ref = _ref("vimeo", "https://vimeo.com/123456789", None)
+        conn = self._connection("vimeo")
+        ref = _ref("vimeo", "https://vimeo.com/123456789", conn)
         with self._patch_httpx_client(handler):
             probed = src.probe(ref)
             self.assertEqual(probed.get("title"), "Vimeo demo")
             self.assertAlmostEqual(probed.get("duration_s", 0.0), 42.0)
             out = src.fetch(ref, self.tmp_dir / "vimeo")
             self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), _FIXTURE_BYTES)
 
     # ---- zoom ----
     def test_zoom_probe_and_fetch(self) -> None:
@@ -296,6 +299,10 @@ class TestProviderSources(_TestBase):
                         ],
                     },
                 )
+            if req.headers.get("authorization") != "Bearer test-token":
+                return httpx.Response(401, json={"message": "Missing Bearer header"})
+            if "access_token=" in str(req.url):
+                return httpx.Response(400, json={"message": "Token must not be in URL"})
             return httpx.Response(200, content=_FIXTURE_BYTES)
 
         src = self._source("zoom")
@@ -307,6 +314,7 @@ class TestProviderSources(_TestBase):
             self.assertAlmostEqual(probed.get("duration_s", 0.0), 600.0)
             out = src.fetch(ref, self.tmp_dir / "zoom")
             self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), _FIXTURE_BYTES)
 
     # ---- dropbox ----
     def test_dropbox_probe_and_fetch(self) -> None:
@@ -336,17 +344,24 @@ class TestProviderSources(_TestBase):
     # ---- loom ----
     def test_loom_probe_and_fetch(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
+            url = str(req.url)
             if req.method == "HEAD":
                 return httpx.Response(200, headers={"content-length": "100"})
-            return httpx.Response(
-                200,
-                json={
-                    "name": "Loom demo",
-                    "duration": 33,
-                    "size": 1234,
-                    "download_url": "https://cdn.loom.com/v.mp4",
-                },
-            )
+            # Metadata request to /videos/{id}
+            if "videos/" in url and "download" not in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "name": "Loom demo",
+                        "duration": 33,
+                        "size": 1234,
+                        "download_url": "https://cdn.loom.com/v.mp4",
+                    },
+                )
+            # Media download request
+            if "cdn.loom.com" in url:
+                return httpx.Response(200, content=_FIXTURE_BYTES)
+            return httpx.Response(404)
 
         src = self._source("loom")
         conn = self._connection("loom")
@@ -357,20 +372,37 @@ class TestProviderSources(_TestBase):
             self.assertAlmostEqual(probed.get("duration_s", 0.0), 33.0)
             out = src.fetch(ref, self.tmp_dir / "loom")
             self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), _FIXTURE_BYTES)
 
     # ---- riverside ----
     def test_riverside_probe_and_fetch(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
+            url = str(req.url)
             if req.method == "HEAD":
                 return httpx.Response(200, headers={"content-length": "100"})
-            return httpx.Response(
-                200,
-                json={
-                    "name": "Riverside demo",
-                    "duration": 55,
-                    "download_url": "https://cdn.riverside.fm/v.mp4",
-                },
-            )
+            # Documented v3 endpoint: platform.riverside.com/api/v3/recordings/{id}
+            if "platform.riverside.com/api/v3/recordings/" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "name": "Riverside demo",
+                        "duration": 55,
+                        "tracks": [
+                            {
+                                "type": "video",
+                                "files": [
+                                    {
+                                        "type": "video",
+                                        "download_url": "https://cdn.riverside.fm/v.mp4",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            if "cdn.riverside.fm" in url:
+                return httpx.Response(200, content=_FIXTURE_BYTES)
+            return httpx.Response(404)
 
         src = self._source("riverside")
         conn = self._connection("riverside")
@@ -381,21 +413,27 @@ class TestProviderSources(_TestBase):
             self.assertAlmostEqual(probed.get("duration_s", 0.0), 55.0)
             out = src.fetch(ref, self.tmp_dir / "riverside")
             self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), _FIXTURE_BYTES)
 
     # ---- frameio ----
     def test_frameio_probe_and_fetch(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
+            url = str(req.url)
             if req.method == "HEAD":
                 return httpx.Response(200, headers={"content-length": "100"})
-            return httpx.Response(
-                200,
-                json={
-                    "name": "Frameio demo",
-                    "duration": 77,
-                    "fps": 24,
-                    "original_file_url": "https://cdn.frame.io/v.mp4",
-                },
-            )
+            if "/v2/assets/" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "name": "Frameio demo",
+                        "duration": 77,
+                        "fps": 24,
+                        "original": "https://cdn.frame.io/v.mp4",
+                    },
+                )
+            if "cdn.frame.io" in url:
+                return httpx.Response(200, content=_FIXTURE_BYTES)
+            return httpx.Response(404)
 
         src = self._source("frameio")
         conn = self._connection("frameio")
@@ -406,6 +444,7 @@ class TestProviderSources(_TestBase):
             self.assertAlmostEqual(probed.get("duration_s", 0.0), 77.0)
             out = src.fetch(ref, self.tmp_dir / "frameio")
             self.assertTrue(out.exists())
+            self.assertEqual(out.read_bytes(), _FIXTURE_BYTES)
 
     # ---- public_mp4 ----
     def test_public_mp4_enabled_and_ssrf(self) -> None:
@@ -450,14 +489,31 @@ class TestProviderSources(_TestBase):
 
 
 class TestMissingAuth(_TestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "CLIPGRID_INGEST_SOURCES": (
+                    "youtube,twitch,kick,upload,drive,vimeo,zoom,dropbox,"
+                    "loom,riverside,frameio"
+                )
+            },
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        super().tearDown()
+
     def test_every_auth_provider_raises_source_auth_error(self) -> None:
         from app.ingest import registry
         from app.ingest.base import SourceAuthError
 
         for name in ("drive", "zoom", "dropbox", "loom", "riverside", "frameio"):
             src = registry.get(name)
-            if src is None:
-                continue
+            self.assertIsNotNone(src, f"provider {name} not enabled")
+            assert src is not None
             ref = _ref(name, "abc123", None)
             with self.subTest(provider=name), self.assertRaises(SourceAuthError):
                 src.probe(ref)
@@ -468,8 +524,8 @@ class TestMissingAuth(_TestBase):
 
         for name in ("drive", "zoom", "dropbox", "loom", "riverside", "frameio"):
             src = registry.get(name)
-            if src is None:
-                continue
+            self.assertIsNotNone(src, f"provider {name} not enabled")
+            assert src is not None
             got = connections.create_connection(name, f"{name}_ext", access_token="tok")
             connections.update_connection(got["id"], status="revoked")
             with self.subTest(provider=name), self.assertRaises(SourceAuthError):
