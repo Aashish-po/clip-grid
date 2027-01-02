@@ -86,14 +86,19 @@ class SourceAuthError(ClipgridError):
 class SourceProtocol(Protocol):
     kind: str
 
-    def matches(self, url: str) -> bool: ...
+    def matches(self, url: str) -> bool:
+        raise NotImplementedError
 
-    def requires_auth(self) -> bool: ...
+    def requires_auth(self) -> bool:
+        raise NotImplementedError
 
-    def probe(self, ref: SourceRef) -> SourceProbe: ...
+    def probe(self, ref: SourceRef) -> SourceProbe:
+        raise NotImplementedError
 
     def fetch(
         self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720
-    ) -> Path: ...
+    ) -> Path:
+        raise NotImplementedError
 
-    def live_url(self, ref: SourceRef) -> str | None: ...
+    def live_url(self, ref: SourceRef) -> str | None:
+        raise NotImplementedError
