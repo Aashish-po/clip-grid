@@ -265,6 +265,11 @@ def _backend_runs() -> list[TestEntry]:
         ),
         ("hashtags made without an AI", ["tests/test_hashtags.py", BASE], "local"),
         (
+            "subtitle sidecar export (SRT/VTT)",
+            ["tests/test_subtitles.py", BASE],
+            "local",
+        ),
+        (
             "live recording stops and empty stream URLs",
             ["tests/test_live.py", BASE],
             "local",
@@ -688,6 +693,42 @@ def _backend_runs() -> list[TestEntry]:
                 "pytest",
                 "-q",
                 "tests/test_mcp_conformance.py",
+            ],
+            "local",
+        ),
+        (
+            "publish: X and LinkedIn adapters and contract",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_publish_x_linkedin.py",
+            ],
+            "local",
+        ),
+        (
+            "interop: OTIO document and NLE exporters contract",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_interop_otio.py",
+                "tests/test_interop_export.py",
+            ],
+            "local",
+        ),
+        (
+            "ingestion adapters: 8 sources contract, SSRF, caps",
+            ["-m", "pytest", "-q", "tests/test_ingest_sources.py"],
+            "local",
+        ),
+        (
+            "interop: subtitle sidecar parity",
+            [
+                "-m",
+                "pytest",
+                "-q",
+                "tests/test_subtitles.py",
             ],
             "local",
         ),

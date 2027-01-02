@@ -1,13 +1,13 @@
 {
   "generated_from": "app/server.py, app/routers/*.py",
-  "count": 191,
+  "count": 194,
   "routes": [
     {
       "method": "GET",
       "path": "/api/app/capabilities",
       "endpoint": "app_capabilities",
       "kind": "internal_api",
-      "source": "app/server.py:623",
+      "source": "app/server.py:636",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -17,7 +17,7 @@
       "path": "/api/app/launch",
       "endpoint": "app_launch",
       "kind": "internal_api",
-      "source": "app/server.py:635",
+      "source": "app/server.py:648",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -27,7 +27,7 @@
       "path": "/api/app/quit",
       "endpoint": "app_quit",
       "kind": "internal_api",
-      "source": "app/server.py:648",
+      "source": "app/server.py:661",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -37,7 +37,7 @@
       "path": "/robots.txt",
       "endpoint": "robots",
       "kind": "html",
-      "source": "app/server.py:663",
+      "source": "app/server.py:675",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -47,7 +47,7 @@
       "path": "/sitemap.xml",
       "endpoint": "sitemap",
       "kind": "html",
-      "source": "app/server.py:673",
+      "source": "app/server.py:685",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -57,7 +57,7 @@
       "path": "/healthz",
       "endpoint": "healthz",
       "kind": "html",
-      "source": "app/server.py:701",
+      "source": "app/server.py:713",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -67,7 +67,7 @@
       "path": "/brand/{name}",
       "endpoint": "brand",
       "kind": "html",
-      "source": "app/server.py:729",
+      "source": "app/server.py:741",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -77,7 +77,7 @@
       "path": "/assets/{name}",
       "endpoint": "asset",
       "kind": "html",
-      "source": "app/server.py:744",
+      "source": "app/server.py:756",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -87,7 +87,7 @@
       "path": "/favicon.ico",
       "endpoint": "favicon",
       "kind": "html",
-      "source": "app/server.py:760",
+      "source": "app/server.py:772",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -97,7 +97,7 @@
       "path": "/api/public",
       "endpoint": "public_config",
       "kind": "internal_api",
-      "source": "app/server.py:768",
+      "source": "app/server.py:780",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -107,7 +107,7 @@
       "path": "/api/auth/me",
       "endpoint": "me",
       "kind": "auth",
-      "source": "app/server.py:781",
+      "source": "app/server.py:793",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -117,7 +117,7 @@
       "path": "/api/status",
       "endpoint": "status",
       "kind": "internal_api",
-      "source": "app/server.py:790",
+      "source": "app/server.py:802",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -127,7 +127,7 @@
       "path": "/api/sync",
       "endpoint": "sync",
       "kind": "internal_api",
-      "source": "app/server.py:857",
+      "source": "app/server.py:869",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -137,7 +137,17 @@
       "path": "/media/{job_id}/{filename}",
       "endpoint": "serve_media",
       "kind": "media",
-      "source": "app/server.py:877",
+      "source": "app/server.py:889",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/{job_id}/clips/{clip_id}/subtitle",
+      "endpoint": "subtitle_sidecar",
+      "kind": "public_api",
+      "source": "app/server.py:925",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -147,7 +157,7 @@
       "path": "/pub/{token}.mp4",
       "endpoint": "public_clip",
       "kind": "media",
-      "source": "app/server.py:915",
+      "source": "app/server.py:950",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -157,7 +167,7 @@
       "path": "/api/notifications",
       "endpoint": "notifications_list",
       "kind": "internal_api",
-      "source": "app/server.py:936",
+      "source": "app/server.py:971",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -167,7 +177,7 @@
       "path": "/api/notifications/read",
       "endpoint": "notifications_read",
       "kind": "internal_api",
-      "source": "app/server.py:944",
+      "source": "app/server.py:979",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -177,7 +187,7 @@
       "path": "/api/system/version",
       "endpoint": "system_version",
       "kind": "internal_api",
-      "source": "app/server.py:952",
+      "source": "app/server.py:987",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -187,7 +197,7 @@
       "path": "/api/system/update",
       "endpoint": "system_update",
       "kind": "internal_api",
-      "source": "app/server.py:981",
+      "source": "app/server.py:1016",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -767,7 +777,7 @@
       "path": "/api/upload",
       "endpoint": "create_from_file",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:185",
+      "source": "app/routers/dashboard.py:205",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -777,7 +787,7 @@
       "path": "/api/upload/start",
       "endpoint": "upload_start",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:299",
+      "source": "app/routers/dashboard.py:319",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -787,7 +797,7 @@
       "path": "/api/upload/{upid}/{n}",
       "endpoint": "upload_part",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:365",
+      "source": "app/routers/dashboard.py:385",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -797,7 +807,7 @@
       "path": "/api/upload/{upid}/finish",
       "endpoint": "upload_finish",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:400",
+      "source": "app/routers/dashboard.py:420",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -807,7 +817,7 @@
       "path": "/api/upload/{upid}",
       "endpoint": "upload_cancel",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:463",
+      "source": "app/routers/dashboard.py:483",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -817,7 +827,7 @@
       "path": "/api/overview",
       "endpoint": "overview",
       "kind": "internal_api",
-      "source": "app/routers/dashboard.py:475",
+      "source": "app/routers/dashboard.py:495",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -868,6 +878,26 @@
       "endpoint": "list_inbox",
       "kind": "internal_api",
       "source": "app/routers/inbox.py:28",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{jid}/clips/{cid}/export",
+      "endpoint": "export_clip_interop",
+      "kind": "public_api",
+      "source": "app/routers/interop.py:106",
+      "auth": "session",
+      "router_target": null,
+      "public_scopes": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/jobs/{jid}/clips/{cid}/exports/{filename}",
+      "endpoint": "download_clip_export",
+      "kind": "public_api",
+      "source": "app/routers/interop.py:227",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1367,7 +1397,7 @@
       "path": "/api/auth/password",
       "endpoint": "change_password",
       "kind": "auth",
-      "source": "app/routers/settings.py:84",
+      "source": "app/routers/settings.py:86",
       "auth": "none",
       "router_target": null,
       "public_scopes": []
@@ -1377,7 +1407,7 @@
       "path": "/api/settings/posting",
       "endpoint": "set_posting_settings",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:104",
+      "source": "app/routers/settings.py:106",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1387,7 +1417,7 @@
       "path": "/api/account/delete",
       "endpoint": "delete_account",
       "kind": "auth",
-      "source": "app/routers/settings.py:121",
+      "source": "app/routers/settings.py:123",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1397,7 +1427,7 @@
       "path": "/api/site-cookies",
       "endpoint": "site_cookies_get",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:190",
+      "source": "app/routers/settings.py:192",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1407,7 +1437,7 @@
       "path": "/api/site-cookies",
       "endpoint": "site_cookies_put",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:196",
+      "source": "app/routers/settings.py:198",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1417,7 +1447,7 @@
       "path": "/api/youtube-cookies",
       "endpoint": "yt_cookies_get",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:204",
+      "source": "app/routers/settings.py:206",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1427,7 +1457,7 @@
       "path": "/api/youtube-cookies",
       "endpoint": "yt_cookies_put",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:210",
+      "source": "app/routers/settings.py:212",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1437,7 +1467,7 @@
       "path": "/api/settings",
       "endpoint": "get_settings",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:220",
+      "source": "app/routers/settings.py:222",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1447,7 +1477,7 @@
       "path": "/api/settings",
       "endpoint": "update_settings",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:227",
+      "source": "app/routers/settings.py:229",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1457,7 +1487,7 @@
       "path": "/api/ai",
       "endpoint": "get_ai",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:257",
+      "source": "app/routers/settings.py:259",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1467,7 +1497,7 @@
       "path": "/api/ai",
       "endpoint": "update_ai",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:290",
+      "source": "app/routers/settings.py:292",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1477,7 +1507,7 @@
       "path": "/api/ai",
       "endpoint": "patch_ai",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:331",
+      "source": "app/routers/settings.py:333",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1487,7 +1517,7 @@
       "path": "/api/usage",
       "endpoint": "ai_usage",
       "kind": "public_api",
-      "source": "app/routers/settings.py:405",
+      "source": "app/routers/settings.py:407",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1497,7 +1527,7 @@
       "path": "/api/v1/console/keys",
       "endpoint": "console_list_keys",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:421",
+      "source": "app/routers/settings.py:423",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1507,7 +1537,7 @@
       "path": "/api/v1/console/keys",
       "endpoint": "console_create_key",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:429",
+      "source": "app/routers/settings.py:431",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1517,7 +1547,7 @@
       "path": "/api/v1/console/keys/{key_id}/rotate",
       "endpoint": "console_rotate_key",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:448",
+      "source": "app/routers/settings.py:450",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1527,7 +1557,7 @@
       "path": "/api/v1/console/keys/{key_id}",
       "endpoint": "console_revoke_key",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:459",
+      "source": "app/routers/settings.py:461",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1537,7 +1567,7 @@
       "path": "/api/v1/console/usage",
       "endpoint": "console_api_usage",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:470",
+      "source": "app/routers/settings.py:472",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1547,7 +1577,7 @@
       "path": "/api/v1/console/webhooks",
       "endpoint": "console_list_api_webhooks",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:478",
+      "source": "app/routers/settings.py:480",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1577,7 +1607,7 @@
       "path": "/api/ai/models",
       "endpoint": "list_ai_models",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:542",
+      "source": "app/routers/settings.py:541",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1587,7 +1617,7 @@
       "path": "/api/ai/test",
       "endpoint": "test_ai",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:578",
+      "source": "app/routers/settings.py:577",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1597,7 +1627,7 @@
       "path": "/api/ai/usage",
       "endpoint": "read_ai_usage",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:601",
+      "source": "app/routers/settings.py:600",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1607,7 +1637,7 @@
       "path": "/api/apps",
       "endpoint": "get_apps",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:629",
+      "source": "app/routers/settings.py:628",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1617,7 +1647,7 @@
       "path": "/api/apps",
       "endpoint": "update_app",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:636",
+      "source": "app/routers/settings.py:635",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1627,7 +1657,7 @@
       "path": "/oauth/{platform}/start",
       "endpoint": "connect_start",
       "kind": "auth",
-      "source": "app/routers/settings.py:652",
+      "source": "app/routers/settings.py:651",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1637,7 +1667,7 @@
       "path": "/oauth/{platform}/callback",
       "endpoint": "connect_callback",
       "kind": "auth",
-      "source": "app/routers/settings.py:662",
+      "source": "app/routers/settings.py:661",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1647,7 +1677,7 @@
       "path": "/oauth/instagram/choose",
       "endpoint": "connect_instagram_choice",
       "kind": "auth",
-      "source": "app/routers/settings.py:707",
+      "source": "app/routers/settings.py:706",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1657,7 +1687,7 @@
       "path": "/api/accounts",
       "endpoint": "list_accounts",
       "kind": "auth",
-      "source": "app/routers/settings.py:718",
+      "source": "app/routers/settings.py:717",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1667,7 +1697,7 @@
       "path": "/api/accounts/{aid}",
       "endpoint": "disconnect_account",
       "kind": "auth",
-      "source": "app/routers/settings.py:724",
+      "source": "app/routers/settings.py:723",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1677,7 +1707,7 @@
       "path": "/api/webhooks",
       "endpoint": "get_webhooks",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:752",
+      "source": "app/routers/settings.py:751",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1687,7 +1717,7 @@
       "path": "/api/webhooks",
       "endpoint": "save_webhooks",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:761",
+      "source": "app/routers/settings.py:760",
       "auth": "session",
       "router_target": null,
       "public_scopes": []
@@ -1697,7 +1727,7 @@
       "path": "/api/webhooks/test",
       "endpoint": "test_webhook",
       "kind": "internal_api",
-      "source": "app/routers/settings.py:782",
+      "source": "app/routers/settings.py:781",
       "auth": "session",
       "router_target": null,
       "public_scopes": []

@@ -1064,6 +1064,14 @@ const PLATFORM_LABEL: Record<string, string> = {
   instagram: "Instagram",
   tiktok: "TikTok",
 };
+const OPTIONAL_PLATFORM_LABEL: Record<string, string> = {
+  x: "X",
+  linkedin: "LinkedIn",
+};
+const ALL_PLATFORM_LABEL: Record<string, string> = {
+  ...PLATFORM_LABEL,
+  ...OPTIONAL_PLATFORM_LABEL,
+};
 
 const WEBHOOK_EVENTS = [
   "clip.created",
@@ -1840,7 +1848,7 @@ function PlatformCard({
   ready: boolean;
   onSaved: (platform: string, patch: Partial<AppInfo>) => void;
 }) {
-  const label = PLATFORM_LABEL[platform] ?? platform;
+  const label = ALL_PLATFORM_LABEL[platform] ?? platform;
   const atLimit = (accounts?.length ?? 0) >= PLATFORM_ACCOUNT_LIMIT;
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
@@ -2724,11 +2732,11 @@ export default function SettingsPage() {
           />
         ) : (
           connected &&
-          Object.hasOwn(PLATFORM_LABEL, connected) && (
+          Object.hasOwn(ALL_PLATFORM_LABEL, connected) && (
             <Notice
               message={{
                 tone: "ok",
-                text: `${PLATFORM_LABEL[connected]} connected${name ? `: ${name}` : "."}`,
+                text: `${ALL_PLATFORM_LABEL[connected]} connected${name ? `: ${name}` : "."}`,
               }}
             />
           )
@@ -2747,7 +2755,16 @@ export default function SettingsPage() {
         )}
         {status.status === "ready" && (!admin || apps.status !== "loading") && (
           <div className="platform-grid">
-            {Object.keys(PLATFORM_LABEL).map((platform) => {
+            {[
+              ...Object.keys(PLATFORM_LABEL),
+              ...Object.keys(OPTIONAL_PLATFORM_LABEL).filter(
+                (p) =>
+                  (apps.status === "ready" && Boolean(apps.data[p])) ||
+                  Boolean(status.data.connect?.[p]) ||
+                  (accounts.status === "ready" &&
+                    accounts.data.some((a) => a.platform === p)),
+              ),
+            ].map((platform) => {
               const info =
                 apps.status === "ready" ? apps.data[platform] : undefined;
               return (

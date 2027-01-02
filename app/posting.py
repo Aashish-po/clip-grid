@@ -20,7 +20,10 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy import exc
 
-from . import accounts, alerts, creators, ctx, db, jobs, live
+from app.publish.base import PublishError, PublishResult
+
+from . import accounts, alerts, creators, ctx, db, jobs
+from .publish import registry as _publish_registry
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,8 @@ except ModuleNotFoundError:
 # Legacy in-memory mirror kept for tests/compat; production state lives in db.posts.
 _unused_posts: list[dict[str, Any]] = []
 _enqueue_lock = threading.RLock()
+_worker_lock = threading.Lock()
+_worker_thread: threading.Thread | None = None
 _wake = threading.Event()
 PENDING_REVIEW = "pending_review"
 SCHEDULED = "scheduled"
@@ -106,7 +111,7 @@ def cancel_clip_deliveries(job_id: str, clip_id: str) -> bool:
     with db.engine.connect() as conn:
         conn.execute(
             db.posts.update()
-            .where(scope, db.posts.c.state.in_((SCHEDULED, PENDING_REVIEW)))
+            .where(scope, db.posts.c.state.in_(OPEN_STATES[:1] + (PENDING_REVIEW,)))
             .values(state=CANCELLED, updated_at=time.time())
         )
         active = conn.execute(
@@ -146,9 +151,9 @@ def _map_rights(source_rights: str) -> Any:
     return mapping.get(source_rights, Rights.UNVERIFIED)
 
 
-def _map_platform(platform: str) -> str:
+def _map_platform(platform_name: str) -> str:
     """Normalize platform string for policy engine."""
-    return platform.lower()
+    return platform_name.lower()
 
 
 def _get_source_rights(job: Mapping[str, Any], clip: Mapping[str, Any]) -> str:
@@ -169,13 +174,10 @@ def _decide_post_rights(
     allow_below_minimum: bool = False,
     manual: bool = False,
 ) -> tuple[bool, str, float | None]:
-    """
-    Make a policy decision for posting.
-    Returns (allowed, reason, veto_until).
-    """
+    """Make a policy decision for posting. Returns (allowed, reason, veto_until)."""
     source_rights = _get_source_rights(job, clip)
     rights = _map_rights(source_rights)
-    platform = _map_platform(str(account.get("platform") or ""))
+    platform_name = _map_platform(str(account.get("platform") or ""))
     autonomy = account.get("autonomy", 1)
 
     creator = creators.get(str(job.get("creator") or "")) or creators.DEFAULTS
@@ -202,10 +204,12 @@ def _decide_post_rights(
     with db.engine.connect() as conn:
         daily_count = int(
             conn.execute(
-                sa.text("""
-                SELECT COUNT(*) FROM posts
-                WHERE user_id = :uid AND account_id = :aid AND state = 'published' AND posted_at >= :today
-            """),
+                sa.text(
+                    """
+                    SELECT COUNT(*) FROM posts
+                    WHERE user_id = :uid AND account_id = :aid AND state = 'published' AND posted_at >= :today
+                    """
+                ),
                 {"uid": ctx.uid(), "aid": account["id"], "today": today_start},
             ).scalar()
             or 0
@@ -213,10 +217,12 @@ def _decide_post_rights(
 
         last_post = float(
             conn.execute(
-                sa.text("""
-                SELECT MAX(posted_at) FROM posts
-                WHERE user_id = :uid AND account_id = :aid AND state = 'published'
-            """),
+                sa.text(
+                    """
+                    SELECT MAX(posted_at) FROM posts
+                    WHERE user_id = :uid AND account_id = :aid AND state = 'published'
+                    """
+                ),
                 {"uid": ctx.uid(), "aid": account["id"]},
             ).scalar()
             or 0.0
@@ -233,7 +239,7 @@ def _decide_post_rights(
 
     decision = check_post(
         rights=rights,
-        platform=platform,
+        platform=platform_name,
         requested_level=requested_level,
         kill_switch=kill_switch,
         quiet_hours=quiet_hours,
@@ -301,7 +307,6 @@ def _save_post_row(
             job_id=job["id"],
             clip_id=clip["id"],
             clip_version=clip_version,
-            # Standalone videos have no creator, but the outbox requires a string.
             creator_id=str(job.get("creator") or ""),
             account_id=account["id"],
             account_name=account["name"],
@@ -326,6 +331,24 @@ def _save_post_row(
     return int(pk[0]), True
 
 
+def _fallback_post_url(platform: str | None, remote_id: str | None) -> str:
+    if not remote_id:
+        return ""
+    plat = str(platform or "").lower()
+    rid = str(remote_id)
+    if plat == "youtube":
+        return f"https://www.youtube.com/shorts/{rid}"
+    if plat == "x":
+        return f"https://x.com/i/web/status/{rid}"
+    if plat == "linkedin":
+        return f"https://www.linkedin.com/feed/update/{rid}"
+    if plat == "facebook":
+        return f"https://www.facebook.com/watch/?v={rid}"
+    if plat == "instagram":
+        return f"https://www.instagram.com/reel/{rid}/"
+    return f"https://{plat}.com/watch?v={rid}" if plat else ""
+
+
 def _mirror_post(post_id: int) -> None:
     """Copy the post's state onto its clip so the clip card can show it."""
     with db.engine.connect() as conn:
@@ -342,6 +365,10 @@ def _mirror_post(post_id: int) -> None:
     if job is None:
         return
 
+    stored_url = str(getattr(post_row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(post_row.platform, post_row.platform_post_id)
+    stored_url = str(getattr(post_row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(post_row.platform, post_row.platform_post_id)
     clip = next((c for c in job["clips"] if c["id"] == post_row.clip_id), None)
     if clip is not None:
         clip.setdefault("posts", {})[str(post_row.id)] = {
@@ -349,9 +376,7 @@ def _mirror_post(post_id: int) -> None:
             "account_name": post_row.account_name,
             "platform": post_row.platform,
             "state": post_row.state,
-            "url": f"https://{post_row.platform}.com/watch?v={post_row.platform_post_id}"
-            if post_row.platform_post_id
-            else "",
+            "url": url,
             "due_at": post_row.scheduled_at,
             "error": post_row.decision_reason if post_row.state == FAILED else None,
         }
@@ -387,9 +412,9 @@ def enqueue_with_results(
         if manual:
             if not acc or acc.get("id") != aid or not accounts.account_ready(acc)[0]:
                 raise InvalidSelection("One or more accounts are unavailable.")
-            platform = acc["platform"]
-            counts[platform] = counts.get(platform, 0) + 1
-            if counts[platform] > limit:
+            platform_name = acc["platform"]
+            counts[platform_name] = counts.get(platform_name, 0) + 1
+            if counts[platform_name] > limit:
                 raise InvalidSelection(f"Choose up to {limit} accounts per platform.")
         if not acc:
             continue
@@ -521,6 +546,8 @@ def _caption(clip: Mapping[str, Any], creator: Mapping[str, Any]) -> str:
 
 def _post_row_to_dict(row: Any) -> dict[str, Any]:
     """Convert a database row to a dict for compatibility."""
+    stored_url = str(getattr(row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(row.platform, row.platform_post_id)
     return {
         "id": str(row.id),
         "user": row.user_id,
@@ -536,14 +563,76 @@ def _post_row_to_dict(row: Any) -> dict[str, Any]:
         "title": row.title,
         "score": row.score,
         "tries": row.attempt,
-        "url": f"https://{row.platform}.com/watch?v={row.platform_post_id}"
-        if row.platform_post_id
-        else "",
+        "url": url,
         "remote_id": row.platform_post_id or "",
         "error": row.decision_reason if row.state == FAILED else None,
         "views": row.views,
         "veto_until": row.veto_until,
     }
+
+
+def _extract_remote_id(publish_result: PublishResult) -> str:
+    """Extract a remote identifier across PublishResult mapping and attribute forms."""
+    for key in ("remote_id", "post_id", "external_id", "id", "remote_handle", "url"):
+        val = (
+            publish_result.get(key)
+            if isinstance(publish_result, Mapping)
+            else getattr(publish_result, key, None)
+        )
+        if not val:
+            val = getattr(publish_result, key, None)
+        if val:
+            return str(val)
+    return ""
+
+
+def _extract_remote_url(publish_result: PublishResult) -> str:
+    if isinstance(publish_result, Mapping):
+        val = publish_result.get("url")
+        if val:
+            return str(val)
+    val = getattr(publish_result, "url", None)
+    return str(val) if val else ""
+
+
+def _resolve_delivery_mode(
+    platform_name: str,
+    creator: Mapping[str, Any],
+    caps: Mapping[str, Any],
+    row_publish_mode: str | None = None,
+) -> str:
+    """Determine the adapter delivery mode separately from creator privacy."""
+    explicit = str(row_publish_mode or "").strip().lower()
+    privacy = str(creator.get("privacy") or "").strip().lower()
+    supported = [str(m).lower() for m in (caps.get("modes") or ())]
+
+    if explicit and explicit != "auto":
+        mode = explicit
+    elif privacy == "public":
+        mode = "direct"
+    elif privacy in ("draft", "private"):
+        mode = privacy
+    elif privacy == "unlisted" and platform_name in ("youtube", "tiktok"):
+        mode = "unlisted"
+    elif supported:
+        mode = supported[0]
+    else:
+        mode = "direct" if privacy in ("", "public") else privacy
+
+    if supported and mode not in supported:
+        if (
+            explicit in ("", "auto")
+            and privacy in ("", "private")
+            and "direct" in supported
+            and platform_name not in ("x", "linkedin")
+        ):
+            return "direct"
+        if mode in ("draft", "private") and mode not in supported:
+            raise PublishError(
+                f"{platform_name} does not support {mode!r} publishing mode.",
+                code="MEDIA",
+            )
+    return mode
 
 
 def _run_post(post_id: int) -> None:
@@ -642,6 +731,9 @@ def _run_post(post_id: int) -> None:
         return
     ctx.bump()
 
+    account_name = str(acc["name"]) if acc is not None else str(row.account_name)
+    title = "Clip"
+
     try:
         if job is None or not clip or clip.get("status") != "done":
             raise RuntimeError("The clip no longer exists or is not finished.")
@@ -657,7 +749,7 @@ def _run_post(post_id: int) -> None:
             )
         )
         if variant and not (Path(str(job["dir"])) / "clips" / str(variant)).is_file():
-            variant = None  # a variant that was deleted or never written: post the shared file
+            variant = None
         path = (
             Path(str(job["dir"])) / "clips" / str(variant)
             if variant
@@ -669,26 +761,42 @@ def _run_post(post_id: int) -> None:
         title = str(clip.get("title") or clip.get("hook") or "Clip")
         cap = _caption(clip, creator)
 
-        remote_id: str | None = None
-        if acc["platform"] == "youtube":
-            remote_id, _url = accounts.youtube_upload(
-                acc,
-                path,
-                title,
-                cap + "\n\n#Shorts",
-                clip.get("hashtags") or [],
-                creator["privacy"],
+        platform_name = str(acc.get("platform") or "")
+        adapter_entry = _publish_registry.get(platform_name)
+        if adapter_entry is None:
+            raise RuntimeError(
+                f"No publish adapter registered for platform {platform_name!r}."
             )
-        elif acc["platform"] == "instagram":
-            remote_id, _url = accounts.instagram_upload(
-                acc, path, f"{title}\n\n{cap}", str(job["id"])
-            )
-        elif acc["platform"] == "tiktok":
-            remote_id, _url = accounts.tiktok_upload(
-                acc, path, f"{title}\n\n{cap}", creator["privacy"]
-            )
-        else:
-            raise RuntimeError("That kind of account is no longer supported.")
+        adapter = adapter_entry()
+        caps_fn = getattr(adapter, "capabilities", None)
+        caps = caps_fn() if callable(caps_fn) else {}
+        delivery_mode = _resolve_delivery_mode(
+            platform_name,
+            creator,
+            caps if isinstance(caps, Mapping) else {},
+            getattr(row, "publish_mode", None),
+        )
+        publish_at: float | None = None
+        if (
+            isinstance(caps, Mapping)
+            and caps.get("supports_native_schedule")
+            and row.scheduled_at is not None
+            and float(row.scheduled_at) > now
+        ):
+            publish_at = float(row.scheduled_at)
+
+        publish_result: PublishResult = adapter.publish(
+            acc,
+            path=path,
+            title=title,
+            caption=cap,
+            mode=delivery_mode,
+            publish_at=publish_at,
+            job_id=str(job["id"]),
+        )
+
+        remote_id = _extract_remote_id(publish_result)
+        remote_url = _extract_remote_url(publish_result)
 
         with db.engine.connect() as conn:
             conn.execute(
@@ -698,6 +806,8 @@ def _run_post(post_id: int) -> None:
                     state=PUBLISHED,
                     platform_post_id=remote_id,
                     remote_handle=remote_id,
+                    remote_url=remote_url or None,
+                    publish_mode=delivery_mode,
                     posted_at=now,
                     updated_at=now,
                     error_class=None,
@@ -722,7 +832,9 @@ def _run_post(post_id: int) -> None:
 
     except Exception as e:  # noqa: BLE001
         error_msg = str(e)[-300:]
-        permanent = isinstance(e, accounts.TokenRefreshError) and not e.retryable
+        permanent = (isinstance(e, accounts.TokenRefreshError) and not e.retryable) or (
+            isinstance(e, PublishError) and e.permanent
+        )
         error_class = (
             "permanent" if permanent or int(row.attempt or 0) >= 2 else "transient"
         )
@@ -773,41 +885,50 @@ def _run_post(post_id: int) -> None:
                 )
             conn.commit()
     else:
-        # A logging failure must never put a successful upload back on the queue.
-        creators.log(str(row.creator_id), f"Posted to {acc['name']}: {title}")
+        creators.log(str(row.creator_id), f"Posted to {account_name}: {title}")
 
     _mirror_post(post_id)
 
 
 def _reconcile_state(row: Any) -> str:
     """After a crash, ask the platform whether the post landed before retrying it."""
-    # Already committed to the platform before the crash: keep it published even
-    # if the platform check is unavailable now.
     if row.platform_post_id:
         return PUBLISHED
-    if str(row.platform) != "youtube":
-        return PROCESSING
     acc = accounts.get(row.account_id)
     if not acc:
         return PROCESSING
+    platform_name = str(row.platform)
     try:
         with ctx.as_user(str(row.user_id)):
-            exists = accounts.youtube_video_exists(acc, str(row.remote_handle))
-    except Exception:  # noqa: BLE001 - unknown must not publish a duplicate
+            if platform_name == "youtube":
+                exists = accounts.youtube_video_exists(acc, str(row.remote_handle))
+                return PUBLISHED if exists else PROCESSING
+            adapter_entry = _publish_registry.get(platform_name)
+            adapter = adapter_entry()
+            info = adapter.remote_state(acc, str(row.remote_handle))
+    except PublishError as exc:
+        if platform_name == "linkedin" and exc.code == "SCOPE":
+            # Write-only member token cannot read Posts; preserve state without failing.
+            return PROCESSING
         return PROCESSING
-    return PUBLISHED if exists else PROCESSING
+    except Exception:  # noqa: BLE001
+        return PROCESSING
+    if not isinstance(info, Mapping):
+        return PROCESSING
+    state = str(info.get("state") or "").lower()
+    exists_val = info.get("exists")
+    # Lookup timeout/unavailable must never be treated as confirmed absence.
+    if exists_val is None or state in ("error", "unknown", "unavailable"):
+        return PROCESSING
+    if state == "published" or (exists_val is True and state == ""):
+        return PUBLISHED
+    if state == "failed":
+        return FAILED
+    return PROCESSING
 
 
 def reconcile() -> int:
-    """
-    Reconcile half-finished posts after a crash.
-
-    For posts in 'uploading' or 'processing' state with a remote_handle,
-    query the platform through that handle. If the platform confirms the post,
-    move it to 'published'. If not, move it to 'retry_wait' or 'failed'.
-
-    Returns the number of rows healed.
-    """
+    """Reconcile half-finished posts after a crash. Returns the number of rows healed."""
     healed = 0
     now = time.time()
 
@@ -836,8 +957,6 @@ def reconcile() -> int:
                 healed += 1
                 continue
 
-            # A crash left this post mid-upload. The platform may or may not have
-            # accepted it, so check the stored handle before deciding to retry.
             state = _reconcile_state(row)
             with db.engine.connect() as conn:
                 conn.execute(
@@ -875,7 +994,7 @@ def reconcile() -> int:
                     )
                     conn.commit()
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception at app/posting.py:723: %s", exc)
+                logger.debug("Ignored exception during reconcile cleanup: %s", exc)
             healed += 1
 
     return healed
@@ -891,14 +1010,78 @@ def _upload(uid: str, post_id: int) -> None:
         _wake.set()
 
 
+_stop_event = threading.Event()
+
+
+def start() -> None:
+    """Start the background posting worker thread if it is not already running."""
+    global _worker_thread
+    with _worker_lock:
+        if _worker_thread is not None and _worker_thread.is_alive():
+            return
+        _stop_event.clear()
+        worker = threading.Thread(target=_run, name="posting-worker", daemon=True)
+        worker.start()
+        _worker_thread = worker
+
+
+def shutdown() -> None:
+    """Signal the posting worker to stop waiting on future ticks."""
+    _stop_event.set()
+    _wake.set()
+
+
+def _retry_delay_s(attempt: int) -> float:
+    """Exponential retry delay in seconds for transient post failures."""
+    return float(min(3600, 60 * (2 ** max(0, int(attempt) - 1))))
+
+
+def reschedule_retries(now: float | None = None) -> int:
+    """Return due RETRY_WAIT posts to SCHEDULED without altering attempt counts."""
+    ts = time.time() if now is None else now
+    moved = 0
+    with db.engine.begin() as conn:
+        waiting = conn.execute(
+            sa.select(
+                db.posts.c.id,
+                db.posts.c.attempt,
+                db.posts.c.updated_at,
+            ).where(db.posts.c.state == RETRY_WAIT)
+        ).fetchall()
+        for row in waiting:
+            delay = _retry_delay_s(int(row.attempt or 1))
+            if float(row.updated_at or 0.0) + delay <= ts:
+                res = conn.execute(
+                    db.posts.update()
+                    .where(
+                        sa.and_(
+                            db.posts.c.id == row.id,
+                            db.posts.c.state == RETRY_WAIT,
+                        )
+                    )
+                    .values(
+                        state=SCHEDULED,
+                        scheduled_at=ts,
+                        updated_at=ts,
+                    )
+                )
+                moved += int(res.rowcount or 0)
+    return moved
+
+
 def _run() -> None:
     """Main posting loop - processes due posts."""
     active: dict[tuple[str, str], threading.Thread] = {}
     while True:
+        if _stop_event.is_set():
+            break
         _wake.wait(2)
         _wake.clear()
+        if _stop_event.is_set():
+            break
         active = {key: worker for key, worker in active.items() if worker.is_alive()}
         now = time.time()
+        reschedule_retries(now)
 
         with db.engine.connect() as conn:
             due_rows = conn.execute(
@@ -912,7 +1095,6 @@ def _run() -> None:
                 .order_by(db.posts.c.scheduled_at, db.posts.c.id)
             ).fetchall()
 
-        # Serialize each account so the next policy check sees the previous upload.
         seen = set(active)
         for row in due_rows:
             if len(active) >= 4:
@@ -930,273 +1112,7 @@ def _run() -> None:
                 )
                 worker.start()
                 active[key] = worker
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception at app/posting.py:762: %s", exc)
-
-        with db.engine.connect() as conn:
-            retry_rows = conn.execute(
-                db.posts.select().where(db.posts.c.state == RETRY_WAIT)
-            ).fetchall()
-
-        for row in retry_rows:
-            if row.updated_at and (now - float(row.updated_at)) > 600.0:
-                with db.engine.connect() as conn:
-                    conn.execute(
-                        db.posts.update()
-                        .where(db.posts.c.id == row.id, db.posts.c.state == RETRY_WAIT)
-                        .values(
-                            state=SCHEDULED,
-                            scheduled_at=now + 60.0,
-                            error_class=None,
-                            decision_reason="",
-                            updated_at=now,
-                        )
-                    )
-                    conn.commit()
-
-
-def _stats_for_user(uid: str) -> None:
-    """Update view stats for a user's recent posts."""
-    with db.engine.connect() as conn:
-        recent = conn.execute(
-            db.posts.select().where(
-                sa.and_(
-                    db.posts.c.user_id == uid,
-                    db.posts.c.state == PUBLISHED,
-                    db.posts.c.posted_at >= time.time() - 14 * 86400,
+            except Exception:
+                logger.exception(
+                    "Could not schedule upload worker for delivery %s", row.id
                 )
-            )
-        ).fetchall()
-
-    if not recent:
-        return
-
-    by_account: dict[Any, list[Any]] = {}
-    for row in recent:
-        by_account.setdefault(row.account_id, []).append(row)
-
-    for aid, rows in by_account.items():
-        acc = accounts.get(aid)
-        if not acc:
-            continue
-
-        if acc["platform"] == "youtube":
-            remote_ids = [str(r.platform_post_id) for r in rows if r.platform_post_id]
-            if remote_ids:
-                views = accounts.youtube_views(acc, remote_ids)
-                with db.engine.connect() as conn:
-                    for row in rows:
-                        if row.platform_post_id in views:
-                            conn.execute(
-                                db.posts.update()
-                                .where(db.posts.c.id == row.id)
-                                .values(
-                                    views=views[row.platform_post_id],
-                                    updated_at=time.time(),
-                                )
-                            )
-                    conn.commit()
-        elif acc["platform"] == "instagram":
-            with db.engine.connect() as conn:
-                for row in rows:
-                    if row.platform_post_id:
-                        v = accounts.instagram_views(acc, str(row.platform_post_id))
-                        if v is not None:
-                            conn.execute(
-                                db.posts.update()
-                                .where(db.posts.c.id == row.id)
-                                .values(
-                                    views=v,
-                                    updated_at=time.time(),
-                                )
-                            )
-                conn.commit()
-
-
-def _stats() -> None:
-    """Background thread to update view stats."""
-    while True:
-        with db.engine.connect() as conn:
-            uids = conn.execute(sa.select(db.posts.c.user_id).distinct()).fetchall()
-
-        for (uid,) in uids:
-            try:
-                if uid:
-                    with ctx.as_user(str(uid)):
-                        _stats_for_user(str(uid))
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Ignored exception at app/posting.py:857: %s", exc)
-        time.sleep(1800)
-
-
-def overview() -> dict[str, Any]:
-    """Get posting overview for the current user."""
-    uid = ctx.uid()
-    today = time.strftime("%Y-%m-%d", time.localtime(time.time()))
-
-    with db.engine.connect() as conn:
-        posts = conn.execute(
-            db.posts.select().where(db.posts.c.user_id == uid)
-        ).fetchall()
-
-    all_cs = creators.all_creators()
-    all_js = jobs.list_jobs()
-
-    rows: list[dict[str, Any]] = []
-    for c in all_cs:
-        js = [j for j in all_js if j["creator"] == c["id"]]
-        clips = [k for j in js for k in j["clips"] if k.get("status") == "done"]
-        ps = [p for p in posts if p.creator_id == c["id"]]
-        views = sum(int(p.views or 0) for p in ps)
-        rows.append(
-            {
-                "id": c["id"],
-                "name": c["name"],
-                "state": "recording"
-                if live.active_for(str(c["id"]))
-                else "waiting"
-                if c["auto_watch"] and c["channel"]
-                else "idle",
-                "autopost": bool(c["autopost"]) and bool(c["accounts"]),
-                "clips_today": sum(
-                    1
-                    for k in clips
-                    if time.strftime(
-                        "%Y-%m-%d", time.localtime(float(k.get("made_at") or 0))
-                    )
-                    == today
-                ),
-                "clips_total": len(clips),
-                "posted_today": sum(
-                    1
-                    for p in ps
-                    if p.state == PUBLISHED
-                    and time.strftime(
-                        "%Y-%m-%d", time.localtime(float(p.posted_at or 0))
-                    )
-                    == today
-                ),
-                "posted_total": sum(1 for p in ps if p.state == PUBLISHED),
-                "queued": sum(1 for p in ps if p.state in OPEN_STATES),
-                "failed": sum(1 for p in ps if p.state == FAILED),
-                "views": views,
-                "earnings": round(views / 1000.0 * float(c["rate_per_1k"]), 2),
-            }
-        )
-
-    names = {c["id"]: c["name"] for c in all_cs}
-
-    queue = sorted(
-        (p for p in posts if p.state in OPEN_STATES),
-        key=lambda p: float(p.scheduled_at or 0),
-    )
-    done = sorted(
-        (p for p in posts if p.state in (PUBLISHED, FAILED)),
-        key=lambda p: -float(p.posted_at or p.scheduled_at or 0),
-    )[:15]
-
-    show = [
-        {
-            **_post_row_to_dict(p),
-            "creator_name": names.get(p.creator_id, ""),
-        }
-        for p in [*queue, *done]
-    ]
-
-    days = [
-        time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * i))
-        for i in range(13, -1, -1)
-    ]
-    made: dict[str, int] = {d: 0 for d in days}
-    posted: dict[str, int] = {d: 0 for d in days}
-    views_by_day: dict[str, int] = {d: 0 for d in days}
-    for j in all_js:
-        for k in j["clips"]:
-            d = time.strftime(
-                "%Y-%m-%d",
-                time.localtime(float(k.get("made_at") or j["created"])),
-            )
-            if k.get("status") == "done" and d in made:
-                made[d] += 1
-    for p in posts:
-        if p.state == PUBLISHED and p.posted_at:
-            d = time.strftime("%Y-%m-%d", time.localtime(float(p.posted_at)))
-            if d in posted:
-                posted[d] += 1
-                views_by_day[d] += int(p.views or 0)
-    daily = [
-        {
-            "day": d,
-            "clips": made[d],
-            "posted": posted[d],
-            "views": views_by_day[d],
-        }
-        for d in days
-    ]
-
-    return {
-        "paused": accounts.settings()["paused"],
-        "creators": rows,
-        "posts": show,
-        "daily": daily,
-        "alerts": alerts.configured(),
-        "recording": len(live.active_mine()),
-    }
-
-
-def digest_text() -> str:
-    o = overview()
-    lines = ["ClipGrid daily summary"]
-    for r in o["creators"]:
-        lines.append(
-            f"- {r['name']}: {r['state']}, {r['clips_today']} clips today, {r['posted_today']} posted today, "
-            f"{r['queued']} waiting, {r['failed']} failed, {r['views']} views"
-        )
-    if not o["creators"]:
-        lines.append("No creators set up yet.")
-    if o["paused"]:
-        lines.append("Posting is paused.")
-    return "\n".join(lines)
-
-
-_started = False
-
-
-def start() -> None:
-    """Initialize posting system and start background threads."""
-    global _started
-    if _started:
-        return
-    _started = True
-    healed = reconcile()
-    if healed:
-        print(f"Reconciled {healed} half-finished posts on startup")
-
-    if on_clip_ready not in jobs.on_clip_ready:
-        jobs.on_clip_ready.append(on_clip_ready)
-    threading.Thread(target=_run, daemon=True).start()
-    threading.Thread(target=_stats, daemon=True).start()
-    threading.Thread(
-        target=alerts.digest_loop, args=(digest_text,), daemon=True
-    ).start()
-    threading.Thread(
-        target=alerts.keep_awake_loop,
-        args=(
-            lambda: (
-                bool(live.active())
-                or any(p.state in OPEN_STATES for p in _get_all_posts())
-            ),
-        ),
-        daemon=True,
-    ).start()
-
-
-def shutdown() -> None:
-    """Graceful shutdown: stop posting background threads."""
-    # Signal _run to stop by setting a flag; the loop checks it
-
-
-def _get_all_posts() -> Sequence[Any]:
-    """Helper to get all posts for keep_awake check."""
-    with db.engine.connect() as conn:
-        return conn.execute(db.posts.select()).fetchall()

@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
+import httpx
 from fastapi import (
     APIRouter,
     Body,
@@ -45,6 +46,7 @@ from app import (
     media,
     posting,
     safe,
+    safe_outbound,
     schemas,
     usage,
 )
@@ -963,3 +965,24 @@ def shared_safe_outbound_url(url: str) -> str:
         )
     )
     return clean
+
+
+def fetch_with_hop_validation(
+    client: httpx.Client,
+    url: str,
+    *,
+    method: str = "GET",
+    **kwargs: Any,
+) -> httpx.Response:
+    """Fetch *url* following redirects, validating every hop before sending it.
+
+    Delegates to ``safe_outbound.fetch_with_hop_validation`` using the caller's
+    *client* without taking ownership of or closing its transport.
+    """
+    return safe_outbound.fetch_with_hop_validation(
+        client,
+        method,
+        url,
+        follow_redirects=True,
+        **kwargs,
+    )

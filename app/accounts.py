@@ -21,6 +21,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from . import config, ctx
+from .publish import registry as _publish_registry
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +72,30 @@ IG_UPLOAD = "https://rupload.facebook.com/ig-api-upload/v21.0"
 IG_GRAPH = "https://graph.facebook.com/v27.0"
 TT = "https://open.tiktokapis.com/v2"
 TT_SCOPES = "user.info.basic,video.publish"
-PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}
+X_SCOPES = "tweet.read tweet.write users.read media.write offline.access"
+LI_SCOPES = "openid profile w_member_social"
 MAX_ACCOUNTS_PER_PLATFORM = 5
+
+# Derive PLATFORM_NAMES and APP_FOR from the publish adapter registry.
+_DISPLAY = {
+    "youtube": "YouTube",
+    "instagram": "Instagram",
+    "tiktok": "TikTok",
+    "facebook": "Facebook",
+    "x": "X",
+    "linkedin": "LinkedIn",
+}
+_APP_MAP = {
+    "youtube": "google",
+    "instagram": "instagram",
+    "tiktok": "tiktok",
+    "x": "x",
+    "linkedin": "linkedin",
+    "facebook": "facebook",
+}
+_PUBLISH_ADAPTERS = _publish_registry.all()
+PLATFORM_NAMES = {p: _DISPLAY.get(p, p.title()) for p in _PUBLISH_ADAPTERS}
+APP_FOR = {p: _APP_MAP.get(p, p) for p in _PUBLISH_ADAPTERS}
 
 
 def _dir() -> Path:
@@ -127,8 +150,25 @@ APPS = {
         "CLIPGRID_TIKTOK_CLIENT_KEY",
         "CLIPGRID_TIKTOK_CLIENT_SECRET",
     ),
+    "x": (
+        "Client ID",
+        "Client secret",
+        "CLIPGRID_X_CLIENT_ID",
+        "CLIPGRID_X_CLIENT_SECRET",
+    ),
+    "linkedin": (
+        "Client ID",
+        "Client secret",
+        "CLIPGRID_LINKEDIN_CLIENT_ID",
+        "CLIPGRID_LINKEDIN_CLIENT_SECRET",
+    ),
+    "facebook": (
+        "Facebook app ID",
+        "Facebook app secret",
+        "CLIPGRID_FB_APP_ID",
+        "CLIPGRID_FB_SECRET",
+    ),
 }
-APP_FOR = {"youtube": "google", "instagram": "instagram", "tiktok": "tiktok"}
 _apps_seen: dict[str, Any] = {"at": None, "data": {}}
 
 
@@ -255,12 +295,16 @@ def save_app(
     return apps_public()
 
 
+_x_verifiers: dict[str, str] = {}
+
+
 def _new_state(platform: str) -> str:
     state = secrets.token_urlsafe(16)
     with _lock:
         for k in [k for k, v in list(_states.items()) if time.time() - v[1] > 900]:
             _states.pop(k, None)
             _instagram_choices.pop(k, None)
+            _x_verifiers.pop(k, None)
         _states[state] = (ctx.uid(), time.time(), platform)
     return state
 
@@ -276,6 +320,16 @@ def _take_state(state: str, platform: str) -> None:
         ):
             raise ValueError("This sign-in has expired. Press Connect again.")
         del _states[state]
+
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .decode("ascii")
+        .rstrip("=")
+    )
+    return verifier, challenge
 
 
 def connect_url(platform: str) -> str:
@@ -315,16 +369,154 @@ def connect_url(platform: str) -> str:
                 "state": state,
             }
         )
-    return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(
-        {
-            "client_key": cid,
-            "redirect_uri": redirect,
-            "response_type": "code",
-            "scope": TT_SCOPES,
-            "disable_auto_auth": "1",
-            "state": state,
-        }
+    if platform == "tiktok":
+        return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(
+            {
+                "client_key": cid,
+                "redirect_uri": redirect,
+                "response_type": "code",
+                "scope": TT_SCOPES,
+                "disable_auto_auth": "1",
+                "state": state,
+            }
+        )
+    if platform == "x":
+        verifier, challenge = _pkce_pair()
+        with _lock:
+            _x_verifiers[state] = verifier
+        return "https://x.com/i/oauth2/authorize?" + urlencode(
+            {
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": redirect,
+                "scope": X_SCOPES,
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+    if platform == "linkedin":
+        scopes = (config.env("CLIPGRID_LINKEDIN_SCOPES") or LI_SCOPES).strip()
+        return "https://www.linkedin.com/oauth/v2/authorization?" + urlencode(
+            {
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": redirect,
+                "scope": scopes,
+                "state": state,
+            }
+        )
+    raise ValueError(
+        f"Connecting {PLATFORM_NAMES.get(platform, platform)} is not supported."
     )
+
+
+def _x_finish(code: str, state: str) -> dict[str, Any]:
+    with _lock:
+        verifier = _x_verifiers.pop(state, "")
+    cid, secret = app_keys("x")
+    auth_header = base64.b64encode(f"{cid}:{secret}".encode()).decode("ascii")
+    data = {
+        "code": code,
+        "grant_type": "authorization_code",
+        "client_id": cid,
+        "redirect_uri": redirect_for("x"),
+        "code_verifier": verifier,
+    }
+    tok: dict[str, Any] = _check(
+        httpx.post(
+            "https://api.x.com/2/oauth2/token",
+            data=data,
+            headers={"Authorization": f"Basic {auth_header}"},
+            timeout=30,
+        ),
+        "X sign-in",
+    ).json()
+    access_token = str(tok.get("access_token") or "").strip()
+    if not access_token:
+        raise ValueError("X did not return an access token.")
+    me: dict[str, Any] = _check(
+        httpx.get(
+            "https://api.x.com/2/users/me",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=30,
+        ),
+        "Reading the X account",
+    ).json()
+    user = me.get("data") if isinstance(me, dict) else {}
+    uid = str((user or {}).get("id") or "").strip()
+    username = str(
+        (user or {}).get("username") or (user or {}).get("name") or uid
+    ).strip()
+    if not uid:
+        raise ValueError("X did not return a user ID.")
+    acc: dict[str, Any] = {
+        "id": f"x_{uid}",
+        "platform": "x",
+        "name": f"@{username}"
+        if username and not username.startswith("@")
+        else username,
+        "added": time.time(),
+        "external_id": uid,
+        "access_token": access_token,
+        "refresh_token": str(tok.get("refresh_token") or ""),
+        "expires": time.time() + int(tok.get("expires_in", 7200)) - 60,
+        "scopes": str(tok.get("scope") or X_SCOPES).split(),
+    }
+    _put(acc)
+    return acc
+
+
+def _linkedin_finish(code: str) -> dict[str, Any]:
+    cid, secret = app_keys("linkedin")
+    tok: dict[str, Any] = _check(
+        httpx.post(
+            "https://www.linkedin.com/oauth/v2/accessToken",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_for("linkedin"),
+                "client_id": cid,
+                "client_secret": secret,
+            },
+            timeout=30,
+        ),
+        "LinkedIn sign-in",
+    ).json()
+    access_token = str(tok.get("access_token") or "").strip()
+    if not access_token:
+        raise ValueError("LinkedIn did not return an access token.")
+    me: dict[str, Any] = _check(
+        httpx.get(
+            "https://api.linkedin.com/v2/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=30,
+        ),
+        "Reading the LinkedIn profile",
+    ).json()
+    member_id = str(me.get("sub") or "").strip()
+    if not member_id:
+        raise ValueError("LinkedIn did not return a member ID.")
+    display_name = str(me.get("name") or me.get("email") or member_id).strip()
+    raw_scope = str(
+        tok.get("scope") or config.env("CLIPGRID_LINKEDIN_SCOPES") or LI_SCOPES
+    )
+    scopes = [s.strip() for s in raw_scope.replace(",", " ").split() if s.strip()]
+    acc: dict[str, Any] = {
+        "id": f"li_{member_id}",
+        "platform": "linkedin",
+        "name": display_name,
+        "added": time.time(),
+        "member_id": member_id,
+        "author_urn": f"urn:li:person:{member_id}",
+        "target_type": "member",
+        "access_token": access_token,
+        "refresh_token": str(tok.get("refresh_token") or ""),
+        "expires": time.time() + int(tok.get("expires_in", 3600)) - 60,
+        "scopes": scopes,
+    }
+    _put(acc)
+    return acc
 
 
 def connect_finish(platform: str, code: str, state: str) -> dict[str, Any]:
@@ -332,11 +524,19 @@ def connect_finish(platform: str, code: str, state: str) -> dict[str, Any]:
     code = (code or "").split("#")[0]  # Instagram adds "#_" to the code
     if not code:
         raise ValueError("The platform did not send a sign-in code. Try again.")
-    return {
+    if platform == "x":
+        return _x_finish(code, state)
+    handlers = {
         "youtube": _youtube_finish,
         "instagram": _instagram_finish,
         "tiktok": _tiktok_finish,
-    }[platform](code)
+        "linkedin": _linkedin_finish,
+    }
+    if platform not in handlers:
+        raise ValueError(
+            f"Connecting {PLATFORM_NAMES.get(platform, platform)} is not supported."
+        )
+    return handlers[platform](code)
 
 
 # ------------------------------------------------------------------ links the platforms can fetch a clip from
@@ -794,6 +994,9 @@ def youtube_upload(
     privacy: str,
 ) -> tuple[str, str]:
     token = _yt_token(acc)
+    mapped_privacy = {"direct": "public", "draft": "private"}.get(
+        str(privacy or "").lower(), str(privacy or "private").lower()
+    )
     meta = {
         "snippet": {
             "title": re.sub(r"[<>]", "", title)[:100] or "Clip",
@@ -802,7 +1005,7 @@ def youtube_upload(
             "categoryId": "20",
         },
         "status": {
-            "privacyStatus": privacy,
+            "privacyStatus": mapped_privacy,
             "selfDeclaredMadeForKids": False,
             "paidProductPlacementDetails": {"hasPaidProductPlacement": False},
             "containsSyntheticMedia": False,

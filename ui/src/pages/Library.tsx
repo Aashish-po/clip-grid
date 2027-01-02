@@ -36,6 +36,25 @@ interface LibraryResponse {
   unaddressableCount: number;
 }
 
+type TimelineExportFormat = "otio" | "premiere_xml" | "fcpxml";
+type SubtitleExportFormat = "srt" | "vtt";
+type ExportFormat = TimelineExportFormat | SubtitleExportFormat;
+
+function isSubtitleFormat(
+  format: ExportFormat,
+): format is SubtitleExportFormat {
+  return format === "srt" || format === "vtt";
+}
+
+function triggerDownload(url: string, filename: string): void {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export default function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -43,10 +62,14 @@ export default function LibraryPage() {
   const [grouped, setGrouped] = useState(true);
   const [removedKeys, setRemovedKeys] = useState<string[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [exportingKeys, setExportingKeys] = useState<Record<string, boolean>>(
+    {},
+  );
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [postTargets, setPostTargets] = useState<LibraryClip[] | null>(null);
   const [previewClip, setPreviewClip] = useState<LibraryClip | null>(null);
+  const [exportMenuKey, setExportMenuKey] = useState<string | null>(null);
   const filters: FilterState = readFilters(searchParams);
   const {
     data: pollData,
@@ -158,6 +181,73 @@ export default function LibraryPage() {
     setSelectedIds((prev) =>
       prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key],
     );
+  };
+
+  const handleExport = async (item: LibraryClip, format: ExportFormat) => {
+    const key = clipKey(item.jobId, item.clipId);
+    if (exportingKeys[key]) return;
+    setExportMenuKey(null);
+    setExportingKeys((prev) => ({ ...prev, [key]: true }));
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      if (isSubtitleFormat(format)) {
+        const safeBase =
+          (item.title || item.clipId).replace(/[^\w.\- ]+/g, "").trim() ||
+          item.clipId;
+        const filename = `${safeBase}.${format}`;
+        const url = `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/subtitle?format=${encodeURIComponent(format)}`;
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) {
+          let detail = "";
+          try {
+            const body = (await resp.json()) as { detail?: string };
+            detail = body?.detail ? String(body.detail) : "";
+          } catch {
+            detail = "";
+          }
+          throw new Error(detail || `Could not export ${filename} (${resp.status}).`);
+        }
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          triggerDownload(blobUrl, filename);
+        } finally {
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        }
+        setStatusMsg(`Exported ${filename}.`);
+        return;
+      }
+
+      const res = await apiFetch<{
+        filename: string;
+        url: string;
+        handleS?: number;
+      }>(
+        `/api/jobs/${encodeURIComponent(item.jobId)}/clips/${encodeURIComponent(item.clipId)}/export`,
+        {
+          method: "POST",
+          body: JSON.stringify({ format }),
+        },
+      );
+      setStatusMsg(
+        res.handleS && res.handleS > 0
+          ? `Exported ${res.filename} with ${res.handleS}s handles.`
+          : `Exported ${res.filename}.`,
+      );
+      triggerDownload(res.url, res.filename);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not export this clip.",
+      );
+    } finally {
+      setExportingKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
   };
 
   const handleAction = async (
@@ -532,6 +622,50 @@ export default function LibraryPage() {
                             >
                               →
                             </button>
+                            <div className="relative">
+                              <button
+                                type="button"
+                                aria-label={`Export ${item.title || "clip"}`}
+                                aria-expanded={exportMenuKey === key}
+                                disabled={Boolean(exportingKeys[key])}
+                                onClick={() =>
+                                  setExportMenuKey((cur) =>
+                                    cur === key ? null : key,
+                                  )
+                                }
+                                className="px-2.5 py-1 bg-surface-1/90 border border-line rounded-md text-fg text-xs font-medium hover:border-line-input transition-colors"
+                              >
+                                Export
+                              </button>
+                              {exportMenuKey === key && (
+                                <div
+                                  role="menu"
+                                  className="absolute bottom-full left-0 mb-1 min-w-36 rounded-md border border-line bg-surface-2 py-1 z-20"
+                                >
+                                  {(
+                                    [
+                                      ["otio", "OTIO timeline"],
+                                      ["premiere_xml", "Premiere XML"],
+                                      ["fcpxml", "FCPXML"],
+                                      ["srt", "SRT sidecar"],
+                                      ["vtt", "VTT sidecar"],
+                                    ] as const
+                                  ).map(([fmt, label]) => (
+                                    <button
+                                      key={fmt}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() =>
+                                        void handleExport(item, fmt)
+                                      }
+                                      className="block w-full px-3 py-1.5 text-left text-xs text-fg hover:bg-surface-1 transition-colors"
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </ClipMediaPreview>
 

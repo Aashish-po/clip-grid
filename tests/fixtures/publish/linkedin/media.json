@@ -1,0 +1,9 @@
+{
+  "scenario": "media",
+  "expected_error": "MEDIA",
+  "status_code": 400,
+  "body": {
+    "serviceErrorCode": 1,
+    "message": "Video duration or encoding is not supported."
+  }
+}

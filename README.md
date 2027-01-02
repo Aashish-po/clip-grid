@@ -267,11 +267,32 @@ Read this honestly: it is a starter set, not a quality claim. With no AI configu
 clipgrid/
 ├── app/                    # Python backend (FastAPI server, ingest, ASR, live loop, brain, render, posting)
 │   ├── api/                # Versioned public /api/v1 surface: keys, deps, quotas, idempotency, webhooks
-│   ├── mcp/                # MCP server (Streamable HTTP): credit machine, approval, tool registry
-│   ├── core/               # Typed config, error hierarchy, structured logging, per-stage metrics
 │   ├── domain/             # Ownership rights & deterministic publishing policy engine
 │   ├── fonts/              # Bundled OFL typefaces (Anton, Archivo Black, Poppins)
-│   └── workers/            # Thread pools (CPU, GPU, IO) and user-aware job queues
+│   ├── mcp/                # MCP server (Streamable HTTP): credit machine, approval, tool registry
+│   ├── routers/            # HTTP route handlers (Dashboard, Studio, Library, Scheduler, Creators, Campaigns, ...)
+│   ├── reframe/            # Auto-reframe camera plan (shots, track, speaker, camera, plan)
+│   ├── speech/             # Typed word/sentence contract, diarization, envelope, edit, timemap, master
+│   ├── understand/         # Evidence channels & measurement harness (audio, frames, vision, judges, metrics)
+│   ├── scoring/            # Leaf scoring package (fuse, normalize, rank, weights)
+│   ├── ingest/             # yt-dlp VOD ingestion & stream probing
+│   ├── edit/               # Clip edit intents, planner, timeline, versions
+│   ├── interop/            # FCPXML, Premiere XML, subtitles, manifest handling
+│   ├── publish/            # Social platform adapters & upload orchestration
+│   ├── presentation/       # Aspects, grouping, keywords, speakers, styles
+│   ├── server.py           # FastAPI entry point, routing, Gate middleware, auth, rate limiting
+│   ├── config.py           # Environment parsing, feature flags, runtime configuration
+│   ├── ai.py               # AI provider adapters, fallback chains, token accounting
+│   ├── brain.py            # LLM prompt orchestration
+│   ├── db.py               # SQLite / PostgreSQL schema & queries
+│   ├── render.py           # FFmpeg 9:16 layouts, word captions, thumbnails
+│   ├── live.py             # Rolling stream buffers, live capture, trigger detection
+│   ├── media.py            # yt-dlp ingestion, stream probing, audio extraction
+│   ├── jobs.py             # Job queues, worker pools, task lifecycle
+│   ├── storage.py          # Per-user disk quotas & retention cleanup
+│   ├── ctx.py              # Request/user context & frontend sync counters
+│   ├── safe.py             # Input/output sanitization
+│   └── ...                 # accounts, admin, campaigns, creators, discover, hooks, notices, quality, tools, updates, usage
 ├── ui/                     # Frontend application (React, TypeScript, Vite)
 │   ├── brand/              # Proprietary brand marks (excluded from MIT License)
 │   └── src/                # Pages, reusable components, typed API clients, CSS design tokens

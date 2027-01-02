@@ -222,24 +222,30 @@ def _key(word: str) -> str:
 
 
 def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str, Any]]]:
-    out: list[list[dict[str, Any]]] = []
-    cur: list[dict[str, Any]] = []
-    for w in words:
-        item = dict(w)
-        w_str = str(item.get("w", ""))
-        w_start = float(item.get("s", 0.0))
-        if cur and (
-            len(cur) >= per
-            or sum(len(str(x.get("w", ""))) for x in cur) + len(w_str) > 16
-            or w_start - float(cur[-1].get("e", 0.0)) > 0.45
-            or str(cur[-1].get("w", ""))[-1:] in ".?!"
+    step = max(1, int(per))
+    grouped: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+
+    for word in words:
+        item = dict(word)
+        word_text = str(item.get("w", ""))
+        word_start = float(item.get("s", 0.0))
+        if current and (
+            len(current) >= step
+            or sum(len(str(entry.get("w", ""))) for entry in current) + len(word_text)
+            > config.CAPTION_GROUP_CHARS
+            or word_start - float(current[-1].get("e", 0.0))
+            > config.CAPTION_GROUP_GAP_S
+            or str(current[-1].get("w", ""))[-1:] in ".?!"
         ):
-            out.append(cur)
-            cur = []
-        cur.append(item)
-    if cur:
-        out.append(cur)
-    return out
+            grouped.append(current)
+            current = []
+        current.append(item)
+
+    if current:
+        grouped.append(current)
+
+    return grouped
 
 
 def geometry(
@@ -1031,3 +1037,112 @@ def render_clip(
             variants=variants,
             out_fps=_resolve_out_fps(),
         )
+
+
+def render_extended_clip(
+    src: Path,
+    out_dir: Path,
+    name: str,
+    *,
+    start: float,
+    end: float,
+    layout: str = "blur",
+    aspect_ratio: str = "9:16",
+    face: Sequence[int | float] | None = None,
+    src_w: int = 0,
+    src_h: int = 0,
+    speaker: float | None = None,
+) -> Path:
+    """Render an extended handle window without caption burn-in (DS-10).
+
+    Runs inside a short temp directory under ``config.DATA_DIR / "tmp"`` before
+    moving ``<name>.mp4`` into *out_dir*. Never touches existing base clip files.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_root = config.DATA_DIR / "tmp"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    profile = aspects.profile_for(aspect_ratio)
+    out_w, out_h = int(profile["w"]), int(profile["h"])
+    out_fps = _resolve_out_fps()
+    dur = max(0.1, float(end) - float(start))
+    with tempfile.TemporaryDirectory(prefix="ext_", dir=str(tmp_root)) as tmp:
+        work = Path(tmp)
+        target = work / f"{name}.mp4"
+        if src_w > 0 and src_h > 0:
+            resolved_layout, fg_h, _hy, _cy = geometry(
+                src_w, src_h, layout, out_w, out_h
+            )
+            if resolved_layout == "gameplay" and not (face and len(face) == 4):
+                resolved_layout = "crop"
+            graph = _filter(
+                resolved_layout,
+                fg_h,
+                facecam=face,
+                out_w=out_w,
+                out_h=out_h,
+                speaker=speaker,
+                out_fps=out_fps,
+            ).rstrip(";")
+            # Strip trailing [v0] label for direct -filter_complex output mapping.
+            if graph.endswith("[v0]"):
+                graph = graph[:-4] + "[vout]"
+                filter_args = [
+                    "-filter_complex",
+                    graph,
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "0:a?",
+                ]
+            else:
+                filter_args = ["-vf", graph]
+        else:
+            filter_args = [
+                "-vf",
+                (
+                    f"fps={out_fps},scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
+                    f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+                ),
+            ]
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            f"{max(0.0, float(start)):.3f}",
+            "-t",
+            f"{dur:.3f}",
+            "-i",
+            str(src),
+            *filter_args,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            str(config.BASE_CRF),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(target),
+        ]
+        p = subprocess.run(
+            cmd,
+            cwd=work,
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=NO_WINDOW,
+            timeout=RENDER_SECONDS,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"Extended render failed: {p.stderr[-800:]}")
+        dest = out_dir / f"{name}.mp4"
+        shutil.move(str(target), str(dest))
+        return dest

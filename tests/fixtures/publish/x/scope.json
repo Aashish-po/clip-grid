@@ -1,0 +1,9 @@
+{
+  "scenario": "scope",
+  "expected_error": "SCOPE",
+  "status_code": 403,
+  "body": {
+    "title": "Forbidden",
+    "detail": "Your app does not have tweet.write permission."
+  }
+}
