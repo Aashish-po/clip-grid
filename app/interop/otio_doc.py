@@ -37,7 +37,7 @@ class OtioUnavailableError(RuntimeError):
 def require_otio() -> Any:
     """Import and return ``opentimelineio``, or raise ``OtioUnavailableError``."""
     try:
-        import opentimelineio as otio  # type: ignore[import-untyped]
+        import opentimelineio as otio  # type: ignore[import-not-found]
     except ImportError as exc:
         raise OtioUnavailableError(
             "OpenTimelineIO is not installed. Install opentimelineio>=0.17,<0.18 "

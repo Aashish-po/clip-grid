@@ -273,7 +273,9 @@ class FacebookAdapter(PublishAdapter):
         video_id = str(init_body.get("video_id") or init_body.get("media_id") or "")
         upload_url = str(init_body.get("upload_url") or "")
         chunk_size = int(init_body.get("chunk_size") or 64 * 1024 * 1024)
-        total_chunks = int(init_body.get("total_chunks") or -(-total_bytes // chunk_size))
+        total_chunks = int(
+            init_body.get("total_chunks") or -(-total_bytes // chunk_size)
+        )
 
         if not video_id and not upload_url:
             raise PublishError(

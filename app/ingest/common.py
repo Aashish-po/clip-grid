@@ -160,9 +160,18 @@ def stream_download(
                         p = urlparse(current)
                         loc = f"{p.scheme}://{p.netloc}{loc}"
                     # Strip bearer token on cross-origin redirects.
-                    if bearer_token and urlparse(current).netloc and urlparse(loc).netloc and urlparse(current).netloc != urlparse(loc).netloc:
+                    if (
+                        bearer_token
+                        and urlparse(current).netloc
+                        and urlparse(loc).netloc
+                        and urlparse(current).netloc != urlparse(loc).netloc
+                    ):
                         # Remove Authorization header for this hop
-                        new_headers = {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
+                        new_headers = {
+                            k: v
+                            for k, v in (headers or {}).items()
+                            if k.lower() != "authorization"
+                        }
                         headers = new_headers
                         bearer_token = None
                     current = validate_outbound_url(loc)
