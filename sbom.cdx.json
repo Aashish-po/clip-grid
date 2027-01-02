@@ -239,6 +239,30 @@
     },
     {
       "type": "library",
+      "name": "otio-fcp-adapter",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "otio-fcpx-xml-adapter",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "yt-dlp",
       "version": "2026.12.12",
       "licenses": [

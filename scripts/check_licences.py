@@ -64,7 +64,8 @@ MANUAL = {
     "websockets": "BSD-3-Clause",
     # Metadata reports human-readable "Apache Software License" (not SPDX "Apache-2.0").
     "opentimelineio": "Apache-2.0",
-    # Pillow 13.0.0 is MIT; bundled dependency, not distributed binary.
+    "otio-fcp-adapter": "Apache-2.0",
+    "otio-fcpx-xml-adapter": "Apache-2.0",  # Pillow 13.0.0 is MIT; bundled dependency, not distributed binary.
     "pillow": "MIT",
     # Playwright 1.66.0 is Apache-2.0; installed in dev deps only.
     "playwright": "Apache-2.0",

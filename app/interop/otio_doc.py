@@ -216,7 +216,9 @@ def _resolve_source_duration(
                 if val > 0:
                     return val
             except (TypeError, ValueError):
-                logger.debug("Ignoring invalid %s value for source duration: %r", field, raw)
+                logger.debug(
+                    "Ignoring invalid %s value for source duration: %r", field, raw
+                )
     return max((e for _s, e in kept), default=0.0)
 
 
