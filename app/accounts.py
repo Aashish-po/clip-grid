@@ -288,8 +288,8 @@ def save_app(
         tmp.write_text(json.dumps(data), encoding="utf-8")
         try:
             tmp.chmod(0o600)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Could not set secure permissions on %s: %s", tmp, exc)
         tmp.replace(_apps_file())
         _apps_seen["at"] = None
     return apps_public()
