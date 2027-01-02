@@ -138,9 +138,30 @@ def _perform_write(
     if tool_name == "jobs.submit":
         from ... import jobs as _jobs
 
-        if args.get("url") and not _jobs.validate_source_url(str(args["url"])):
+        raw_source = args.get("source")
+        if raw_source is None and args.get("url"):
+            raw_source = {"url": args["url"]}
+        if not isinstance(raw_source, dict):
+            return {"error": "jobs.submit requires a URL source"}
+        if "path" in raw_source or raw_source.get("type") not in (None, "url"):
+            return {"error": "jobs.submit accepts URL sources only"}
+
+        try:
+            url = _jobs.validate_source_url(raw_source.get("url"))
+        except ValueError:
             return {"error": "invalid source url"}
-        job = _jobs.create(**{k: v for k, v in args.items() if k != "job_id"})
+        if not url:
+            return {"error": "invalid source url"}
+
+        options = args.get("options", {})
+        if not isinstance(options, dict):
+            return {"error": "jobs.submit options must be an object"}
+        source = {"type": "url", "url": url}
+        job = _jobs.create(
+            source=source,
+            options=options,
+            creator=args.get("creator"),
+        )
         _jobs.enqueue(job)
         return {"tool": "jobs.submit", "job_id": job.get("id"), "state_changed": True}
 

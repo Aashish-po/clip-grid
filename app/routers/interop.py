@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -111,7 +110,12 @@ def _resolve_media_item(
 
     clip_file = clip.get("file")
     if clip_file and job.get("dir"):
-        candidate = Path(str(job["dir"])) / "clips" / str(clip_file)
+        try:
+            job_dir = resolve_within(config.DATA_DIR, str(job["dir"]))
+            clips_dir = resolve_within(job_dir, "clips")
+            candidate = resolve_within(clips_dir, str(clip_file))
+        except ValueError:
+            raise HTTPException(404, "Clip media not found") from None
         if candidate.is_file():
             cut_start = float(clip.get("start") or 0.0)
             cut_end = float(clip.get("end") or cut_start)
@@ -235,7 +239,7 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
                     allowed_root=tmp_root,
                 )
             dest = export_dir / out_filename
-            shutil.move(str(staged), str(dest))
+            os.replace(str(staged), str(dest))
     except (
         otio_doc.OtioUnavailableError,
         premiere_xml.AdapterUnavailableError,

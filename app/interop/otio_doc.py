@@ -16,6 +16,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,11 @@ from app.interop.path_guard import resolve_within
 logger = logging.getLogger(__name__)
 
 _META_PASSTHROUGH_KEYS = ("file", "layout", "facecam", "src_offset", "src_end")
+_NTSC_RATES = (
+    (23.976, Fraction(24000, 1001)),
+    (29.97, Fraction(30000, 1001)),
+    (59.94, Fraction(60000, 1001)),
+)
 
 
 class OtioUnavailableError(RuntimeError):
@@ -55,7 +61,7 @@ def available_adapters() -> list[str]:
 def resolve_fps(
     job: Mapping[str, Any],
     camera_plan: Mapping[str, Any] | None = None,
-) -> float | int:
+) -> Fraction | int:
     """Derive timeline fps from job metadata or camera plan, else renderer default."""
     candidates: list[Any] = [
         job.get("fps"),
@@ -69,20 +75,33 @@ def resolve_fps(
         camera_plan.get("fps") if isinstance(camera_plan, Mapping) else None,
     ]
     for raw in candidates:
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            val = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if val > 0:
-            return int(val) if val.is_integer() else round(val, 3)
+        rate = _rate_fraction(raw)
+        if rate is not None:
+            return int(rate) if rate.denominator == 1 else rate
     return render._resolve_out_fps()
 
 
-def to_frames(seconds: float, rate: float) -> int:
+def _rate_fraction(raw: Any) -> Fraction | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        rate = Fraction(str(raw))
+    except (OverflowError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if rate <= 0:
+        return None
+    for nominal, ntsc_rate in _NTSC_RATES:
+        if abs(float(rate) - nominal) <= 0.001:
+            return ntsc_rate
+    return rate
+
+
+def to_frames(seconds: float, rate: Fraction | float) -> int:
     """Convert seconds to integer frame count at *rate* (no float RationalTime values)."""
-    return round(float(seconds) * float(rate))
+    exact_rate = _rate_fraction(rate)
+    if exact_rate is None:
+        raise ValueError("Frame rate must be a positive number")
+    return round(Fraction(str(seconds)) * exact_rate)
 
 
 def relative_media_url(
@@ -246,7 +265,7 @@ def _resolve_media_url(
 def _build_markers(
     timeline: Timeline,
     clip: Mapping[str, Any],
-    rate: float,
+    rate: Fraction | int,
     *,
     cut_start_frame: int = 0,
 ) -> list[dict[str, Any]]:
@@ -357,6 +376,7 @@ def build_spec(
     )
     resolved_plan = _load_camera_plan(job, clip, camera_plan)
     rate = resolve_fps(job, resolved_plan)
+    rate_value = float(rate)
     kept = _resolve_kept_ranges(tl)
     src_dur = _resolve_source_duration(job, clip, kept, source_duration)
     target_url = _resolve_media_url(job, clip, tl, media_url, export_dir)
@@ -507,7 +527,7 @@ def build_spec(
         "name": title,
         "timeline_id": tl.timeline_id,
         "timeline_digest": tl.digest(),
-        "rate": rate,
+        "rate": rate_value,
         "global_start_frame": 0,
         "tracks": {
             "video": video_clips,
@@ -520,7 +540,7 @@ def build_spec(
             "clipgrid": {
                 "timeline_id": tl.timeline_id,
                 "timeline_digest": tl.digest(),
-                "fps": rate,
+                "fps": rate_value,
                 "camera": camera_meta,
                 "brand": brand_meta,
                 "publish": publish_meta,
