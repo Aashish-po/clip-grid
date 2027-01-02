@@ -47,7 +47,12 @@ class PublicMp4Source:
         except SSRFUnsafeError as exc:
             raise ValueError(str(exc)) from exc
         with httpx.Client(timeout=30.0, follow_redirects=False) as client:
-            resp = safe_get(client, url, headers={"User-Agent": "ClipGrid/1.0"})
+            resp = safe_get(
+                client,
+                url,
+                headers={"User-Agent": "ClipGrid/1.0"},
+                headers_only=True,
+            )
             resp.raise_for_status()
             size = int(resp.headers.get("content-length", "0") or "0")
         return SourceProbe(

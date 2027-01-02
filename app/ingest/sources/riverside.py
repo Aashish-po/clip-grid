@@ -19,12 +19,14 @@ from app.ingest.common import (
 class RiversideSource:
     kind = SourceKind.RIVERSIDE
 
+    _HOSTS = ("riverside.fm", "riverside.com")
+
     def matches(self, url: str) -> bool:
         try:
             from urllib.parse import urlparse
 
             host = (urlparse(url).hostname or "").lower()
-            return host == "riverside.fm" or host.endswith(".riverside.fm")
+            return any(host == h or host.endswith("." + h) for h in self._HOSTS)
         except ValueError:
             return False
 
@@ -35,9 +37,29 @@ class RiversideSource:
         return None
 
     def _recording_id(self, ref: SourceRef) -> str:
+        import re
+        from urllib.parse import urlparse
+
         value = str(ref.get("value") or "").strip()
         if not value:
             raise ValueError("Missing Riverside recording id.")
+        if value.startswith(("http://", "https://")):
+            path = urlparse(value).path
+            m = re.search(
+                r"/recordings/([A-Za-z0-9_-]{6,})",
+                path,
+            )
+            if m:
+                return m.group(1)
+            m = re.search(
+                r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+                path,
+            )
+            if m:
+                return m.group(1)
+            raise ValueError(
+                "Could not extract a Riverside recording id from that link."
+            )
         return value
 
     def _meta(self, ref: SourceRef) -> dict[str, Any]:
@@ -54,7 +76,8 @@ class RiversideSource:
         return data if isinstance(data, dict) else {}
 
     def _download_url(self, data: dict[str, Any]) -> str:
-        # v3 response: tracks[].files[] with url + type
+        # v3 response: tracks[].files[] with download_url + type
+        video_types = {"video", "raw_video", "cloud_recording"}
         tracks = data.get("tracks")
         if isinstance(tracks, list):
             for track in tracks:
@@ -66,12 +89,12 @@ class RiversideSource:
                 for file_ in files:
                     if not isinstance(file_, dict):
                         continue
-                    url = str(file_.get("url") or "")
+                    url = str(file_.get("download_url") or "")
                     if not url:
                         continue
                     file_type = str(file_.get("type") or "").lower()
                     # Prefer video files
-                    if file_type == "video":
+                    if file_type in video_types:
                         return url
             for track in tracks:
                 if not isinstance(track, dict):
@@ -79,8 +102,8 @@ class RiversideSource:
                 files = track.get("files")
                 if isinstance(files, list):
                     for file_ in files:
-                        if isinstance(file_, dict) and file_.get("url"):
-                            return str(file_["url"])
+                        if isinstance(file_, dict) and file_.get("download_url"):
+                            return str(file_["download_url"])
         raise ValueError("Riverside returned no download link.")
 
     def probe(self, ref: SourceRef) -> SourceProbe:

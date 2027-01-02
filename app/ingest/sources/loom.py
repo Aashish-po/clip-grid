@@ -35,9 +35,18 @@ class LoomSource:
         return None
 
     def _video_id(self, ref: SourceRef) -> str:
+        import re
+        from urllib.parse import urlparse
+
         value = str(ref.get("value") or "").strip()
         if not value:
             raise ValueError("Missing Loom video id.")
+        if value.startswith(("http://", "https://")):
+            path = urlparse(value).path
+            m = re.search(r"/(?:share|embed|v)/([A-Za-z0-9_-]{8,})", path)
+            if m:
+                return m.group(1)
+            raise ValueError("Could not extract Loom video id from URL.")
         return value
 
     def _meta(self, ref: SourceRef) -> dict[str, Any]:

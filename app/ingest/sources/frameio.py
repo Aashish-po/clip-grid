@@ -35,9 +35,19 @@ class FrameioSource:
         return None
 
     def _asset_id(self, ref: SourceRef) -> str:
+        import re
+
         value = str(ref.get("value") or "").strip()
         if not value:
             raise ValueError("Missing Frame.io asset id.")
+        if value.startswith(("http://", "https://")):
+            m = re.search(
+                r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+                value,
+            )
+            if m:
+                return m.group(1)
+            raise ValueError("Could not extract Frame.io asset UUID from URL.")
         return value
 
     def _meta(self, ref: SourceRef) -> dict[str, Any]:

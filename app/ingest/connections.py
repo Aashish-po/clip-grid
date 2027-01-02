@@ -117,7 +117,7 @@ def get_connection(connection_id: str) -> dict[str, Any] | None:
     return _row_to_public(row) if row else None
 
 
-def connection_token(connection_id: str) -> str:
+def connection_token(connection_id: str, expected_provider: str | None = None) -> str:
     """Decrypted access token for a connection; raises SourceAuthError when unusable."""
     t = db.ingest_connections
     with db.engine.connect() as c:
@@ -126,6 +126,13 @@ def connection_token(connection_id: str) -> str:
         ).first()
     if row is None:
         raise SourceAuthError("Connection not found for this source.")
+    if expected_provider is not None:
+        want = str(expected_provider).strip().lower()
+        actual = str(getattr(row, "provider", "") or "").strip().lower()
+        if want and actual and actual != want:
+            raise SourceAuthError(
+                "The selected connection does not match this source type."
+            )
     if str(row.status or "active").lower() not in ("active", "connected"):
         raise SourceAuthError("The connected source account is no longer active.")
     enc = str(row.access_token_enc or "")

@@ -38,36 +38,29 @@ class ZoomSource:
         value = str(ref.get("value") or "").strip()
         if not value:
             raise ValueError("Missing Zoom recording id.")
-        # Resolve share URLs and meeting links to the meeting id/UUID.
         import re
 
-        # zoom.us/rec/share/<token> style share links carry a pwd in the query;
-        # the meeting id appears in j/ URLs.
-        m = re.search(r"zoom\.us/(?:j|rec/share)/([A-Za-z0-9._\-]{6,})", value)
+        if re.search(r"zoom\.us/rec/(?:share|play)/", value):
+            raise ValueError(
+                "Zoom share/play links cannot be used directly as a meeting ID. "
+                "Provide the meeting ID or UUID instead."
+            )
+        m = re.search(r"zoom\.us/j/([A-Za-z0-9._\-]+)", value)
         if m:
-            candidate = m.group(1)
             # j/ URLs may include a ?pwd= suffix; strip query.
-            candidate = candidate.split("?")[0]
-            return candidate
-        m = re.search(r"zoom\.us/rec/play/([A-Za-z0-9._\-]+)", value)
-        if m:
-            return m.group(1)
-        # Plain numeric meeting id.
-        m = re.match(r"^\d{6,}$", value)
-        if m:
-            return value
-        # UUID form.
-        m = re.match(
-            r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-            value,
-        )
-        if m:
-            return value
-        raise ValueError("Zoom recording id must be a meeting id, UUID, or share URL.")
+            return m.group(1).split("?")[0]
+        return value
+
+    def _encode_meeting_id(self, meeting_id: str) -> str:
+        from urllib.parse import quote
+
+        if meeting_id.startswith("/") or "//" in meeting_id:
+            return quote(quote(meeting_id, safe=""), safe="")
+        return quote(meeting_id, safe="")
 
     def _meta(self, ref: SourceRef) -> dict[str, Any]:
         token = resolve_access_token(ref)
-        meeting_id = self._recording_id(ref)
+        meeting_id = self._encode_meeting_id(self._recording_id(ref))
         url = f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings"
         headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(timeout=30.0) as client:
@@ -114,7 +107,7 @@ class ZoomSource:
                 break
         if not download_url:
             raise ValueError("Zoom recording has no downloadable MP4 file.")
-        sep = "&" if "?" in download_url else "?"
-        download_url = f"{download_url}{sep}access_token={token}"
         dest = short_dest(dest_dir, "source.mp4")
-        return stream_download(download_url, dest)
+        return stream_download(
+            download_url, dest, headers={"Authorization": f"Bearer {token}"}
+        )

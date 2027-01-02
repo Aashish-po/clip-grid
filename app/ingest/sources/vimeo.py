@@ -97,7 +97,7 @@ class VimeoSource:
                 for f in data.get("files") or []:
                     if isinstance(f, dict):
                         link = f.get("link")
-                        if link and str(link).endswith(".mp4"):
+                        if link and str(f.get("type") or "").lower() == "video/mp4":
                             download_url = str(link)
                             break
         if not download_url:
