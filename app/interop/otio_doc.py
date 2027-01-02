@@ -206,14 +206,17 @@ def _resolve_source_duration(
 ) -> float:
     if explicit is not None and explicit > 0:
         return float(explicit)
-    for raw in (job.get("duration"), clip.get("source_duration")):
+    for field, raw in (
+        ("duration", job.get("duration")),
+        ("source_duration", clip.get("source_duration")),
+    ):
         if raw is not None:
             try:
                 val = float(raw)
                 if val > 0:
                     return val
             except (TypeError, ValueError):
-                pass
+                logger.debug("Ignoring invalid %s value for source duration: %r", field, raw)
     return max((e for _s, e in kept), default=0.0)
 
 
