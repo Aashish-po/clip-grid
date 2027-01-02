@@ -6,7 +6,6 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from app import accounts
 from app.publish.base import Capabilities, PublishAdapter, PublishResult
 
 logger = logging.getLogger(__name__)
@@ -39,6 +38,8 @@ class TikTokAdapter(PublishAdapter):
         job_id: str = "",
         tags: Sequence[str] = (),
     ) -> PublishResult:
+        from app import accounts
+
         _ = (publish_at, board, on_progress, job_id, tags)
         remote_id, url = accounts.tiktok_upload(acc, path, caption or title, mode)
         return PublishResult(

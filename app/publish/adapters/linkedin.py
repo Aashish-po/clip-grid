@@ -33,10 +33,16 @@ from app.publish.capabilities import for_platform
 logger = logging.getLogger(__name__)
 
 API_BASE = "https://api.linkedin.com/rest"
-LINKEDIN_VERSION = "202601"
+LINKEDIN_VERSION = "202611"
 MEMBER_SCOPE = "w_member_social"
 ORG_SCOPE = "w_organization_social"
 _TIMEOUT = httpx.Timeout(60.0, connect=15.0)
+_LITTLE_TEXT_RESERVED = frozenset(r"\|{}@[]()<>#*_~")
+
+
+def _escape_little_text(text: str) -> str:
+    """Escape LinkedIn little text format reserved characters as literal text."""
+    return "".join(f"\\{ch}" if ch in _LITTLE_TEXT_RESERVED else ch for ch in text)
 
 
 def granted_scopes(acc: Mapping[str, Any]) -> set[str]:
@@ -272,7 +278,13 @@ class LinkedInAdapter(PublishAdapter):
         tags: Sequence[str] = (),
         job_id: str = "",
     ) -> PublishResult:
-        del mode, publish_at, board, tags, job_id
+        del publish_at, board, tags, job_id
+        mode_norm = str(mode or "").strip().lower()
+        if mode_norm in (PublishMode.DRAFT.value, PublishMode.PRIVATE.value):
+            raise PublishError(
+                f"LinkedIn does not support {mode_norm!r} publishing mode.",
+                code="MEDIA",
+            )
         headers = _headers(acc)
         author_urn, target_type = resolve_author_urn(acc)
         scopes = granted_scopes(acc)
@@ -363,7 +375,10 @@ class LinkedInAdapter(PublishAdapter):
         _raise_for_response(fin_resp, "finalizeUpload")
 
         # 4. Create post
-        commentary = (caption or title or "").strip()[: int(caps["caption_max_chars"])]
+        raw_commentary = (caption or title or "").strip()[
+            : int(caps["caption_max_chars"])
+        ]
+        commentary = _escape_little_text(raw_commentary)
         post_resp = _request(
             self._client,
             "POST",
@@ -423,8 +438,26 @@ class LinkedInAdapter(PublishAdapter):
         )
         if resp.status_code == 404:
             return {"exists": False, "state": "missing"}
+        if resp.status_code == 403:
+            # Write-only member tokens cannot GET /rest/posts/{urn}.
+            return {"exists": None, "state": "unavailable"}
         _raise_for_response(resp, "remote_state")
-        return {"exists": True, "state": "published"}
+        body = resp.json() if resp.content else {}
+        raw_state = (
+            str(body.get("lifecycleState") or "").strip().upper()
+            if isinstance(body, dict)
+            else ""
+        )
+        state = {
+            "PUBLISHED": "published",
+            "PROCESSING": "processing",
+            "DRAFT": "processing",
+            "PUBLISHED_EDITED": "published",
+            "PUBLISH_FAILED": "failed",
+            "FAILED": "failed",
+            "DELETED": "missing",
+        }.get(raw_state, "unknown" if raw_state else "published")
+        return {"exists": state != "missing", "state": state}
 
     def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
         del acc, ids

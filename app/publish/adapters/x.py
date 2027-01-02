@@ -12,6 +12,7 @@ without an internal retry loop so the shared outbox owns backoff and retry.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -31,7 +32,8 @@ from app.publish.capabilities import for_platform
 
 logger = logging.getLogger(__name__)
 
-UPLOAD_URL = "https://upload.x.com/i/media/upload.json"
+UPLOAD_URL = "https://api.x.com/2/media/upload"
+UPLOAD_INIT_URL = f"{UPLOAD_URL}/initialize"
 TWEETS_URL = "https://api.x.com/2/tweets"
 CHUNK_BYTES = 4 * 1024 * 1024
 _TIMEOUT = httpx.Timeout(60.0, connect=15.0)
@@ -196,70 +198,80 @@ class XAdapter(PublishAdapter):
         job_id: str = "",
     ) -> PublishResult:
 
-        del mode, publish_at, board, tags, job_id
+        del publish_at, board, tags, job_id
+        mode_norm = str(mode or "").strip().lower()
+        if mode_norm in (PublishMode.DRAFT.value, PublishMode.PRIVATE.value):
+            raise PublishError(
+                f"X does not support {mode_norm!r} publishing mode.",
+                code="MEDIA",
+            )
         headers = _auth_headers(acc)
         media_path = Path(path)
         if not media_path.is_file():
             raise PublishError(f"Clip file not found: {media_path}", code="MEDIA")
-        data = media_path.read_bytes()
-        total_bytes = len(data)
-        if total_bytes <= 0:
-            raise PublishError("Clip file is empty.", code="MEDIA")
         caps = self.capabilities()
-        if total_bytes > int(caps["max_bytes"]):
-            raise PublishError("Clip file exceeds X maximum size.", code="MEDIA")
+        with media_path.open("rb") as media_file:
+            total_bytes = os.fstat(media_file.fileno()).st_size
+            if total_bytes <= 0:
+                raise PublishError("Clip file is empty.", code="MEDIA")
+            if total_bytes > int(caps["max_bytes"]):
+                raise PublishError("Clip file exceeds X maximum size.", code="MEDIA")
 
-        # 1. INIT
-        init_resp = _request(
-            self._client,
-            "POST",
-            UPLOAD_URL,
-            headers=headers,
-            data={
-                "command": "INIT",
-                "total_bytes": str(total_bytes),
-                "media_type": "video/mp4",
-                "media_category": "tweet_video",
-            },
-        )
-        _raise_for_response(init_resp, "media init")
-        init_body = init_resp.json()
-        media_id = str(
-            init_body.get("media_id_string") or init_body.get("media_id") or ""
-        )
-        if not media_id:
-            raise PublishError("X media init did not return a media_id.", code="MEDIA")
-
-        # 2. APPEND
-        for segment, offset in enumerate(range(0, total_bytes, CHUNK_BYTES)):
-            chunk = data[offset : offset + CHUNK_BYTES]
-            append_resp = _request(
+            # 1. INIT (X API v2)
+            init_resp = _request(
                 self._client,
                 "POST",
-                UPLOAD_URL,
-                headers=headers,
-                data={
-                    "command": "APPEND",
-                    "media_id": media_id,
-                    "segment_index": str(segment),
+                UPLOAD_INIT_URL,
+                headers={**headers, "Content-Type": "application/json"},
+                json={
+                    "total_bytes": total_bytes,
+                    "media_type": "video/mp4",
+                    "media_category": "tweet_video",
                 },
-                files={"media": ("chunk.mp4", chunk, "application/octet-stream")},
             )
-            _raise_for_response(append_resp, "media append")
-            if on_progress is not None:
-                on_progress(min(1.0, (offset + len(chunk)) / total_bytes))
+            _raise_for_response(init_resp, "media init")
+            init_body = init_resp.json() if init_resp.content else {}
+            init_data = init_body.get("data") if isinstance(init_body, dict) else {}
+            media_id = str((init_data or {}).get("id") or "")
+            if not media_id:
+                raise PublishError("X media init did not return data.id.", code="MEDIA")
 
-        # 3. FINALIZE
+            # 2. APPEND (X API v2)
+            append_url = f"{UPLOAD_URL}/{media_id}/append"
+            for segment, offset in enumerate(range(0, total_bytes, CHUNK_BYTES)):
+                expected_bytes = min(CHUNK_BYTES, total_bytes - offset)
+                chunk = media_file.read(expected_bytes)
+                if len(chunk) != expected_bytes:
+                    raise PublishError(
+                        "X clip file changed during upload.", code="MEDIA"
+                    )
+                append_resp = _request(
+                    self._client,
+                    "POST",
+                    append_url,
+                    headers=headers,
+                    data={"segment_index": str(segment)},
+                    files={"media": ("chunk.mp4", chunk, "application/octet-stream")},
+                )
+                _raise_for_response(append_resp, "media append")
+                if on_progress is not None:
+                    on_progress(min(1.0, (offset + len(chunk)) / total_bytes))
+
+        # 3. FINALIZE (X API v2)
         fin_resp = _request(
             self._client,
             "POST",
-            UPLOAD_URL,
+            f"{UPLOAD_URL}/{media_id}/finalize",
             headers=headers,
-            data={"command": "FINALIZE", "media_id": media_id},
         )
         _raise_for_response(fin_resp, "media finalize")
         fin_body = fin_resp.json() if fin_resp.content else {}
-        proc = fin_body.get("processing_info") if isinstance(fin_body, dict) else None
+        fin_data = (
+            fin_body.get("data")
+            if isinstance(fin_body, dict) and isinstance(fin_body.get("data"), dict)
+            else fin_body
+        )
+        proc = fin_data.get("processing_info") if isinstance(fin_data, dict) else None
         polls = 0
         while isinstance(proc, dict) and proc.get("state") in (
             "pending",
@@ -281,9 +293,15 @@ class XAdapter(PublishAdapter):
             )
             _raise_for_response(status_resp, "media status")
             status_body = status_resp.json() if status_resp.content else {}
-            proc = (
-                status_body.get("processing_info")
+            status_data = (
+                status_body.get("data")
                 if isinstance(status_body, dict)
+                and isinstance(status_body.get("data"), dict)
+                else status_body
+            )
+            proc = (
+                status_data.get("processing_info")
+                if isinstance(status_data, dict)
                 else None
             )
             polls += 1

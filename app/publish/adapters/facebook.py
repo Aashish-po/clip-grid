@@ -142,7 +142,7 @@ class FacebookAdapter(PublishAdapter):
             modes=[PublishMode.DIRECT.value, PublishMode.DRAFT.value],
             publish_modes=(PublishMode.DIRECT.value,),
             privacy=["public", "unlisted", "private"],
-            schedule=False,
+            schedule=True,
             tags=False,
             board=False,
             requires_public_url=True,
@@ -246,25 +246,28 @@ class FacebookAdapter(PublishAdapter):
         token = str(acc.get("access_token") or acc.get("token") or "")
         auth_headers = {"Authorization": f"Bearer {token}"}
 
-        # Use the documented /{page_id}/video_reels endpoint with init/append/finish
-        graph_reels = f"{GRAPH_API}/{{page_id}}/video_reels"
-        upload_url = graph_reels.format(page_id=page_id)
+        # Use the documented /{page_id}/video_reels endpoint with start/upload/finish
+        import time as _time
 
-        # 1. INIT
+        reels_endpoint = f"{GRAPH_API}/{page_id}/video_reels"
+        scheduled_ts: int | None = None
+        if publish_at is not None:
+            try:
+                ts_val = int(float(publish_at))
+            except (TypeError, ValueError):
+                ts_val = 0
+            if ts_val > int(_time.time()):
+                scheduled_ts = ts_val
+
+        # 1. INIT (upload_phase=start as top-level parameter)
+        default_chunk_size = 64 * 1024 * 1024
         init_resp = httpx.post(
-            upload_url,
+            reels_endpoint,
             headers=auth_headers,
             json={
-                "media_type": "REELS",
-                "caption": caption[:2200],
-                "privacy": json.dumps({"value": privacy}),
-                "upload": json.dumps(
-                    {
-                        "chunk_size": str(64 * 1024 * 1024),
-                        "total_bytes": str(total_bytes),
-                        "upload_phase": "start",
-                    }
-                ),
+                "upload_phase": "start",
+                "chunk_size": default_chunk_size,
+                "total_bytes": total_bytes,
             },
             timeout=30,
         )
@@ -272,48 +275,64 @@ class FacebookAdapter(PublishAdapter):
         init_body = init_resp.json() if init_resp.content else {}
         video_id = str(init_body.get("video_id") or init_body.get("media_id") or "")
         upload_url = str(init_body.get("upload_url") or "")
-        chunk_size = int(init_body.get("chunk_size") or 64 * 1024 * 1024)
-        total_chunks = int(init_body.get("total_chunks") or -(-total_bytes // chunk_size))
+        chunk_size = int(init_body.get("chunk_size") or default_chunk_size)
+        total_chunks = int(
+            init_body.get("total_chunks") or -(-total_bytes // chunk_size)
+        )
 
-        if not video_id and not upload_url:
+        if not video_id or not upload_url:
             raise PublishError(
-                f"Facebook video_reels init did not return video_id or upload_url: {init_resp.text[:300]}",
+                f"Facebook video_reels init did not return video_id and upload_url: {init_resp.text[:300]}",
                 code="MEDIA",
             )
 
-        # 2. APPEND chunks
+        # 2. APPEND raw binary chunks to rupload upload_url
         for n in range(total_chunks):
             first = n * chunk_size
             last = min(first + chunk_size - 1, total_bytes - 1)
             chunk = data[first : last + 1]
             append_resp = httpx.post(
                 upload_url,
-                headers=auth_headers,
-                json={
-                    "command": "APPEND",
-                    "video_id": video_id,
-                    "chunk_index": str(n),
-                    "data": chunk.hex(),
+                headers={
+                    "Authorization": f"OAuth {token}",
+                    "offset": str(first),
+                    "file_size": str(total_bytes),
+                    "Content-Type": "application/octet-stream",
                 },
+                content=chunk,
                 timeout=300,
             )
             _raise_for_response(append_resp, f"video_reels append {n}")
             if on_progress is not None:
                 on_progress(min(1.0, (n + 1) / total_chunks))
 
-        # 3. FINISH
+        # 3. FINISH on /{page_id}/video_reels
+        if scheduled_ts is not None:
+            video_state = "SCHEDULED"
+        elif mode_lower == PublishMode.DRAFT.value:
+            video_state = "DRAFT"
+        else:
+            video_state = "PUBLISHED"
+
+        finish_payload: dict[str, Any] = {
+            "upload_phase": "finish",
+            "video_id": video_id,
+            "video_state": video_state,
+            "description": caption[:2200],
+            "privacy": json.dumps({"value": privacy}),
+        }
+        if scheduled_ts is not None:
+            finish_payload["scheduled_publish_time"] = scheduled_ts
+
         fin_resp = httpx.post(
-            upload_url,
+            reels_endpoint,
             headers=auth_headers,
-            json={
-                "command": "FINISH",
-                "video_id": video_id,
-            },
+            json=finish_payload,
             timeout=30,
         )
         _raise_for_response(fin_resp, "video_reels finish")
         fin_body = fin_resp.json() if fin_resp.content else {}
-        status = str(fin_body.get("status") or "")
+        status = str(fin_body.get("status") or video_state).upper()
 
         final_url = ""
         if status in ("PUBLISHED", "PROCESSED"):
@@ -325,7 +344,7 @@ class FacebookAdapter(PublishAdapter):
             url=final_url,
             remote_handle=video_id,
             mode=mode,
-            state=status if status else "published",
+            state=status.lower() if status else "published",
         )
 
     def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
@@ -345,28 +364,48 @@ class FacebookAdapter(PublishAdapter):
             )
         except httpx.HTTPError as exc:
             logger.debug("Facebook remote_state network error: %s", exc)
-            return {"exists": False, "state": "error"}
+            # Lookup failure/timeout must never be treated as confirmed absence.
+            return {"exists": None, "state": "error"}
 
         _raise_for_response(resp, "remote_state")
 
         resp_data = resp.json() if resp.content else {}
-        status = resp_data.get("video_status", {})
-        state = (
-            status.get("state", "unknown") if isinstance(status, dict) else "unknown"
-        )
+        status_obj = resp_data.get("status") if isinstance(resp_data, dict) else {}
+        raw_state = "unknown"
+        if isinstance(status_obj, dict):
+            vs = status_obj.get("video_status")
+            if isinstance(vs, dict):
+                raw_state = str(vs.get("state") or "unknown")
+            elif isinstance(vs, str) and vs:
+                raw_state = vs
+            pub_phase = status_obj.get("publishing_phase")
+            if raw_state.lower() in ("ready", "unknown") and isinstance(
+                pub_phase, dict
+            ):
+                ps = str(pub_phase.get("status") or "").lower()
+                if ps in ("complete", "published"):
+                    raw_state = "PUBLISHED"
+                elif ps in ("in_progress", "processing"):
+                    raw_state = "IN_PROGRESS"
+                elif ps in ("error", "failed"):
+                    raw_state = "ERROR"
 
-        # Normalize documented video_status values to the adapter contract.
-        norm = {
-            "READY": "published",
-            "PUBLISHED": "published",
-            "FAILED": "failed",
-            "IN_PROGRESS": "processing",
-            "UPLOADING": "processing",
-        }.get(state, state)
+        # Normalize documented video_status and publishing_phase values.
+        norm_map = {
+            "ready": "published",
+            "published": "published",
+            "complete": "published",
+            "failed": "failed",
+            "error": "failed",
+            "in_progress": "processing",
+            "processing": "processing",
+            "uploading": "processing",
+        }
+        norm = norm_map.get(raw_state.lower(), "unknown")
         return {"exists": True, "state": norm}
 
     def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
-        """Fetch reel insights (impressions, engagement) for the given media IDs."""
+        """Fetch reel video insights (plays, social actions) for the given video IDs."""
         if not ids:
             return {}
 
@@ -381,9 +420,9 @@ class FacebookAdapter(PublishAdapter):
         for media_id in ids:
             try:
                 resp = httpx.get(
-                    f"{GRAPH_API}/{media_id}/insights",
+                    f"{GRAPH_API}/{media_id}/video_insights",
                     params={
-                        "metric": "reel_impressions,reel_engagement",
+                        "metric": "fb_reels_total_plays,post_video_social_actions",
                     },
                     headers=auth_headers,
                     timeout=30,
@@ -395,16 +434,26 @@ class FacebookAdapter(PublishAdapter):
 
             resp_data = resp.json() if resp.content else {}
             for entry in resp_data.get("data", []) or []:
-                metric_name = entry.get("name", "")
+                metric_name = str(entry.get("name") or "")
                 values = entry.get("values") or [{}]
-                if metric_name and values:
-                    out[media_id] = {
-                        "impressions": values[0].get("value", 0)
-                        if metric_name == "reel_impressions"
-                        else out.get(media_id, {}).get("impressions", 0),
-                        "engagement": values[0].get("value", 0)
-                        if metric_name == "reel_engagement"
-                        else out.get(media_id, {}).get("engagement", 0),
-                    }
+                raw_val = values[0].get("value", 0) if values else 0
+                if metric_name == "fb_reels_total_plays":
+                    cur = out.setdefault(
+                        media_id, {"plays": 0, "impressions": 0, "engagement": 0}
+                    )
+                    cur["plays"] = int(raw_val or 0)
+                    cur["impressions"] = int(raw_val or 0)
+                elif metric_name == "post_video_social_actions":
+                    cur = out.setdefault(
+                        media_id, {"plays": 0, "impressions": 0, "engagement": 0}
+                    )
+                    if isinstance(raw_val, dict):
+                        cur["engagement"] = sum(
+                            int(v)
+                            for v in raw_val.values()
+                            if isinstance(v, (int, float))
+                        )
+                    else:
+                        cur["engagement"] = int(raw_val or 0)
 
         return out or None

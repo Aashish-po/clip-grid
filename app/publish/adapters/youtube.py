@@ -6,7 +6,6 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from app import accounts
 from app.publish.base import Capabilities, PublishAdapter, PublishResult
 
 logger = logging.getLogger(__name__)
@@ -39,6 +38,8 @@ class YouTubeAdapter(PublishAdapter):
         tags: Sequence[str] = (),
         job_id: str = "",
     ) -> PublishResult:
+        from app import accounts
+
         tag_list = list(tags) if tags else []
         remote_id, url = accounts.youtube_upload(
             acc, path, title, caption, tag_list, mode
@@ -48,7 +49,11 @@ class YouTubeAdapter(PublishAdapter):
         )
 
     def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+        from app import accounts
+
         return {"exists": accounts.youtube_video_exists(acc, remote_handle)}
 
     def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
+        from app import accounts
+
         return accounts.youtube_views(acc, ids)

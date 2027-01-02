@@ -18,13 +18,15 @@ logger = logging.getLogger(__name__)
 
 _REGISTRY: dict[str, type[PublishAdapter]] = {}
 _LOADED = False
+_LOADING = False
 
 
 def reset() -> None:
     """Clear cached registry state (used by tests to re-evaluate env flags)."""
-    global _LOADED
+    global _LOADED, _LOADING
     _REGISTRY.clear()
     _LOADED = False
+    _LOADING = False
 
 
 def _x_budget_enabled() -> bool:
@@ -36,23 +38,32 @@ def _x_budget_enabled() -> bool:
 
 
 def _load() -> None:
-    global _LOADED
-    if _LOADED:
+    global _LOADED, _LOADING
+    if _LOADED or _LOADING:
         return
-    _LOADED = True
-    raw = os.environ.get("CLIPGRID_PUBLISH_ADAPTERS", "youtube,instagram,tiktok")
-    for name in (n.strip() for n in raw.split(",") if n.strip()):
-        try:
-            platform = Platform(name)
-        except ValueError:
-            logger.info("Ignoring unknown publish adapter: %r", name)
-            continue
-        if platform is Platform.X and not _x_budget_enabled():
-            logger.info("Skipping X adapter: CLIPGRID_PUBLISH_X_BUDGET_USD must be > 0")
-            continue
-        cls = _import_adapter(platform.value)
-        if cls is not None:
-            _REGISTRY[platform.value] = cls
+    _LOADING = True
+    try:
+        loaded: dict[str, type[PublishAdapter]] = {}
+        raw = os.environ.get("CLIPGRID_PUBLISH_ADAPTERS", "youtube,instagram,tiktok")
+        for name in (n.strip() for n in raw.split(",") if n.strip()):
+            try:
+                platform = Platform(name)
+            except ValueError:
+                logger.info("Ignoring unknown publish adapter: %r", name)
+                continue
+            if platform is Platform.X and not _x_budget_enabled():
+                logger.info(
+                    "Skipping X adapter: CLIPGRID_PUBLISH_X_BUDGET_USD must be > 0"
+                )
+                continue
+            cls = _import_adapter(platform.value)
+            if cls is not None:
+                loaded[platform.value] = cls
+        _REGISTRY.clear()
+        _REGISTRY.update(loaded)
+        _LOADED = True
+    finally:
+        _LOADING = False
 
 
 def _import_adapter(name: str) -> type[PublishAdapter] | None:
