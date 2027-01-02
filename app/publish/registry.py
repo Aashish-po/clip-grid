@@ -17,15 +17,15 @@ from .base import Platform, PublishAdapter
 logger = logging.getLogger(__name__)
 
 _REGISTRY: dict[str, type[PublishAdapter]] = {}
-_LOADED = False
+_unused_loaded = False
 _unused_loading = False
 
 
 def reset() -> None:
     """Clear cached registry state (used by tests to re-evaluate env flags)."""
-    global _LOADED, _unused_loading
+    global _unused_loaded, _unused_loading
     _REGISTRY.clear()
-    _LOADED = False
+    _unused_loaded = False
     _unused_loading = False
 
 
@@ -38,8 +38,8 @@ def _x_budget_enabled() -> bool:
 
 
 def _load() -> None:
-    global _LOADED, _unused_loading
-    if _LOADED or _unused_loading:
+    global _unused_loaded, _unused_loading
+    if _unused_loaded or _unused_loading:
         return
     _unused_loading = True
     try:
@@ -61,7 +61,7 @@ def _load() -> None:
                 loaded[platform.value] = cls
         _REGISTRY.clear()
         _REGISTRY.update(loaded)
-        _LOADED = True
+        _unused_loaded = True
     finally:
         _unused_loading = False
 
