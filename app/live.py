@@ -393,8 +393,36 @@ class Session:
             proc.terminate()
 
     def shutdown(self) -> None:
-        """Graceful shutdown: stop recording threads and terminate ffmpeg processes."""
-        self.stop("Shutting down")
+        """Graceful shutdown: stop recording resources without clobbering finalized state."""
+        with self.lock:
+            already_final = self.ended or str(self.job.get("status") or "") in (
+                "done",
+                "error",
+            )
+            was_active = (
+                not already_final
+                and not self.user_stopped
+                and str(self.job.get("status") or "") == "live"
+            )
+            proc = self.proc
+            if was_active:
+                # Persist resume marker before transitioning status to done.
+                self.job["was_live"] = True
+                jobs.save(self.job)
+        if already_final:
+            self.stop_flag.set()
+            if proc and proc.poll() is None:
+                proc.terminate()
+            return
+        self.end_note = "Shutting down"
+        self.user_stopped = True
+        self.stop_flag.set()
+        with self.lock:
+            self.job.update(status="done", stage="Shutting down")
+            proc = self.proc
+        jobs.save(self.job)
+        if proc and proc.poll() is None:
+            proc.terminate()
 
     def _ingest(self) -> None:
         """Record the stream. However this ends, even when ffmpeg cannot start at all, the session is marked as
@@ -1556,7 +1584,14 @@ def _plain(word: str) -> str:
     return re.sub(r"[^\w']|_", "", transcribe.ARABIC_MARKS.sub("", word.lower()))
 
 
+_shutting_down = threading.Event()
+_shutdown_lock = threading.Lock()
+_bg_threads: list[threading.Thread] = []
+
+
 def start_session(creator: dict[str, Any], url: str | None = None) -> dict[str, Any]:
+    if _shutting_down.is_set():
+        raise RuntimeError("Server is shutting down.")
     resolved_url = normalize(url or str(creator.get("channel") or ""))
     if not re.match(r"^https?://[^/]+\.[^/]+/", resolved_url + "/"):
         raise ValueError("Add this creator's channel link first.")
@@ -1599,16 +1634,19 @@ def start_session(creator: dict[str, Any], url: str | None = None) -> dict[str, 
             f"This creator speaks {fetch_model.label(lang)}, and its speech model isn't on this computer "
             "yet. Add it in Settings → Speech models (an admin can do this), then start recording again."
         )
-    job: dict[str, Any] = jobs.create(
-        {"type": "live", "url": resolved_url, "name": f"{creator['name']} live"},
-        {},
-        enqueue=False,
-        creator=creator["id"],
-        kind="live",
-    )
-    job.update(status="live", stage="Connecting to the stream", lang=lang)
-    jobs.save(job)
-    Session(job, creator).start()
+    with _shutdown_lock:
+        if _shutting_down.is_set():
+            raise RuntimeError("Server is shutting down.")
+        job: dict[str, Any] = jobs.create(
+            {"type": "live", "url": resolved_url, "name": f"{creator['name']} live"},
+            {},
+            enqueue=False,
+            creator=creator["id"],
+            kind="live",
+        )
+        job.update(status="live", stage="Connecting to the stream", lang=lang)
+        jobs.save(job)
+        Session(job, creator).start()
     return job
 
 
@@ -1692,42 +1730,60 @@ def _watch_one(c: dict[str, Any]) -> None:
 def watch_loop() -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    time.sleep(20)
+    if _shutting_down.wait(20):
+        return
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="watch")
-    while True:
-        t0 = time.time()
-        try:
-            list(pool.map(_watch_user, auth.user_ids()))
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Ignored exception at app/live.py:1668: %s", exc)
-        time.sleep(max(15.0, 120.0 - (time.time() - t0)))
+    try:
+        while not _shutting_down.is_set():
+            t0 = time.time()
+            try:
+                list(pool.map(_watch_user, auth.user_ids()))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Ignored exception at app/live.py:1668: %s", exc)
+            if _shutting_down.wait(max(15.0, 120.0 - (time.time() - t0))):
+                return
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _resume_recordings(paused: list[tuple[str, str, str]]) -> None:
-    time.sleep(10)
+    if _shutting_down.wait(10):
+        return
     pending_resume = list(paused)
     for _ in range(6):
+        if _shutting_down.is_set():
+            return
         left: list[tuple[str, str, str]] = []
         for uid, cid, ch_url in pending_resume:
+            if _shutting_down.is_set():
+                return
             with ctx.as_user(uid):
                 try:
                     c = creators.get(cid)
                     if not c or active_for(cid):
                         continue
                     resolve(normalize(ch_url))
+                    if _shutting_down.is_set():
+                        return
                     start_session(c, ch_url)
                     creators.log(cid, "Recording picked up again after a server update")
                 except NotLive:
                     continue
+                except RuntimeError:
+                    if _shutting_down.is_set():
+                        return
+                    left.append((uid, cid, ch_url))
                 except Exception:  # noqa: BLE001
                     left.append((uid, cid, ch_url))
         if not left:
             return
         pending_resume = left
-        time.sleep(30)
+        if _shutting_down.wait(30):
+            return
 
 
 def start() -> None:
+    _shutting_down.clear()
     paused: list[tuple[str, str, str]] = []
     for j in jobs.all_jobs():
         if j.get("recover"):
@@ -1738,12 +1794,28 @@ def start() -> None:
             j.pop("was_live", None)
             jobs.save(j)
     if paused:
-        threading.Thread(target=_resume_recordings, args=(paused,), daemon=True).start()
-    threading.Thread(target=watch_loop, daemon=True).start()
+        rt = threading.Thread(target=_resume_recordings, args=(paused,), daemon=True)
+        _bg_threads.append(rt)
+        rt.start()
+    wt = threading.Thread(target=watch_loop, daemon=True)
+    _bg_threads.append(wt)
+    wt.start()
 
 
 def shutdown() -> None:
     """Stop all active live recording sessions on app shutdown."""
+    with _shutdown_lock:
+        _shutting_down.set()
+    for t in _bg_threads:
+        if t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=5.0)
+    _bg_threads.clear()
+    with _shutdown_lock:
+        _shutting_down.set()
+    for t in _bg_threads:
+        if t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=5.0)
+    _bg_threads.clear()
     for session in list(SESSIONS.values()):
         try:
             session.shutdown()

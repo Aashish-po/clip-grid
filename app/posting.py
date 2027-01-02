@@ -20,7 +20,7 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy import exc
 
-from app.publish.base import PublishResult
+from app.publish.base import PublishError, PublishResult
 
 from . import accounts, alerts, creators, ctx, db, jobs
 from .publish import registry as _publish_registry
@@ -331,6 +331,24 @@ def _save_post_row(
     return int(pk[0]), True
 
 
+def _fallback_post_url(platform: str | None, remote_id: str | None) -> str:
+    if not remote_id:
+        return ""
+    plat = str(platform or "").lower()
+    rid = str(remote_id)
+    if plat == "youtube":
+        return f"https://www.youtube.com/shorts/{rid}"
+    if plat == "x":
+        return f"https://x.com/i/web/status/{rid}"
+    if plat == "linkedin":
+        return f"https://www.linkedin.com/feed/update/{rid}"
+    if plat == "facebook":
+        return f"https://www.facebook.com/watch/?v={rid}"
+    if plat == "instagram":
+        return f"https://www.instagram.com/reel/{rid}/"
+    return f"https://{plat}.com/watch?v={rid}" if plat else ""
+
+
 def _mirror_post(post_id: int) -> None:
     """Copy the post's state onto its clip so the clip card can show it."""
     with db.engine.connect() as conn:
@@ -347,6 +365,10 @@ def _mirror_post(post_id: int) -> None:
     if job is None:
         return
 
+    stored_url = str(getattr(post_row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(post_row.platform, post_row.platform_post_id)
+    stored_url = str(getattr(post_row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(post_row.platform, post_row.platform_post_id)
     clip = next((c for c in job["clips"] if c["id"] == post_row.clip_id), None)
     if clip is not None:
         clip.setdefault("posts", {})[str(post_row.id)] = {
@@ -354,11 +376,7 @@ def _mirror_post(post_id: int) -> None:
             "account_name": post_row.account_name,
             "platform": post_row.platform,
             "state": post_row.state,
-            "url": (
-                f"https://{post_row.platform}.com/watch?v={post_row.platform_post_id}"
-                if post_row.platform_post_id
-                else ""
-            ),
+            "url": url,
             "due_at": post_row.scheduled_at,
             "error": post_row.decision_reason if post_row.state == FAILED else None,
         }
@@ -528,6 +546,8 @@ def _caption(clip: Mapping[str, Any], creator: Mapping[str, Any]) -> str:
 
 def _post_row_to_dict(row: Any) -> dict[str, Any]:
     """Convert a database row to a dict for compatibility."""
+    stored_url = str(getattr(row, "remote_url", None) or "")
+    url = stored_url or _fallback_post_url(row.platform, row.platform_post_id)
     return {
         "id": str(row.id),
         "user": row.user_id,
@@ -543,11 +563,7 @@ def _post_row_to_dict(row: Any) -> dict[str, Any]:
         "title": row.title,
         "score": row.score,
         "tries": row.attempt,
-        "url": (
-            f"https://{row.platform}.com/watch?v={row.platform_post_id}"
-            if row.platform_post_id
-            else ""
-        ),
+        "url": url,
         "remote_id": row.platform_post_id or "",
         "error": row.decision_reason if row.state == FAILED else None,
         "views": row.views,
@@ -556,12 +572,67 @@ def _post_row_to_dict(row: Any) -> dict[str, Any]:
 
 
 def _extract_remote_id(publish_result: PublishResult) -> str:
-    """Extract a remote identifier across PublishResult dataclass variants."""
-    for attr in ("remote_id", "post_id", "external_id", "id", "url"):
-        val = getattr(publish_result, attr, None)
+    """Extract a remote identifier across PublishResult mapping and attribute forms."""
+    for key in ("remote_id", "post_id", "external_id", "id", "remote_handle", "url"):
+        val = (
+            publish_result.get(key)
+            if isinstance(publish_result, Mapping)
+            else getattr(publish_result, key, None)
+        )
+        if not val:
+            val = getattr(publish_result, key, None)
         if val:
             return str(val)
     return ""
+
+
+def _extract_remote_url(publish_result: PublishResult) -> str:
+    if isinstance(publish_result, Mapping):
+        val = publish_result.get("url")
+        if val:
+            return str(val)
+    val = getattr(publish_result, "url", None)
+    return str(val) if val else ""
+
+
+def _resolve_delivery_mode(
+    platform_name: str,
+    creator: Mapping[str, Any],
+    caps: Mapping[str, Any],
+    row_publish_mode: str | None = None,
+) -> str:
+    """Determine the adapter delivery mode separately from creator privacy."""
+    explicit = str(row_publish_mode or "").strip().lower()
+    privacy = str(creator.get("privacy") or "").strip().lower()
+    supported = [str(m).lower() for m in (caps.get("modes") or ())]
+
+    if explicit and explicit != "auto":
+        mode = explicit
+    elif privacy == "public":
+        mode = "direct"
+    elif privacy in ("draft", "private"):
+        mode = privacy
+    elif privacy == "unlisted" and platform_name in ("youtube", "tiktok"):
+        mode = "unlisted"
+    elif supported:
+        mode = supported[0]
+    else:
+        mode = "direct" if privacy in ("", "public") else privacy
+
+    if supported and mode not in supported:
+        if (
+            explicit in ("", "auto")
+            and privacy in ("", "private")
+            and "direct" in supported
+            and platform_name not in ("x", "linkedin")
+        ):
+            return "direct"
+        if mode in ("draft", "private") and mode not in supported:
+            raise PublishError(
+                f"{platform_name} does not support {mode!r} publishing mode.",
+                code="MEDIA",
+            )
+    return mode
 
 
 def _run_post(post_id: int) -> None:
@@ -697,17 +768,35 @@ def _run_post(post_id: int) -> None:
                 f"No publish adapter registered for platform {platform_name!r}."
             )
         adapter = adapter_entry()
+        caps_fn = getattr(adapter, "capabilities", None)
+        caps = caps_fn() if callable(caps_fn) else {}
+        delivery_mode = _resolve_delivery_mode(
+            platform_name,
+            creator,
+            caps if isinstance(caps, Mapping) else {},
+            getattr(row, "publish_mode", None),
+        )
+        publish_at: float | None = None
+        if (
+            isinstance(caps, Mapping)
+            and caps.get("supports_native_schedule")
+            and row.scheduled_at is not None
+            and float(row.scheduled_at) > now
+        ):
+            publish_at = float(row.scheduled_at)
 
         publish_result: PublishResult = adapter.publish(
             acc,
             path=path,
             title=title,
             caption=cap,
-            mode=str(creator.get("privacy") or "private"),
+            mode=delivery_mode,
+            publish_at=publish_at,
             job_id=str(job["id"]),
         )
 
         remote_id = _extract_remote_id(publish_result)
+        remote_url = _extract_remote_url(publish_result)
 
         with db.engine.connect() as conn:
             conn.execute(
@@ -717,6 +806,8 @@ def _run_post(post_id: int) -> None:
                     state=PUBLISHED,
                     platform_post_id=remote_id,
                     remote_handle=remote_id,
+                    remote_url=remote_url or None,
+                    publish_mode=delivery_mode,
                     posted_at=now,
                     updated_at=now,
                     error_class=None,
@@ -741,7 +832,9 @@ def _run_post(post_id: int) -> None:
 
     except Exception as e:  # noqa: BLE001
         error_msg = str(e)[-300:]
-        permanent = isinstance(e, accounts.TokenRefreshError) and not e.retryable
+        permanent = (isinstance(e, accounts.TokenRefreshError) and not e.retryable) or (
+            isinstance(e, PublishError) and e.permanent
+        )
         error_class = (
             "permanent" if permanent or int(row.attempt or 0) >= 2 else "transient"
         )
@@ -801,17 +894,37 @@ def _reconcile_state(row: Any) -> str:
     """After a crash, ask the platform whether the post landed before retrying it."""
     if row.platform_post_id:
         return PUBLISHED
-    if str(row.platform) != "youtube":
-        return PROCESSING
     acc = accounts.get(row.account_id)
     if not acc:
         return PROCESSING
+    platform_name = str(row.platform)
     try:
         with ctx.as_user(str(row.user_id)):
-            exists = accounts.youtube_video_exists(acc, str(row.remote_handle))
+            if platform_name == "youtube":
+                exists = accounts.youtube_video_exists(acc, str(row.remote_handle))
+                return PUBLISHED if exists else PROCESSING
+            adapter_entry = _publish_registry.get(platform_name)
+            adapter = adapter_entry()
+            info = adapter.remote_state(acc, str(row.remote_handle))
+    except PublishError as exc:
+        if platform_name == "linkedin" and exc.code == "SCOPE":
+            # Write-only member token cannot read Posts; preserve state without failing.
+            return PROCESSING
+        return PROCESSING
     except Exception:  # noqa: BLE001
         return PROCESSING
-    return PUBLISHED if exists else PROCESSING
+    if not isinstance(info, Mapping):
+        return PROCESSING
+    state = str(info.get("state") or "").lower()
+    exists_val = info.get("exists")
+    # Lookup timeout/unavailable must never be treated as confirmed absence.
+    if exists_val is None or state in ("error", "unknown", "unavailable"):
+        return PROCESSING
+    if state == "published" or (exists_val is True and state == ""):
+        return PUBLISHED
+    if state == "failed":
+        return FAILED
+    return PROCESSING
 
 
 def reconcile() -> int:
@@ -918,6 +1031,44 @@ def shutdown() -> None:
     _wake.set()
 
 
+def _retry_delay_s(attempt: int) -> float:
+    """Exponential retry delay in seconds for transient post failures."""
+    return float(min(3600, 60 * (2 ** max(0, int(attempt) - 1))))
+
+
+def reschedule_retries(now: float | None = None) -> int:
+    """Return due RETRY_WAIT posts to SCHEDULED without altering attempt counts."""
+    ts = time.time() if now is None else now
+    moved = 0
+    with db.engine.begin() as conn:
+        waiting = conn.execute(
+            sa.select(
+                db.posts.c.id,
+                db.posts.c.attempt,
+                db.posts.c.updated_at,
+            ).where(db.posts.c.state == RETRY_WAIT)
+        ).fetchall()
+        for row in waiting:
+            delay = _retry_delay_s(int(row.attempt or 1))
+            if float(row.updated_at or 0.0) + delay <= ts:
+                res = conn.execute(
+                    db.posts.update()
+                    .where(
+                        sa.and_(
+                            db.posts.c.id == row.id,
+                            db.posts.c.state == RETRY_WAIT,
+                        )
+                    )
+                    .values(
+                        state=SCHEDULED,
+                        scheduled_at=ts,
+                        updated_at=ts,
+                    )
+                )
+                moved += int(res.rowcount or 0)
+    return moved
+
+
 def _run() -> None:
     """Main posting loop - processes due posts."""
     active: dict[tuple[str, str], threading.Thread] = {}
@@ -926,8 +1077,11 @@ def _run() -> None:
             break
         _wake.wait(2)
         _wake.clear()
+        if _stop_event.is_set():
+            break
         active = {key: worker for key, worker in active.items() if worker.is_alive()}
         now = time.time()
+        reschedule_retries(now)
 
         with db.engine.connect() as conn:
             due_rows = conn.execute(

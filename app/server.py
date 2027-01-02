@@ -939,10 +939,34 @@ def subtitle_sidecar(job_id: str, clip_id: str, format: str = "srt") -> Response
     name = re.sub(r"[^\w\s.\-]", "", f"{clip.get('title') or clip_id}.{format}"[:200])[
         :200
     ]
+    from urllib.parse import quote
+
+    ascii_name = (
+        name.encode("ascii", "ignore").decode("ascii").strip() or f"{clip_id}.{format}"
+    )
+    ascii_name = ascii_name.replace('"', "")
+    utf8_name = quote(name, safe="")
+    disposition = (
+        f'attachment; filename="{ascii_name}"'
+        if ascii_name == name
+        else f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+    )
+    from urllib.parse import quote
+
+    ascii_name = (
+        name.encode("ascii", "ignore").decode("ascii").strip() or f"{clip_id}.{format}"
+    )
+    ascii_name = ascii_name.replace('"', "")
+    utf8_name = quote(name, safe="")
+    disposition = (
+        f'attachment; filename="{ascii_name}"'
+        if ascii_name == name
+        else f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+    )
     return Response(
         content=text,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        headers={"Content-Disposition": disposition},
     )
 
 
