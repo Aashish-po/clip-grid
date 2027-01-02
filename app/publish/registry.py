@@ -18,15 +18,15 @@ logger = logging.getLogger(__name__)
 
 _REGISTRY: dict[str, type[PublishAdapter]] = {}
 _LOADED = False
-_LOADING = False
+_unused_loading = False
 
 
 def reset() -> None:
     """Clear cached registry state (used by tests to re-evaluate env flags)."""
-    global _LOADED, _LOADING
+    global _LOADED, _unused_loading
     _REGISTRY.clear()
     _LOADED = False
-    _LOADING = False
+    _unused_loading = False
 
 
 def _x_budget_enabled() -> bool:
@@ -38,10 +38,10 @@ def _x_budget_enabled() -> bool:
 
 
 def _load() -> None:
-    global _LOADED, _LOADING
-    if _LOADED or _LOADING:
+    global _LOADED, _unused_loading
+    if _LOADED or _unused_loading:
         return
-    _LOADING = True
+    _unused_loading = True
     try:
         loaded: dict[str, type[PublishAdapter]] = {}
         raw = os.environ.get("CLIPGRID_PUBLISH_ADAPTERS", "youtube,instagram,tiktok")
@@ -63,7 +63,7 @@ def _load() -> None:
         _REGISTRY.update(loaded)
         _LOADED = True
     finally:
-        _LOADING = False
+        _unused_loading = False
 
 
 def _import_adapter(name: str) -> type[PublishAdapter] | None:
