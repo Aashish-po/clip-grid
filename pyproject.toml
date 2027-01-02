@@ -17,6 +17,9 @@ interop = [
 [project.scripts]
 clipgrid = "src.clipgrid.__init__:main"
 
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
+
 [tool.mypy]
 strict = true
 exclude = ["^alembic/", "^tests/"]
