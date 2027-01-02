@@ -183,10 +183,13 @@ def create_from_link(
         media.check_youtube(url)
     except media.YouTubeBlocked as e:
         raise HTTPException(503, str(e)) from e
+    source_payload: dict[str, Any] = {"type": "url", "url": url, "name": url}
+    if resolved_ref is not None and resolved_ref.get("auth"):
+        source_payload["source_ref"] = resolved_ref
     with _create_lock:
         _job_slots()
         job = jobs.create(
-            {"type": "url", "url": url, "name": url},
+            source_payload,
             opts,
             creator=creator,
         )

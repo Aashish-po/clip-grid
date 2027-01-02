@@ -56,22 +56,27 @@ def _resolve_media_item(
     max_s: float,
     *,
     use_extended_render: bool = False,
-) -> tuple[Path | None, str, str]:
-    """Prefer the original source; use extended render fallback when requested or baked."""
+) -> tuple[Path | None, str, str, float, float | None]:
+    """Prefer the original source; use extended render or clip-file fallback.
+
+    Returns ``(media_path, media_url, media_kind, media_origin_s, media_duration_s)``
+    so callers can rebase cut coordinates and declared handles to match the
+    actual selected media file.
+    """
     src_raw = job.get("source_path")
     src_path = Path(str(src_raw)) if src_raw else None
     has_source = bool(src_path and src_path.is_file())
     wants_extended = (
         use_extended_render or str(clip.get("export_mode") or "") == "extended"
     )
+    src_dur = float(
+        job.get("duration")
+        or clip.get("source_duration")
+        or (float(clip.get("end") or 0.0) + handle_s)
+    )
 
     if has_source and src_path is not None:
         if wants_extended and handle_s > 0.0:
-            src_dur = float(
-                job.get("duration")
-                or clip.get("source_duration")
-                or (float(clip.get("end") or 0.0) + handle_s)
-            )
             ext_info = handles.render_extended(
                 src_path,
                 str(job["dir"]),
@@ -84,12 +89,15 @@ def _resolve_media_item(
                 src_h=int(job.get("height") or job.get("src_h") or 0),
             )
             ext_path = Path(ext_info["path"])
+            hw = ext_info["window"]
             return (
                 ext_path,
                 otio_doc.relative_media_url(
                     ext_path, export_dir, allowed_root=config.DATA_DIR
                 ),
                 "extended",
+                float(hw.ext_start),
+                max(0.0, float(hw.ext_end) - float(hw.ext_start)),
             )
         return (
             src_path,
@@ -97,31 +105,55 @@ def _resolve_media_item(
                 src_path, export_dir, allowed_root=config.DATA_DIR
             ),
             "source",
+            0.0,
+            src_dur,
         )
 
     clip_file = clip.get("file")
     if clip_file and job.get("dir"):
         candidate = Path(str(job["dir"])) / "clips" / str(clip_file)
         if candidate.is_file():
+            cut_start = float(clip.get("start") or 0.0)
+            cut_end = float(clip.get("end") or cut_start)
             return (
                 candidate,
                 otio_doc.relative_media_url(
                     candidate, export_dir, allowed_root=config.DATA_DIR
                 ),
-                "source",
+                "clip",
+                cut_start,
+                max(0.0, cut_end - cut_start),
             )
-    return None, "", "source"
+    return None, "", "source", 0.0, None
+
+
+def _rebase_timeline(timeline: Any, origin_s: float) -> Any:
+    """Shift timeline cut and keep ranges by ``-origin_s`` for a trimmed media file."""
+    if origin_s <= 0.0:
+        return timeline
+    data = timeline.model_dump()
+    cut = data["layers"]["cut"]
+    cut["start"] = max(0.0, round(float(cut["start"]) - origin_s, 6))
+    cut["end"] = max(cut["start"], round(float(cut["end"]) - origin_s, 6))
+    keep = []
+    for seg in cut.get("keep") or []:
+        s = max(0.0, round(float(seg[0]) - origin_s, 6))
+        e = max(s, round(float(seg[1]) - origin_s, 6))
+        if e > s:
+            keep.append((s, e))
+    cut["keep"] = keep
+    return type(timeline).model_validate(data)
 
 
 @router.post("/api/jobs/{jid}/clips/{cid}/export")
 def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, Any]:
     fmt = body.format or "otio"
-    if fmt not in ("otio", "premiere_xml", "fcpxml"):
+    if fmt not in _FORMAT_META or not _flag_enabled(fmt):
         raise HTTPException(404, f"Export format {fmt} is disabled.")
 
-    job = _job_or_404(jid)
     validate_id(jid, "jid")
     validate_id(cid, "cid")
+    job = _job_or_404(jid)
     clip = _clip_or_404(job, cid)
     if clip.get("status") not in ("done", None):
         raise HTTPException(409, "Clip is not finished yet.")
@@ -133,18 +165,32 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
     )
     max_s = float(getattr(config, "PUBLISH_HANDLE_MAX_S", 120))
     timeline = edit_service.timeline_for(job, clip)
-    job_dir = resolve_within(config.DATA_DIR, str(job["dir"]))
-    export_dir = handles.exports_dir(str(job_dir), cid).resolve()
+    export_dir = handles.exports_dir(str(Path(job["dir"])), cid).resolve()
     export_dir.mkdir(parents=True, exist_ok=True)
 
-    media_path, media_url, media_kind = _resolve_media_item(
-        job,
-        clip,
-        export_dir,
-        handle_s,
-        max_s,
-        use_extended_render=body.use_extended_render,
+    media_path, media_url, media_kind, media_origin_s, media_dur_s = (
+        _resolve_media_item(
+            job,
+            clip,
+            export_dir,
+            handle_s,
+            max_s,
+            use_extended_render=body.use_extended_render,
+        )
     )
+    build_timeline = _rebase_timeline(timeline, media_origin_s)
+    build_handle_s = 0.0 if media_kind == "clip" else handle_s
+    build_words: list[dict[str, Any]] | None = None
+    if media_origin_s > 0.0:
+        orig_words = otio_doc._load_words(job, clip, None)
+        build_words = [
+            {
+                **dict(w),
+                "s": float(w.get("s", 0.0)) - media_origin_s,
+                "e": float(w.get("e", 0.0)) - media_origin_s,
+            }
+            for w in orig_words
+        ]
     ext = _FORMAT_META[fmt][1]
     out_filename = f"{cid}{ext}"
 
@@ -155,10 +201,12 @@ def export_clip_interop(jid: str, cid: str, body: ExportRequest) -> dict[str, An
         doc = otio_doc.build(
             job,
             clip,
-            timeline=timeline,
-            handle_s=handle_s,
+            timeline=build_timeline,
+            handle_s=build_handle_s,
             max_handle_s=max_s,
             export_dir=export_dir,
+            words=build_words,
+            source_duration=media_dur_s,
             media_url=media_url or None,
         )
         spec_handles = (
