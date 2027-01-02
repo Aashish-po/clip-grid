@@ -222,9 +222,20 @@ def _key(word: str) -> str:
 
 
 def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str, Any]]]:
-    from .interop import subtitles as _subtitles
+    step = max(1, int(per))
+    grouped: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
 
-    return _subtitles._groups(words, per)
+    for word in words:
+        current.append(dict(word))
+        if len(current) >= step:
+            grouped.append(current)
+            current = []
+
+    if current:
+        grouped.append(current)
+
+    return grouped
 
 
 def geometry(
