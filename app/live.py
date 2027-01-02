@@ -612,8 +612,8 @@ class Session:
                     try:
                         if p.name not in self.listed and now - p.stat().st_mtime > 60:
                             p.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Failed to sweep stale buffer file %s: %s", p, exc)
 
     # ---------------------------------------------------------------- chat (Twitch only)
     def _chat(self, channel: str) -> None:
