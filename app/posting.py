@@ -1011,6 +1011,7 @@ def _upload(uid: str, post_id: int) -> None:
 
 
 _stop_event = threading.Event()
+_worker_thread: threading.Thread | None = None
 
 
 def start() -> None:
