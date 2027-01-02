@@ -233,9 +233,9 @@ def stream_download(
                     "GET", current, headers=dict(req_headers)
                 )
                 if stripped_credentials:
-                    for hname in list(request.headers.keys()):
-                        if hname.lower() in _CREDENTIAL_HEADERS:
-                            del request.headers[hname]
+                    for header_name in list(request.headers.keys()):
+                        if header_name.lower() in _CREDENTIAL_HEADERS:
+                            del request.headers[header_name]
                 resp = client.send(
                     request,
                     stream=True,
@@ -258,7 +258,6 @@ def stream_download(
                         loc = resp.headers["location"]
                         resolved_loc = urljoin(current, loc)
                         next_url = validate_outbound_hop(current, resolved_loc)
-                        # Strip credentials on cross-origin redirects (case-insensitive).
                         if (
                             origin_of(next_url) != origin_of(current)
                             or origin_of(next_url) != initial_origin
@@ -268,6 +267,7 @@ def stream_download(
                             stripped_credentials = True
                         current = next_url
                         continue
+
                     resp.raise_for_status()
                     declared2 = _declared_bytes(resp)
                     if cap and declared2 > cap:
@@ -278,6 +278,7 @@ def stream_download(
                     if declared2 > reserved:
                         _reserve_quota(uid, declared2 - reserved)
                         reserved = declared2
+
                     total = 0
                     with tmp.open("wb") as fh:
                         for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
