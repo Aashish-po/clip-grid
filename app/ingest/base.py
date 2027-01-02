@@ -95,9 +95,7 @@ class SourceProtocol(Protocol):
     def probe(self, ref: SourceRef) -> SourceProbe:
         raise NotImplementedError
 
-    def fetch(
-        self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720
-    ) -> Path:
+    def fetch(self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720) -> Path:
         raise NotImplementedError
 
     def live_url(self, ref: SourceRef) -> str | None:
