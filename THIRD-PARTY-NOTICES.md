@@ -12,8 +12,8 @@ and must indicate that changes were made.
 
 | Component | Version | Licence | Source | Obligation | Modified |
 | --- | --- | --- | --- | --- | --- |
-| cryptography | 50.0.0 | Apache-2.0 OR BSD-3-Clause | <https://github.com/pyca/cryptography> | attribution, licence text | no |
-| fastapi | 0.168.1 | MIT | <https://github.com/fastapi/fastapi> | copyright notice | no |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | <https://github.com/pyca/cryptography> | attribution, licence text | no |
+| fastapi | 0.168.4 | MIT | <https://github.com/fastapi/fastapi> | copyright notice | no |
 | httpx | 0.28.1 | BSD-3-Clause | <https://github.com/encode/httpx> | copyright notice | no |
 | keyring | 25.7.0 | MIT | <https://github.com/jaraco/keyring> | copyright notice | no |
 | numpy | 2.2.6 | BSD-3-Clause | <https://github.com/numpy/numpy> | copyright notice | no |
@@ -24,11 +24,11 @@ and must indicate that changes were made.
 | psycopg-binary | 3.3.10 | LGPL-3.0-only | <https://github.com/psycopg/psycopg> | as above | no |
 | pydantic | 2.14.3 | MIT | <https://github.com/pydantic/pydantic> | copyright notice | no |
 | pyjwt | 2.15.1 | MIT | <https://github.com/jpadilla/pyjwt> | copyright notice | no |
-| python-multipart | 0.0.32 | Apache-2.0 | <https://github.com/Kludex/python-multipart> | NOTICE, attribution | no |
+| python-multipart | 0.0.37 | Apache-2.0 | <https://github.com/Kludex/python-multipart> | NOTICE, attribution | no |
 | sherpa-onnx | 2.0.1 | Apache-2.0 | <https://github.com/k2-fsa/sherpa-onnx> | NOTICE, attribution | no |
 | soundfile | 0.14.0 | BSD-3-Clause | <https://github.com/bastibe/python-soundfile> | copyright notice | no |
 | SQLAlchemy | 2.1.9 | MIT | <https://github.com/sqlalchemy/sqlalchemy> | copyright notice | no |
-| uvicorn | 0.56.0 | BSD-3-Clause | <https://github.com/encode/uvicorn> | copyright notice | no |
+| uvicorn | 0.58.0 | BSD-3-Clause | <https://github.com/encode/uvicorn> | copyright notice | no |
 | websockets | 13.1 | BSD-3-Clause | <https://github.com/python-websockets/websockets> | copyright notice | no |
 | yt-dlp | 2026.12.12 | Unlicense | <https://github.com/yt-dlp/yt-dlp> | none | no |
 
@@ -39,7 +39,9 @@ Optional NLE interop dependency (`[interop]` extra in `pyproject.toml`):
 
 | Component | Version | Licence | Source | Obligation | Modified |
 | --- | --- | --- | --- | --- | --- |
-| opentimelineio | >=0.17,<0.18 | Apache-2.0 | <https://github.com/AcademySoftwareFoundation/OpenTimelineIO> | NOTICE, attribution | no |
+| opentimelineio | 0.17.0 | Apache-2.0 | <https://github.com/AcademySoftwareFoundation/OpenTimelineIO> | NOTICE, attribution | no |
+| otio-fcp-adapter | >=0.1,<1 | Apache-2.0 | <https://github.com/OpenTimelineIO/otio-fcp-adapter> | NOTICE, attribution | no |
+| otio-fcpx-xml-adapter | >=0.1,<1 | Apache-2.0 | <https://github.com/OpenTimelineIO/otio-fcpx-xml-adapter> | NOTICE, attribution | no |
 
 ## JavaScript dependencies (`ui/`)
 
