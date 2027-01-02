@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -70,13 +71,28 @@ def _sample_words() -> list[dict[str, Any]]:
 
 
 def test_resolve_fps_and_integer_frames() -> None:
-    assert otio_doc.resolve_fps({"fps": 29.97}) == 29.97
+    assert otio_doc.resolve_fps({"fps": 29.97}) == Fraction(30000, 1001)
     assert otio_doc.resolve_fps({"source_fps": 60}) == 60
     assert otio_doc.resolve_fps({}, camera_plan={"fps": 24}) == 24
     assert otio_doc.resolve_fps({}) == render._resolve_out_fps()
 
     assert isinstance(otio_doc.to_frames(1.5, 30), int)
     assert otio_doc.to_frames(1.5, 30) == 45
+    assert otio_doc.to_frames(100100.0, 29.97) == 3_000_000
+
+
+@pytest.mark.parametrize(
+    ("reported_fps", "expected_rate"),
+    [
+        (23.976, Fraction(24000, 1001)),
+        (29.97, Fraction(30000, 1001)),
+        (59.94, Fraction(60000, 1001)),
+    ],
+)
+def test_resolve_fps_normalizes_ntsc_rates(
+    reported_fps: float, expected_rate: Fraction
+) -> None:
+    assert otio_doc.resolve_fps({"fps": reported_fps}) == expected_rate
 
 
 def test_build_spec_mapping_counts_and_metadata(
@@ -164,7 +180,7 @@ def test_otio_round_trip_when_installed(
         "dir": str(tmp_path),
         "source_path": str(src),
         "duration": 120.0,
-        "fps": 30,
+        "fps": 29.97,
     }
     clip = {"id": "clip-1", "title": "My Best Clip"}
 
@@ -177,7 +193,17 @@ def test_otio_round_trip_when_installed(
     assert isinstance(
         loaded.tracks[0][0].media_reference, otio.schema.ExternalReference
     )
-    assert loaded.tracks[0][0].media_reference.available_range.duration.value == 3600
+    rate = otio_doc.resolve_fps(job)
+    assert loaded.tracks[0][0].source_range.start_time.value == 300
+    assert loaded.tracks[0][
+        0
+    ].media_reference.available_range.duration.value == otio_doc.to_frames(120.0, rate)
+    assert loaded.tracks[0][0].source_range.start_time.rate == pytest.approx(
+        float(Fraction(30000, 1001))
+    )
+    frame_time = otio.opentime.RationalTime(30000, float(rate))
+    assert frame_time.to_seconds() == 1001.0
+    assert frame_time.to_timecode(float(rate), True) == "00:16:41;00"
     assert "camera" in loaded.metadata["clipgrid"]
     assert "brand" in loaded.metadata["clipgrid"]
     assert "publish" in loaded.metadata["clipgrid"]

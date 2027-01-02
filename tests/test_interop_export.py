@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import config, ctx, render
@@ -117,6 +117,50 @@ def test_manifest_and_unshifted_srt(tmp_path: Path) -> None:
     assert data["items"][0]["sha256"] == manifest.sha256_file(media)
     assert data["items"][0]["relative_path"] == "../source.mp4"
     assert data["items"][1]["kind"] == "sidecar"
+
+
+def test_clip_fallback_rejects_paths_outside_its_clips_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    job_dir = tmp_path / "users" / "owner" / "jobs" / "job-1"
+    clips_dir = job_dir / "clips"
+    clips_dir.mkdir(parents=True)
+    escaped_file = job_dir / "source.mp4"
+    escaped_file.write_bytes(b"not the clip")
+    valid_file = clips_dir / "c1.mp4"
+    valid_file.write_bytes(b"the clip")
+    clip_files = ["../source.mp4"]
+
+    symlink = clips_dir / "linked.mp4"
+    try:
+        symlink.symlink_to(escaped_file)
+    except OSError:
+        pass
+    else:
+        clip_files.append(symlink.name)
+
+    job = {"dir": str(job_dir), "duration": 10.0}
+    resolved = interop_router._resolve_media_item(
+        job,
+        {"id": "c1", "file": valid_file.name, "start": 1.0, "end": 2.0},
+        clips_dir / "c1" / "exports",
+        0.0,
+        120.0,
+    )
+    assert resolved[0] == valid_file.resolve()
+    assert resolved[2] == "clip"
+
+    for clip_file in clip_files:
+        with pytest.raises(HTTPException) as exc_info:
+            interop_router._resolve_media_item(
+                job,
+                {"id": "c1", "file": clip_file, "start": 1.0, "end": 2.0},
+                clips_dir / "c1" / "exports",
+                0.0,
+                120.0,
+            )
+        assert exc_info.value.status_code == 404
 
 
 def test_xml_fixups_well_formed() -> None:

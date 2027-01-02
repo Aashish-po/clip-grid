@@ -75,6 +75,66 @@ def test_write_tools_require_approval() -> None:
         assert out.get("state_changed") is False
 
 
+def test_jobs_submit_rejects_local_file_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import jobs
+
+    monkeypatch.setattr(config, "MCP_COMMIT", "commit")
+    monkeypatch.setattr(
+        jobs,
+        "create",
+        lambda **_kwargs: pytest.fail("local file source reached jobs.create"),
+    )
+
+    out = handle_write_tool(
+        "jobs.submit",
+        "u1",
+        {
+            "source": {"type": "file", "path": "D:\\private\\other-user.mp4"},
+            "options": {},
+        },
+        approved=True,
+    )
+
+    assert out == {"error": "jobs.submit accepts URL sources only"}
+
+
+def test_jobs_submit_creates_only_validated_url_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import jobs
+
+    monkeypatch.setattr(config, "MCP_COMMIT", "commit")
+    monkeypatch.setattr(jobs, "validate_source_url", lambda value: str(value))
+    created: dict[str, object] = {}
+    monkeypatch.setattr(
+        jobs,
+        "create",
+        lambda **kwargs: created.update(kwargs) or {"id": "job-1"},
+    )
+    enqueued: list[dict[str, object]] = []
+    monkeypatch.setattr(jobs, "enqueue", enqueued.append)
+
+    out = handle_write_tool(
+        "jobs.submit",
+        "u1",
+        {
+            "source": {"type": "url", "url": "https://youtube.com/watch?v=abc"},
+            "options": {"max_clips": 2},
+        },
+        approved=True,
+    )
+
+    assert created == {
+        "source": {"type": "url", "url": "https://youtube.com/watch?v=abc"},
+        "options": {"max_clips": 2},
+        "creator": None,
+    }
+    assert enqueued == [{"id": "job-1"}]
+    assert out["job_id"] == "job-1"
+
+
 def test_write_commit_none_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MCP_COMMIT", "none")
     for name in WRITE_NAMES:
