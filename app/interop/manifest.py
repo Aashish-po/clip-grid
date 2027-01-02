@@ -7,9 +7,11 @@ missing original media file is detected immediately rather than silently showing
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,19 +65,52 @@ def write_manifest(
     filename: str = "media_manifest.json",
     allowed_root: Path | None = None,
 ) -> Path:
-    """Write ``media_manifest.json`` atomically inside *export_dir*."""
-    export_dir.mkdir(parents=True, exist_ok=True)
+    """Write ``media_manifest.json`` atomically inside *export_dir*.
+
+    Verifies containment inside *allowed_root* (when provided) and *export_dir*
+    before creating directories or writing, then writes to a unique temporary
+    file in ``dest.parent`` via ``NamedTemporaryFile`` with ``fsync`` and
+    replaces *dest* atomically.
+    """
+    export_resolved = export_dir.resolve()
+    root_resolved = (
+        allowed_root.resolve() if allowed_root is not None else export_resolved
+    )
+    dest = resolve_within(root_resolved, export_dir / filename)
+    if not dest.is_relative_to(root_resolved):
+        raise ValueError("Refusing to write outside allowed root")
+    if not dest.is_relative_to(export_resolved):
+        raise ValueError("Refusing to write outside export directory")
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "exported_at": datetime.now(UTC).isoformat(),
         "timeline_digest": str(timeline_digest),
         "items": list(items),
     }
-    dest = export_dir / filename
-    if allowed_root is not None:
-        dest = resolve_within(allowed_root, dest)
-    tmp = dest.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(dest)
+    data = json.dumps(payload, indent=2) + "\n"
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
     return dest
 
 

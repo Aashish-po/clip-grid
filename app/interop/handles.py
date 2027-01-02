@@ -72,12 +72,16 @@ def extended_key(
     plan_version: int | str,
     handle_s: float,
     max_s: float | None = None,
+    *,
+    layout: str = "",
+    aspect_ratio: str = "",
+    face: tuple[Any, ...] | list[Any] | None = None,
 ) -> str:
     """Deterministic cache key for an extended render, isolated from base renders."""
     if max_s is None:
         max_s = float(getattr(config, "PUBLISH_HANDLE_MAX_S", 120))
     capped = max(0.0, min(float(handle_s), float(max_s)))
-    payload = {
+    payload: dict[str, Any] = {
         "video_sha": str(video_sha or ""),
         "cut_start": round(float(cut_start), 6),
         "cut_end": round(float(cut_end), 6),
@@ -85,6 +89,12 @@ def extended_key(
         "handle_s": round(capped, 6),
         "max_s": round(float(max_s), 6),
     }
+    if layout:
+        payload["layout"] = str(layout)
+    if aspect_ratio:
+        payload["aspect_ratio"] = str(aspect_ratio)
+    if face is not None:
+        payload["face"] = [round(float(x), 4) for x in face]
     blob = "extended|" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
     return f"extended:{digest}"
@@ -98,7 +108,11 @@ def extended_filename(key: str) -> str:
 
 def exports_dir(job_dir: Path | str, clip_id: str) -> Path:
     """Directory where NLE export bundles and extended renders are stored."""
-    return Path(job_dir) / "clips" / str(clip_id) / "exports"
+    from app.interop.path_guard import resolve_within, validate_id
+
+    safe_cid = validate_id(str(clip_id), "clip_id")
+    clips_root = (Path(job_dir) / "clips").resolve()
+    return resolve_within(clips_root, clips_root / safe_cid / "exports")
 
 
 def render_extended(
@@ -124,14 +138,34 @@ def render_extended(
 
     cut_start = float(clip.get("start") or 0.0)
     cut_end = float(clip.get("end") or cut_start + 1.0)
-    hw = window(cut_start, cut_end, source_duration, handle_s=handle_s, max_s=max_s)
+    resolved_handle_s = (
+        float(getattr(config, "PUBLISH_HANDLE_S", 30))
+        if handle_s is None
+        else float(handle_s)
+    )
+    layout = str(clip.get("layout") or "blur")
+    aspect_ratio = str(clip.get("aspectRatio") or "9:16")
+    raw_face = clip.get("facecam")
+    face = (
+        raw_face if isinstance(raw_face, (list, tuple)) and len(raw_face) == 4 else None
+    )
+    hw = window(
+        cut_start,
+        cut_end,
+        source_duration,
+        handle_s=resolved_handle_s,
+        max_s=max_s,
+    )
     key = extended_key(
         video_sha or str(clip.get("source_sha") or ""),
         cut_start,
         cut_end,
         plan_version,
-        hw.head if handle_s is None else handle_s,
+        resolved_handle_s,
         max_s=max_s,
+        layout=layout,
+        aspect_ratio=aspect_ratio,
+        face=face,
     )
     out_dir = exports_dir(job_dir, clip_id)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -139,20 +173,14 @@ def render_extended(
     target = out_dir / fname
     reused = target.is_file()
     if not reused:
-        raw_face = clip.get("facecam")
-        face = (
-            raw_face
-            if isinstance(raw_face, (list, tuple)) and len(raw_face) == 4
-            else None
-        )
         render.render_extended_clip(
             src,
             out_dir,
             target.stem,
             start=hw.ext_start,
             end=hw.ext_end,
-            layout=str(clip.get("layout") or "blur"),
-            aspect_ratio=str(clip.get("aspectRatio") or "9:16"),
+            layout=layout,
+            aspect_ratio=aspect_ratio,
             face=face,
             src_w=int(src_w or clip.get("src_w") or 0),
             src_h=int(src_h or clip.get("src_h") or 0),

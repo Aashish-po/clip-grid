@@ -37,7 +37,7 @@ class OtioUnavailableError(RuntimeError):
 def require_otio() -> Any:
     """Import and return ``opentimelineio``, or raise ``OtioUnavailableError``."""
     try:
-        import opentimelineio as otio  # type: ignore[import-untyped]
+        import opentimelineio as otio  # type: ignore[import-not-found]
     except ImportError as exc:
         raise OtioUnavailableError(
             "OpenTimelineIO is not installed. Install opentimelineio>=0.17,<0.18 "
@@ -88,35 +88,40 @@ def to_frames(seconds: float, rate: float) -> int:
 def relative_media_url(
     target: Path | str, export_dir: Path | None, allowed_root: Path | None = None
 ) -> str:
-    """Prefer a relative POSIX path when *target* and *export_dir* share a root."""
+    """Return a validated media URL relative to *export_dir* when possible.
+
+    When *allowed_root* is omitted, *export_dir* acts as the root boundary so
+    paths are never resolved without a root constraint. Fails closed with
+    ``ValueError`` if *target* escapes the allowed root (or *export_dir* when
+    *allowed_root* is ``None``). When *target* is validated inside
+    *allowed_root* but outside *export_dir* (e.g. a job's ``source.mp4``),
+    returns the resolved canonical path rather than raw input.
+    """
     if not target:
         return ""
     raw = str(target)
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw):
         return raw
     if export_dir is None:
-        return raw
-    try:
-        if allowed_root is not None:
-            t_path = resolve_within(allowed_root, Path(raw))
-        else:
-            t_path = Path(raw).resolve()
-        e_path = Path(export_dir).resolve()
-        # Path traversal guard: resolved target must stay within export_dir
-        if not _is_within(t_path, e_path):
-            return raw
-        return os.path.relpath(t_path, e_path).replace(os.sep, "/")
-    except (OSError, ValueError):
-        return raw
-
-
-def _is_within(path: Path, parent: Path) -> bool:
-    """Return True if *path* resolves inside *parent*."""
-    try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
-        return False
+        if allowed_root is None:
+            raise ValueError(
+                "export_dir or allowed_root is required for non-URI media paths"
+            )
+        root_path = Path(allowed_root).resolve()
+        resolved = resolve_within(root_path, raw)
+        if not resolved.is_relative_to(root_path):
+            raise ValueError("Target path escapes allowed root")
+        return os.fspath(resolved)
+    e_path = Path(export_dir).resolve()
+    base_root = Path(allowed_root).resolve() if allowed_root is not None else e_path
+    t_path = resolve_within(base_root, raw)
+    if not t_path.is_relative_to(base_root):
+        raise ValueError("Target path escapes allowed root")
+    if t_path.is_relative_to(e_path):
+        return t_path.relative_to(e_path).as_posix()
+    if allowed_root is None:
+        raise ValueError("Target path escapes export_dir")
+    return os.fspath(t_path)
 
 
 def _caption_per(style_id: str) -> int:
@@ -234,7 +239,11 @@ def _resolve_media_url(
 
 
 def _build_markers(
-    timeline: Timeline, clip: Mapping[str, Any], rate: float
+    timeline: Timeline,
+    clip: Mapping[str, Any],
+    rate: float,
+    *,
+    cut_start_frame: int = 0,
 ) -> list[dict[str, Any]]:
     markers: list[dict[str, Any]] = []
     cut_len = max(
@@ -246,7 +255,7 @@ def _build_markers(
             {
                 "name": txt.text,
                 "role": txt.role,
-                "start_frame": 0,
+                "start_frame": cut_start_frame,
                 "duration_frames": max(1, dur_frames),
                 "metadata": {
                     "clipgrid": {"role": txt.role, "layer_id": txt.id, "y": txt.y}
@@ -346,7 +355,8 @@ def build_spec(
     kept = _resolve_kept_ranges(tl)
     src_dur = _resolve_source_duration(job, clip, kept, source_duration)
     target_url = _resolve_media_url(job, clip, tl, media_url, export_dir)
-    markers = _build_markers(tl, clip, rate)
+    first_cut_start_f = to_frames(kept[0][0], rate) if kept else 0
+    markers = _build_markers(tl, clip, rate, cut_start_frame=first_cut_start_f)
 
     cam_layer = tl.layers.cam
     camera_meta: dict[str, Any] | None = None
@@ -418,8 +428,9 @@ def build_spec(
                 "target_url": target_url,
                 "available_start_frame": 0,
                 "available_duration_frames": max(avail_frames, src_start_f + src_dur_f),
-                "source_start_frame": src_start_f,
-                "source_duration_frames": src_dur_f,
+                # Active edit range uses the cut; handles live in available_range.
+                "source_start_frame": cut_start_f,
+                "source_duration_frames": cut_dur_f,
                 "cut_start_frame": cut_start_f,
                 "cut_duration_frames": cut_dur_f,
                 "effects": effects,
@@ -436,8 +447,8 @@ def build_spec(
                     "available_duration_frames": max(
                         avail_frames, src_start_f + src_dur_f
                     ),
-                    "source_start_frame": src_start_f,
-                    "source_duration_frames": src_dur_f,
+                    "source_start_frame": cut_start_f,
+                    "source_duration_frames": cut_dur_f,
                     "handles": h_dict,
                 }
             )
@@ -447,35 +458,45 @@ def build_spec(
     if cap_layer is not None and cap_layer.enabled:
         raw_words = _load_words(job, clip, words)
         if raw_words:
-            cues = caption_cues(
-                raw_words,
-                float(tl.layers.cut.start),
-                float(tl.layers.cut.end),
-                per=_caption_per(cap_layer.style_id),
-            )
-            for ci, cue in enumerate(cues):
-                c_start_f = to_frames(cue["start"], rate)
-                c_dur_f = max(1, to_frames(cue["end"] - cue["start"], rate))
-                w_markers = [
-                    {
-                        "name": wm["text"],
-                        "start_frame": to_frames(wm["start"] - cue["start"], rate),
-                        "duration_frames": max(
-                            0, to_frames(wm["end"] - wm["start"], rate)
-                        ),
-                        "metadata": {"clipgrid": {"word": wm["text"]}},
-                    }
-                    for wm in cue["words"]
-                ]
-                subtitle_clips.append(
-                    {
-                        "name": cue["text"] or f"cue_{ci + 1}",
-                        "source_start_frame": c_start_f,
-                        "source_duration_frames": c_dur_f,
-                        "text": cue["text"],
-                        "markers": w_markers,
-                    }
+            cumulative_offset = 0.0
+            ci = 0
+            for seg_start, seg_end in kept:
+                seg_cues = caption_cues(
+                    raw_words,
+                    seg_start,
+                    seg_end,
+                    per=_caption_per(cap_layer.style_id),
                 )
+                for cue in seg_cues:
+                    cue_start = cumulative_offset + float(cue["start"])
+                    cue_end = cumulative_offset + float(cue["end"])
+                    c_start_f = to_frames(cue_start, rate)
+                    c_dur_f = max(1, to_frames(cue_end - cue_start, rate))
+                    w_markers = [
+                        {
+                            "name": wm["text"],
+                            "start_frame": to_frames(
+                                float(wm["start"]) - float(cue["start"]), rate
+                            ),
+                            "duration_frames": max(
+                                0,
+                                to_frames(float(wm["end"]) - float(wm["start"]), rate),
+                            ),
+                            "metadata": {"clipgrid": {"word": wm["text"]}},
+                        }
+                        for wm in cue["words"]
+                    ]
+                    subtitle_clips.append(
+                        {
+                            "name": cue["text"] or f"cue_{ci + 1}",
+                            "source_start_frame": c_start_f,
+                            "source_duration_frames": c_dur_f,
+                            "text": cue["text"],
+                            "markers": w_markers,
+                        }
+                    )
+                    ci += 1
+                cumulative_offset += max(0.0, float(seg_end) - float(seg_start))
 
     return {
         "name": title,
@@ -616,14 +637,28 @@ def build(
     if spec["tracks"]["subtitles"] is not None:
         sub_kind = getattr(otio.schema.TrackKind, "Subtitles", "Subtitles")
         sub_track = otio.schema.Track(name="Subtitles", kind=sub_kind)
+        cursor_frame = 0
         for sc in spec["tracks"]["subtitles"]:
+            c_start_f = int(sc["source_start_frame"])
+            c_dur_f = int(sc["source_duration_frames"])
+            if c_start_f > cursor_frame:
+                sub_track.append(
+                    otio.schema.Gap(
+                        source_range=tr(
+                            rt(0, rate),
+                            rt(c_start_f - cursor_frame, rate),
+                        )
+                    )
+                )
             sub_clip = otio.schema.Clip(
                 name=sc["name"],
-                source_range=tr(
-                    rt(sc["source_start_frame"], rate),
-                    rt(sc["source_duration_frames"], rate),
-                ),
-                metadata={"clipgrid": {"text": sc["text"]}},
+                source_range=tr(rt(0, rate), rt(c_dur_f, rate)),
+                metadata={
+                    "clipgrid": {
+                        "text": sc["text"],
+                        "start_frame": c_start_f,
+                    }
+                },
             )
             for wm in sc["markers"]:
                 sub_clip.markers.append(
@@ -637,6 +672,7 @@ def build(
                     )
                 )
             sub_track.append(sub_clip)
+            cursor_frame = max(cursor_frame, c_start_f + c_dur_f)
         doc.tracks.append(sub_track)
 
     return doc
@@ -645,13 +681,16 @@ def build(
 def write_otio(
     doc: Any, out_path: Path | str, allowed_root: Path | None = None
 ) -> Path:
-    """Serialize *doc* using OTIO's ``otio_json`` adapter."""
+    """Serialize *doc* using OTIO's ``otio_json`` adapter inside *allowed_root*."""
+    if allowed_root is None:
+        raise ValueError("allowed_root is required when writing OTIO output")
     otio = require_otio()
-    dest = Path(out_path)
-    if allowed_root is not None:
-        dest = resolve_within(allowed_root, dest)
+    root_path = Path(allowed_root).resolve()
+    dest = resolve_within(root_path, out_path)
+    if not dest.is_relative_to(root_path):
+        raise ValueError("Destination escapes allowed_root")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    otio.adapters.write_to_file(doc, str(dest), adapter_name="otio_json")
+    otio.adapters.write_to_file(doc, os.fspath(dest), adapter_name="otio_json")
     return dest
 
 

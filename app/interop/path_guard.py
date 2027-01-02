@@ -16,15 +16,12 @@ def validate_id(value: str, name: str = "id") -> str:
 
 
 def resolve_within(root: Path | str, target: Path | str) -> Path:
-    """Resolve *target* and require it to be inside *root*."""
-    root_path = Path(root).resolve()
+    """Resolve *target* and require it to stay within *root*."""
+    resolved_root = Path(root).resolve()
     raw = Path(target)
-    if raw.is_absolute():
-        candidate = raw.resolve()
-    else:
-        candidate = (root_path / raw).resolve()
-    try:
-        candidate.relative_to(root_path)
-    except ValueError:
-        raise ValueError(f"Path escapes root: {root}") from None
-    return candidate
+    # Combine before resolving so an absolute `target` cannot escape `root`.
+    candidate = raw if raw.is_absolute() else resolved_root / raw
+    resolved_target = candidate.resolve(strict=False)
+    if not resolved_target.is_relative_to(resolved_root):
+        raise ValueError("Path escapes allowed root") from None
+    return resolved_target
