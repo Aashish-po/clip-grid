@@ -250,7 +250,7 @@ class LinkedInAdapter(PublishAdapter):
                 if int(size_bytes) > int(max_bytes):
                     reasons.append("clip exceeds LinkedIn maximum file size")
             except (TypeError, ValueError):
-                pass
+                reasons.append("invalid clip size metadata")
         if acc is not None:
             try:
                 _urn, target_type = resolve_author_urn(acc)
@@ -427,7 +427,14 @@ class LinkedInAdapter(PublishAdapter):
             author_urn=author_urn,
         )
 
-    def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+    def remote_state(
+        self,
+        acc: dict[str, Any] | None = None,
+        remote_handle: str | None = None,
+    ) -> dict[str, Any]:
+        if acc is None or not remote_handle:
+            return {"exists": None, "state": "unavailable"}
+
         headers = _headers(acc)
         encoded = quote(str(remote_handle), safe="")
         resp = _request(

@@ -102,9 +102,11 @@ class PublishAdapter(Protocol):
 
     platform: str
 
-    def capabilities(self) -> Capabilities: ...
+    def capabilities(self) -> Capabilities:
+        raise NotImplementedError
 
-    def preflight(self, clip: dict[str, Any], caps: Capabilities) -> list[str]: ...
+    def preflight(self, clip: dict[str, Any], caps: Capabilities) -> list[str]:
+        raise NotImplementedError
 
     def publish(
         self,
@@ -119,10 +121,11 @@ class PublishAdapter(Protocol):
         on_progress: Any = None,
         tags: Sequence[str] = (),
         job_id: str = "",
-    ) -> PublishResult: ...
+    ) -> PublishResult:
+        raise NotImplementedError
 
-    def remote_state(
-        self, acc: dict[str, Any], remote_handle: str
-    ) -> dict[str, Any]: ...
+    def remote_state(self) -> dict[str, Any]:
+        raise NotImplementedError
 
-    def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None: ...
+    def views(self, acc: dict[str, Any], ids: list[str]) -> dict[str, Any] | None:
+        raise NotImplementedError

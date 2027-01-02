@@ -48,8 +48,15 @@ class YouTubeAdapter(PublishAdapter):
             remote_id=remote_id, url=url, remote_handle=remote_id, mode=mode
         )
 
-    def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+    def remote_state(
+        self,
+        acc: dict[str, Any] | None = None,
+        remote_handle: str | None = None,
+    ) -> dict[str, Any]:
         from app import accounts
+
+        if acc is None or not remote_handle:
+            return {"exists": False}
 
         return {"exists": accounts.youtube_video_exists(acc, remote_handle)}
 
