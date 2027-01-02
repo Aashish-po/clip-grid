@@ -15,7 +15,6 @@ from typing import Any, ClassVar
 from app import templates
 
 from . import config, roman
-from .interop import subtitles as _subtitles
 from .media import NO_WINDOW, run
 from .presentation import aspects
 
@@ -223,6 +222,8 @@ def _key(word: str) -> str:
 
 
 def _groups(words: Sequence[Mapping[str, Any]], per: int) -> list[list[dict[str, Any]]]:
+    from .interop import subtitles as _subtitles
+
     return _subtitles._groups(words, per)
 
 
