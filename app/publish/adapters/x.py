@@ -340,7 +340,13 @@ class XAdapter(PublishAdapter):
             state="published",
         )
 
-    def remote_state(self, acc: dict[str, Any], remote_handle: str) -> dict[str, Any]:
+    def remote_state(
+        self,
+        acc: dict[str, Any] | None = None,
+        remote_handle: str = "",
+    ) -> dict[str, Any]:
+        if acc is None or not str(remote_handle).strip():
+            return {"exists": False, "state": "unknown"}
         headers = _auth_headers(acc)
         resp = _request(
             self._client,
