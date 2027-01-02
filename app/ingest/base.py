@@ -86,19 +86,14 @@ class SourceAuthError(ClipgridError):
 class SourceProtocol(Protocol):
     kind: str
 
-    def matches(self, url: str) -> bool:
-        pass
+    def matches(self, url: str) -> bool: ...
 
-    def requires_auth(self) -> bool:
-        pass
+    def requires_auth(self) -> bool: ...
 
-    def probe(self, ref: SourceRef) -> SourceProbe:
-        pass
+    def probe(self, ref: SourceRef) -> SourceProbe: ...
 
     def fetch(
         self, ref: SourceRef, dest_dir: Path, *, max_height: int = 720
-    ) -> Path:
-        pass
+    ) -> Path: ...
 
-    def live_url(self, ref: SourceRef) -> str | None:
-        pass
+    def live_url(self, ref: SourceRef) -> str | None: ...
